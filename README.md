@@ -57,6 +57,9 @@ searches:
     # each poll reads up to 5 result pages (25 listings each) until it reaches one it knows.
     private_only: false        # true: skip commercial sellers
     backfill: false            # true: on the first run, also notify about matches already online
+    # categories:              # optional, see "Categories" below
+    #   include: [210]
+    #   exclude: [280]
     match:                     # every part optional; case-insensitive; title + full description
       all: ["unbenutzt"]       # every term must appear
       any: ["OVP", "originalverpackt"]   # at least one must appear
@@ -64,6 +67,41 @@ searches:
       regex: '\b(52|54) ?cm\b'
       price: {min: 50, max: 300}         # listings without a numeric price ("VB", "Zu verschenken") pass
 ```
+
+### Optional: categories
+
+`categories` limits a search to Kleinanzeigen categories (`include`) or leaves some out
+(`exclude`); both are optional, a single id may be written without brackets. Find an id as the
+number after the `c` in the URL of a category page (`.../s-fahrraeder/c217` is 217), or on
+<https://www.kleinanzeigen.de/s-kategorien.html>. At startup the category tree is fetched once
+(only if some search uses categories) and every id is checked; an unknown id stops the program
+with an error.
+
+- A parent id covers all its subcategories.
+- The more specific id wins: `include: [210]` with `exclude: [280]` is everything in 210
+  except 280. The same id in both lists is an error.
+- An included subcategory of an excluded parent is an exception, not a whitelist:
+  `exclude: [195]` with `include: [197]` shows everything except category 195, but still its
+  subcategory 197. Any other include makes the search a whitelist: only the included
+  categories are shown (plus such exceptions).
+- If nothing is left (judged by the categories that have no subcategories), startup fails.
+- A listing whose URL carries no readable category id passes.
+
+A single include id that is not such an exception is filtered by Kleinanzeigen itself
+(`k0c<id>` in the search URL). Several includes, or excludes, are filtered locally: skipped
+listings are not opened, but they still appear on the result pages and so count towards the
+5 pages read per poll. A listing in a skipped category is stored as seen, so paging still stops
+at it. Already posted listings are left alone when they leave the allowed categories. Hearted
+ones are re-checked every cycle but ignore the category rule: a category change never deletes
+them. Their other rules (private sellers, keywords, price) still apply as usual. At startup the
+log says per search whether it is a whitelist ("only the included categories") or a blacklist
+("everything except the excluded categories").
+
+Changing `categories` of a search that has already been seeded can notify about older
+listings: ones that are newly part of the results (for example after widening a server-side
+single include) or were only skipped for their category before are opened and, if they match,
+sent. Listings already rejected for other reasons (the `match` rule, `private_only`) are not
+re-evaluated unless their title or teaser changes.
 
 ### Optional: posting to a channel with the description as comments
 
@@ -286,7 +324,8 @@ To update: copy the new `pyproject.toml` and `src` to `/opt/ka-crawler/`, run
   replaced in place; additional photos arrive after the description and are tracked too; photos
   added later are merged into the same post, see Known limitations). If
   the listing is deleted on Kleinanzeigen the post gets the prefix "❌ Nicht mehr verfügbar" and
-  tracking stops. If it no longer matches the search its messages are deleted; it stays
+  tracking stops. If it no longer matches the search (private sellers, keywords, price; the category
+  rule does not apply to hearted listings) its messages are deleted; it stays
   watched and is posted again when it matches again. Remove the heart to stop watching (in a group the listing stays watched until every user has
   removed their heart). This
   needs the bot to be an **administrator** of the channel or group (Telegram only delivers

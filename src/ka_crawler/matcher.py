@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from .config import MatchRule, Search
 from .models import Listing
+from .parser import category_of_url
 
 
-def matches(search: Search, listing: Listing) -> bool:
+def matches(search: Search, listing: Listing, *, check_category: bool = True) -> bool:
     if search.private_only and listing.seller_type == "commercial":
+        return False
+    if check_category and not search.categories.allows(category_of_url(listing.url)):
         return False
     rule: MatchRule = search.match
     haystack = f"{listing.title}\n{listing.description}".casefold()

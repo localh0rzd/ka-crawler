@@ -24,6 +24,18 @@ searches:
     # chat_id: 123456789          # optional, defaults to telegram.default_chat_id (may be a channel id)
     private_only: false           # skip commercial sellers
     backfill: false               # true: also notify about matches already online on first run
+    # categories: optional. Ids: the number after the "c" in a Kleinanzeigen category page URL
+    # (e.g. .../s-fahrraeder/c217), or see https://www.kleinanzeigen.de/s-kategorien.html.
+    # A parent id covers its subcategories; the more specific id wins (include 210 + exclude
+    # 280 = everything in 210 except 280; exclude 195 + include 197 = everything except
+    # Immobilien, but with its subcategory 197). An include below an excluded parent is an
+    # exception, not a whitelist; any other include limits the search to the included ids.
+    # The same id in both lists is an error. A single plain include id is filtered by
+    # Kleinanzeigen itself; several includes or excludes are filtered locally, so skipped
+    # listings still count towards the 5-page limit. Unknown ids stop the program at startup.
+    # categories:
+    #   include: [210]            # a single id may also be written without brackets
+    #   exclude: [280]
     match:                        # all optional; case-insensitive; title + full description
       all: ["unbenutzt"]          # every term must appear
       any: ["OVP", "originalverpackt"]   # at least one must appear

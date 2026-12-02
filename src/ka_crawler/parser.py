@@ -9,7 +9,7 @@ from urllib.parse import urljoin
 
 from selectolax.lexbor import LexborHTMLParser, LexborNode
 
-from .models import BASE_URL, Listing, ListingStub, SearchPage
+from .models import BASE_URL, Category, Listing, ListingStub, SearchPage
 
 _NO_RESULTS_RE = re.compile(r"keine\s+ergebnisse", re.IGNORECASE)
 _TOP_RE = re.compile(
@@ -18,6 +18,7 @@ _TOP_RE = re.compile(
 )
 _SELLER_RE = re.compile(r'"ad_seller_type":"(\w+)"')
 _AD_ID_RE = re.compile(r"/(\d+)-\d+-\d+(?:[/?#]|$)")
+_URL_CATEGORY_RE = re.compile(r"/\d+-(\d+)-\d+(?:[/?#]|$)")
 _TRACKING_AD_ID_RE = re.compile(r'"adid":"(\d+)"')
 _PRICE_RE = re.compile(r"(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?")
 
@@ -58,6 +59,34 @@ def parse_search_page(page_html: str) -> SearchPage:
     body = tree.body
     no_results = not stubs and body is not None and bool(_NO_RESULTS_RE.search(body.text()))
     return SearchPage(stubs=stubs, no_results=no_results)
+
+
+def category_of_url(url: str) -> int | None:
+    """The leaf category id in a listing URL (`/<adid>-<categoryid>-<locationid>`), if any."""
+    m = _URL_CATEGORY_RE.search(url)
+    return int(m.group(1)) if m is not None else None
+
+
+def parse_category_tree(page_html: str) -> dict[int, Category]:
+    """The `/s-kategorie-baum.html` fragment: `<li><a data-val=ID>name</a><ul><li>...` ."""
+    tree = LexborHTMLParser(page_html)
+    categories: dict[int, Category] = {}
+    for a in tree.css("li > a[data-val]"):
+        value = (a.attributes.get("data-val") or "").strip()
+        if not value.isdigit():
+            continue
+        parent: int | None = None
+        li = a.parent
+        outer = li.parent.parent if li is not None and li.parent is not None else None
+        if outer is not None and outer.tag == "li":
+            parent_a = outer.css_first("a[data-val]")
+            parent_value = parent_a.attributes.get("data-val") if parent_a is not None else None
+            if parent_value and parent_value.strip().isdigit():
+                parent = int(parent_value)
+        categories[int(value)] = Category(int(value), _clean(a.text()), parent)
+    if not categories:
+        raise ParseError("category tree page has no categories")
+    return categories
 
 
 def _text_with_newlines(node: LexborNode) -> str:

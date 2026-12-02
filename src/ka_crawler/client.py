@@ -44,7 +44,8 @@ def _slug(text: str) -> str:
 def search_url(search: Search, page: int = 1) -> str:
     """Nationwide: /s-<term>/k0; with a location id: /s-<city>/<term>/k0l<id>r<radius>, or
     /s-<term>/k0l<id>r<radius> when no city name is known; page n > 1 adds a seite:n segment
-    before the term (after the city, if any)."""
+    before the term (after the city, if any). When Kleinanzeigen filters one category for us
+    (`categories.url_id`), `k0` becomes `k0c<id>`."""
     slug = _slug(search.location or search.location_label or "")
     term = quote(re.sub(r"\s+", "-", search.term.strip().lower()), safe="-")
     seite = f"seite:{page}"
@@ -53,7 +54,10 @@ def search_url(search: Search, page: int = 1) -> str:
     else:  # no city slug: "s-" joins directly with the term, or with the page segment
         segments = [f"s-{seite}", term] if page > 1 else [f"s-{term}"]
     path = "/".join(segments)
-    area = "k0" if search.location_id is None else f"k0l{search.location_id}r{search.radius_km}"
+    url_id = search.categories.url_id  # a single included category: filtered by the site
+    area = "k0" if url_id is None else f"k0c{url_id}"
+    if search.location_id is not None:
+        area += f"l{search.location_id}r{search.radius_km}"
     return f"{BASE_URL}/{path}/{area}?sortingField=SORTING_DATE"
 
 

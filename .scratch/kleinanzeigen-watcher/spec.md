@@ -131,7 +131,7 @@ and warns me on Telegram if it gets blocked or the site's layout changes.
 - LLM / semantic matching of descriptions.
 - Interactive Telegram bot commands (adding/editing searches via chat); the bot only sends.
 - Hot reload of the config.
-- Searching categories or structured attributes beyond term + location + radius (+ price filter applied locally).
+- Structured attributes beyond term + location + radius + category white-/blacklist (+ price filter applied locally).
 - Proxies / IP rotation.
 - Multi-user support or a web UI.
 

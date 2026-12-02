@@ -9,6 +9,15 @@ BASE_URL = "https://www.kleinanzeigen.de"
 
 
 @dataclass(frozen=True)
+class Category:
+    """A node of Kleinanzeigen's two-level category tree (`parent` is None at the top)."""
+
+    id: int
+    name: str
+    parent: int | None
+
+
+@dataclass(frozen=True)
 class ListingStub:
     """A listing as seen on a search results page."""
 

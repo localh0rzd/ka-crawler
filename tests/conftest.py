@@ -106,11 +106,14 @@ class Item:
     title: str = "Some listing"
     teaser: str = "teaser text"
     top: bool = False
+    category: int = 217
 
 
-def item(name: str, teaser: str | None = None, top: bool = False) -> Item:
+def item(
+    name: str, teaser: str | None = None, top: bool = False, category: int = 217
+) -> Item:
     ad_id = listing_id(name)
-    return Item(ad_id, f"title {name}", teaser or f"teaser {name}", top)
+    return Item(ad_id, f"title {name}", teaser or f"teaser {name}", top, category)
 
 
 def search_page(items: list[Item]) -> str:
@@ -123,7 +126,7 @@ def search_page(items: list[Item]) -> str:
     arts = []
     flags = []
     for it in items:
-        a = _TEMPLATE.replace(_TEMPLATE_HREF, f"/s-anzeige/x/{it.ad_id}-217-4260")
+        a = _TEMPLATE.replace(_TEMPLATE_HREF, f"/s-anzeige/x/{it.ad_id}-{it.category}-4260")
         a = a.replace(_TEMPLATE_ID, it.ad_id)
         a = a.replace(_TEMPLATE_TITLE, htmllib.escape(it.title))
         a = a.replace(_TEMPLATE_TEASER, htmllib.escape(it.teaser))
@@ -190,6 +193,8 @@ class World:
         self.listing_redirect: set[str] = set()  # deleted ads: 301 to a category page
         self.location_json = fixture_text("location.json")
         self.location_status: int | None = None
+        self.category_tree = fixture_text("category_tree.html")
+        self.category_status: int | None = None
         self.tg: list[TgRequest] = []
         self.tg_script: Callable[[TgRequest, int], httpx.Response | None] = lambda r, n: None
         self.tg_calls = 0
@@ -239,6 +244,9 @@ class World:
     def nothing_sent(self) -> bool:
         """No message was sent or edited; reading updates (getUpdates) is allowed."""
         return not self.tg and all(q.method == "getUpdates" for q in self.queries)
+
+    def listing_requests(self) -> list[str]:
+        return [r.url.path for r in self.ka_requests if r.url.path.startswith("/s-anzeige/")]
 
     def sent_to_admin(self) -> list[TgRequest]:
         return [r for r in self.tg if str(r.chat_id) == str(ADMIN)]
@@ -327,6 +335,10 @@ class World:
             if self.location_status:
                 return httpx.Response(self.location_status, text="blocked")
             return httpx.Response(200, text=self.location_json)
+        if path == "/s-kategorie-baum.html":
+            if self.category_status:
+                return httpx.Response(self.category_status, text="blocked")
+            return httpx.Response(200, text=self.category_tree)
         if path.startswith("/s-fahrraeder/"):  # where deleted ads are redirected to
             return httpx.Response(200, text="<html><body>Fahrräder in Sachsen</body></html>")
         if path.startswith("/s-anzeige/"):

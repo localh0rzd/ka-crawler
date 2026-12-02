@@ -37,6 +37,8 @@ Verified working on 2026-12-02 with plain `curl` + browser User-Agent (HTTP 200,
 |---|---|
 | Location lookup | `GET /s-ort-empfehlungen.json?query=<city>` → `{"_<id>": "<label>", ...}` (e.g. `_4233: "Leipzig - Sachsen"`) |
 | Search results | `GET /s-<city-slug>/<term>/k0l<locationId>r<radiusKm>` → 25 listings/page, `data-adid`, `data-href="/s-anzeige/..."`. Page n: `/s-<city-slug>/seite:n/<term>/...`. Without a city name: `/s-<term>/k0l<id>r<radius>` (page 2: `/s-seite:2/<term>/...`); nationwide: `/s-<term>/k0` (page 2: `/s-seite:2/<term>/k0`). A made-up slug such as `/s-anzeigen/...` gives HTTP 400. |
+| Category tree | `GET /s-kategorie-baum.html` → fragment with the full two-level tree: `<li><a data-val="210">Auto, Rad & Boot</a><ul><li><a data-val="216">Autos</a></li>...` (164 ids) |
+| Category filter | `k0` becomes `k0c<id>`, location after it: `/s-leipzig/halterung/k0c210l4233r50`, page 2 `/s-leipzig/seite:2/halterung/k0c210l4233r50`, nationwide `/s-seite:2/halterung/k0c161`. A parent id returns all its subcategories; only one id fits; an unknown id silently redirects to the unfiltered search, so ids are validated against the tree. Every listing URL ends `/<adid>-<categoryid>-<locationid>` with the leaf category id. |
 | Listing page | `GET /s-anzeige/<slug>/<adid>-<cat>-<loc>` |
 | Description | `#viewad-description-text` (HTML with `<br>`, needs unescape) |
 | Price | `#viewad-price` |
@@ -67,6 +69,9 @@ searches:
       none: ["defekt", "bastler"]       # reject if any appears
       regex: "\\b(52|54) ?cm\\b"
       price: {min: 50, max: 300}
+    categories:                  # optional; ids from the category tree
+      include: [210]             # a lone integer is accepted; parents cover their subcategories
+      exclude: [280]
 ```
 
 - Location: name resolved at startup to the top suggestion; ambiguity is handled by the
@@ -75,6 +80,17 @@ searches:
   or `location_id` and rejected without one, so a forgotten location cannot silently turn a
   search nationwide. An empty `location` string is an error; `null`/absent counts as absent.
   Nationwide searches do no location lookup.
+- Categories: the most specific configured id wins (include 210 + exclude 280 = 210 without
+  280; exclude 195 + include 197 = everything but 195, plus 197: an include below an excluded
+  parent is an exception, not a whitelist; any other include makes a whitelist). The same id in
+  both lists is a config error. At startup (normal and `--once`, after the location lookup, only
+  if some search uses categories) the tree is fetched once; unknown ids, an unreadable tree,
+  a block or a fetch failure, and an empty result (judged by leaf categories) are config errors.
+  The ids are expanded to an `allowed` set (whitelist) or a `denied` set. One include id that is
+  not an exception goes into the URL as `k0c<id>`; everything else is filtered locally, and
+  local filtering always applies. A URL without a parseable category id passes. Without a
+  whitelist an id missing from the tree passes. Per search, startup logs the include and exclude
+  lists and one line naming the mode (whitelist, or blacklist with or without included exceptions).
 - TOP (sponsored) and commercial listings are kept by default and run through the normal
   filter; dedup handles repeated TOP ads. `private_only` excludes commercial sellers.
 
@@ -90,6 +106,12 @@ Per search, every ~5 minutes with ±30% jitter:
    an interrupted poll leaves the newest ones unknown and the next poll pages down to the gap
    again. A failing page 2+ is logged and the pages read so far are handled; a block aborts the
    poll. Seeding reads 3 pages, the dry run only page 1.
+   A listing whose URL category is not allowed (and that is not notified or partly sent) is
+   not opened: it is saved as a known non-match with a teaser hash that names the category, so
+   paging stops at it, later polls skip it without a request, and it is opened again as soon
+   as its URL shows an allowed category. A hearted (watched) listing is refreshed as usual
+   but `_refresh` calls `matches(..., check_category=False)`, so a category or config change never
+   deletes it; the other rules still apply.
 2. For each listing ID not yet seen (or seen-but-changed, see state), fetch the listing page,
    with 2–5 s randomized delay between requests.
 3. Parse title, price, seller type, full description, photo URLs.

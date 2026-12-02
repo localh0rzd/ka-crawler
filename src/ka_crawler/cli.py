@@ -13,6 +13,7 @@ from pathlib import Path
 
 import httpx
 
+from .categories import resolve_categories
 from .client import KaClient
 from .config import ConfigError, load_config
 from .cycle import run_cycle
@@ -56,7 +57,7 @@ def main(
                 log.warning("TELEGRAM_BOT_TOKEN is not set: Telegram setup not checked (dry run)")
             if args.once:
                 ka = KaClient(client, time.sleep)  # one politeness state for the whole run
-                config = resolve_locations(config, ka)
+                config = resolve_categories(resolve_locations(config, ka), ka)
                 run_cycle(config, Store(":memory:"), client, clock=time.monotonic,
                           sleep=time.sleep, dry_run=True, ka=ka)
                 return 0
@@ -67,7 +68,7 @@ def main(
                 stop.wait(seconds)  # wakes early on stop
 
             ka = KaClient(client, sleep)
-            config = resolve_locations(config, ka)
+            config = resolve_categories(resolve_locations(config, ka), ka)
             old = {sig: signal.signal(sig, lambda *_: stop.set())
                    for sig in (signal.SIGTERM, signal.SIGINT)}
             store = Store(args.db)

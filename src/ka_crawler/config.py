@@ -34,6 +34,28 @@ class MatchRule:
 
 
 @dataclass(frozen=True)
+class Categories:
+    """Category filter of a search. `include` / `exclude` are the configured ids; the rest is
+    filled in at startup by `resolve_categories`: `allowed` (whitelist mode: only these ids) or
+    else `denied` (everything but these ids), and `url_id`, the one id Kleinanzeigen filters
+    for us (only with a single include id that is a real whitelist)."""
+
+    include: tuple[int, ...] = ()
+    exclude: tuple[int, ...] = ()
+    allowed: frozenset[int] | None = None
+    denied: frozenset[int] = frozenset()
+    url_id: int | None = None
+
+    def allows(self, category_id: int | None) -> bool:
+        """No or unreadable category id: allowed."""
+        if category_id is None:
+            return True
+        if self.allowed is not None:
+            return category_id in self.allowed
+        return category_id not in self.denied
+
+
+@dataclass(frozen=True)
 class Search:
     name: str
     term: str
@@ -45,6 +67,7 @@ class Search:
     private_only: bool = False
     backfill: bool = False
     match: MatchRule = field(default_factory=MatchRule)
+    categories: Categories = field(default_factory=Categories)
 
 
 @dataclass(frozen=True)
@@ -91,6 +114,34 @@ def _bool(where: str, value: Any) -> bool:
     if not isinstance(value, bool):
         raise ConfigError(f"{where}: expected true or false")
     return value
+
+
+def _category_ids(where: str, value: Any) -> tuple[int, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = [value]
+    if not isinstance(value, list):
+        raise ConfigError(f"{where}: expected a category id or a list of category ids")
+    for v in value:
+        if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+            raise ConfigError(f"{where}: category ids must be positive integers, got {v!r}")
+    return tuple(dict.fromkeys(value))
+
+
+def _parse_categories(where: str, raw: Any) -> Categories:
+    if raw is None:
+        return Categories()
+    data = _mapping(where, raw)
+    _check_keys(where, data, {"include", "exclude"})
+    include = _category_ids(f"{where}.include", data.get("include"))
+    exclude = _category_ids(f"{where}.exclude", data.get("exclude"))
+    both = sorted(set(include) & set(exclude))
+    if both:
+        raise ConfigError(
+            f"{where}: category id(s) {', '.join(map(str, both))} in both include and exclude"
+        )
+    return Categories(include=include, exclude=exclude)
 
 
 def _parse_match(where: str, raw: Any) -> MatchRule:
@@ -153,7 +204,7 @@ def parse_config(raw: Any, env: Mapping[str, str], *, require_token: bool = True
         _check_keys(
             where, s,
             {"name", "term", "location", "location_id", "radius_km", "chat_id",
-             "private_only", "backfill", "match"},
+             "private_only", "backfill", "match", "categories"},
         )
         term = s.get("term")
         if not isinstance(term, str) or not term.strip():
@@ -195,6 +246,7 @@ def parse_config(raw: Any, env: Mapping[str, str], *, require_token: bool = True
                 private_only=_bool(f"{where}.private_only", s.get("private_only", False)),
                 backfill=_bool(f"{where}.backfill", s.get("backfill", False)),
                 match=_parse_match(f"{where}.match", s.get("match")),
+                categories=_parse_categories(f"{where}.categories", s.get("categories")),
             )
         )
     return Config(tuple(searches), token, admin_chat, default_chat)

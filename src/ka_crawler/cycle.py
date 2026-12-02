@@ -15,7 +15,7 @@ from .config import Config, Search
 from .matcher import matches
 from .models import Listing, ListingStub
 from .notifier import DiscussionAccessError, Notifier, SendProgress, TelegramError
-from .parser import ParseError, parse_listing_page, parse_search_page
+from .parser import ParseError, category_of_url, parse_listing_page, parse_search_page
 from .store import Record, Store
 
 log = logging.getLogger(__name__)
@@ -315,6 +315,14 @@ class _Runner:
                 fetched.add(stub.ad_id)
             self._refresh(search, rec, stub.url, teaser_hash, report)
             return True
+        category = category_of_url(stub.url)
+        sent_or_partial = rec is not None and (rec.notified or rec.matched is True)
+        if not sent_or_partial and not search.categories.allows(category):
+            # A known non-match, saved so that paging can stop at it. The hash names the
+            # category, so a listing moved to an allowed category differs and is opened again.
+            self._save(search, stub.ad_id, _hash(stub.title, stub.teaser, f"category {category}"),
+                       None, False, False)
+            return True
         if rec is not None:
             if rec.notified:
                 return True
@@ -413,7 +421,7 @@ class _Runner:
             return
         report.opened += 1
         desc_hash = _hash(listing.title, listing.description, listing.price_text)
-        is_match = matches(search, listing)
+        is_match = matches(search, listing, check_category=False)  # hearted: the category rule is waived
         mapped = self.store.messages(search.name, ad_id)
         if rec.notified and not mapped:
             # Marked as sent, but no message is mapped any more (deleted by hand, or a crash

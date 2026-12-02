@@ -8,12 +8,15 @@ from pathlib import Path
 import httpx
 import pytest
 
+from ka_crawler.client import KaClient
 from ka_crawler.config import Config
 from ka_crawler.cycle import RuntimeState, SearchReport, run_cycle
+from ka_crawler.notifier import ChatLookupError, Notifier
+from ka_crawler.runner import run_forever
 from ka_crawler.store import Store
 
 from .conftest import (
-    ADMIN, Item, CHAT, FakeClock, World, fixture_text, item, listing_html, listing_id,
+    ADMIN, TOKEN, Item, CHAT, FakeClock, World, fixture_text, item, listing_html, listing_id,
     make_config, make_search, with_description, with_price,
 )
 
@@ -1026,3 +1029,367 @@ def test_telegram_sends_are_at_least_two_seconds_apart(store: Store, clock: Fake
     assert methods.count("sendMessage") >= 4
     assert len(stamps) == len(w.sent)
     assert all(b - a >= 2.0 for a, b in zip(stamps, stamps[1:]))
+
+
+# ---- channel posts with the description as comments --------------------------------------
+CHANNEL = -1001111111111
+GROUP = -1002222222222
+LONG_TEXT = "\n".join(f"Zeile {i:04d} " + "x" * 80 for i in range(120))  # several chunks
+
+
+class Comments:
+    """A long-running notifier (startup discovery done once) driven through run_cycle."""
+
+    def __init__(self, w: World, clock: FakeClock, store: Store, cfg: Config) -> None:
+        w.clock = clock
+        self.w, self.clock, self.store, self.cfg = w, clock, store, cfg
+        self.ka = KaClient(w.client, clock.sleep, random.Random(1))
+        self.notifier = Notifier(w.client, TOKEN, clock.sleep, self.ka, clock, store)
+        self.notifier.discover([cfg.default_chat_id, *(s.chat_id for s in cfg.searches)])
+
+    def cycle(self, **kw) -> list[SearchReport]:
+        return run_cycle(
+            self.cfg, self.store, self.w.client, clock=self.clock, sleep=self.clock.sleep,
+            rng=random.Random(1), out=lambda s: None, ka=self.ka, notifier=self.notifier,
+            state=kw.pop("state", RuntimeState()), **kw,
+        )
+
+
+def channel_world(name: str = "private_vb", description: str | None = None) -> World:
+    w = World()
+    w.set_search(item(name))
+    page = listing_html(name)
+    w.add_listing(name, with_description(page, description) if description is not None else page)
+    w.add_channel(CHANNEL, GROUP)
+    return w
+
+
+def channel_cfg() -> Config:
+    return make_config(make_search(chat_id=CHANNEL))
+
+
+def first_forward(w: World) -> int:
+    """Forward id of the first post (the album's first photo) Telegram forwarded."""
+    return w.forwards[min(w.forwards)]
+
+
+def test_comments_mode_posts_album_to_channel_and_description_as_comment(
+    store: Store, clock: FakeClock
+):
+    w = channel_world(description="Alles unbenutzt und neu.")
+    seeded(store)
+    c = Comments(w, clock, store, channel_cfg())
+    reports = c.cycle()
+    assert reports[0].errors == []
+    assert [r.method for r in w.sent] == ["sendMediaGroup", "sendMessage"]
+    album, comment = w.sent
+    assert album.chat_id == str(CHANNEL)
+    assert comment.chat_id == GROUP
+    assert comment.json is not None
+    assert comment.json["reply_parameters"] == {"message_id": first_forward(w)}
+    assert "Alles unbenutzt und neu." in comment.text
+    assert "reply_to_message_id" not in comment.json
+    updates = [q for q in w.queries if q.method == "getUpdates"]
+    assert len(updates) == 1 and updates[0].json is not None
+    assert updates[0].json["allowed_updates"] == ["message"]
+    assert updates[0].json["timeout"] == 5
+    rec = store.get("rad", listing_id("private_vb"))
+    assert rec is not None and rec.notified and rec.post_ids == tuple(
+        sorted(m for (_, m) in w.forwards)
+    )
+
+
+def test_comments_mode_text_only_listing_posts_header_then_comment(
+    store: Store, clock: FakeClock
+):
+    w = channel_world("no_photos", description="Beschreibung hier.")
+    seeded(store)
+    Comments(w, clock, store, channel_cfg()).cycle()
+    assert [r.method for r in w.sent] == ["sendMessage", "sendMessage"]
+    header, comment = w.sent
+    assert header.chat_id == CHANNEL and "Beschreibung hier." not in header.text
+    assert "Nachhilfe für Schule" in header.text
+    assert comment.chat_id == GROUP and comment.text.startswith("Beschreibung hier.")
+    assert comment.json is not None
+    assert comment.json["reply_parameters"] == {"message_id": first_forward(w)}
+
+
+def test_comments_mode_text_only_without_description_sends_just_the_header(
+    store: Store, clock: FakeClock
+):
+    w = channel_world("no_photos", description="")
+    seeded(store)
+    Comments(w, clock, store, channel_cfg()).cycle()
+    assert [r.method for r in w.sent] == ["sendMessage"]
+    assert w.sent[0].chat_id == CHANNEL
+    assert not [q for q in w.queries if q.method == "getUpdates"]  # nothing to wait for
+
+
+def test_every_description_chunk_replies_to_the_forward(store: Store, clock: FakeClock):
+    w = channel_world(description=LONG_TEXT)
+    seeded(store)
+    Comments(w, clock, store, channel_cfg()).cycle()
+    comments = [r for r in w.sent if r.method == "sendMessage"]
+    assert len(comments) == 3
+    assert all(r.chat_id == GROUP for r in comments)
+    assert {json_of(r)["reply_parameters"]["message_id"] for r in comments} == {first_forward(w)}
+
+
+def json_of(req) -> dict:
+    assert req.json is not None
+    return req.json
+
+
+def test_forward_that_arrives_on_a_later_poll_is_waited_for(store: Store, clock: FakeClock):
+    w = channel_world()
+    w.forward_delay_polls = 2
+    seeded(store)
+    stamps: dict[str, float] = {}
+
+    def script(req, n):
+        stamps.setdefault(req.method, clock.now)
+        return None
+
+    w.tg_script = script
+    Comments(w, clock, store, channel_cfg()).cycle()
+    assert len([q for q in w.queries if q.method == "getUpdates"]) == 3
+    assert [r.method for r in w.sent] == ["sendMediaGroup", "sendMessage"]
+    assert w.sent[1].json is not None
+    assert w.sent[1].json["reply_parameters"] == {"message_id": first_forward(w)}
+    assert stamps["sendMessage"] - stamps["sendMediaGroup"] == 10.0  # two empty 5 s long polls
+
+
+def test_all_updates_are_confirmed_by_advancing_the_offset(store: Store, clock: FakeClock):
+    w = channel_world()
+    w.forward_delay_polls = 1
+    seeded(store)
+    Comments(w, clock, store, channel_cfg()).cycle()
+    offsets = [json_of(q)["offset"] for q in w.queries if q.method == "getUpdates"]
+    assert offsets == [0, 0]  # the update is delivered on the second poll
+    c = Comments(w, clock, store, channel_cfg())
+    c.w.forward_delay_polls = 0
+    c.w._posted(CHANNEL, 1)
+    c.notifier._poll_updates()
+    assert w.last_offset == 0
+    c.notifier._poll_updates()
+    assert w.last_offset > 100  # beyond every update id seen
+
+
+def test_forward_that_never_arrives_leaves_listing_unnotified_then_recovers_without_new_album(
+    store: Store, clock: FakeClock, caplog: pytest.LogCaptureFixture
+):
+    w = channel_world()
+    w.forward_delay_polls = 10**6
+    seeded(store)
+    c = Comments(w, clock, store, channel_cfg())
+    t0 = clock.now
+    reports = c.cycle()
+    assert reports[0].errors
+    assert [r.method for r in w.sent] == ["sendMediaGroup"]
+    polls = [q for q in w.queries if q.method == "getUpdates"]
+    assert 11 <= len(polls) <= 13 and 60 <= clock.now - t0 <= 75  # ~60 s on the injected clock
+    rec = store.get("rad", listing_id("private_vb"))
+    assert rec is not None and rec.matched and not rec.notified and rec.album_sent
+    assert rec.post_ids
+
+    w.release_forwards()
+    c.cycle()
+    assert [r.method for r in w.sent] == ["sendMediaGroup", "sendMessage"]  # no second album
+    assert json_of(w.sent[1])["reply_parameters"] == {"message_id": first_forward(w)}
+    rec = store.get("rad", listing_id("private_vb"))
+    assert rec is not None and rec.notified
+
+
+def test_mapping_seen_earlier_is_reused_from_the_store(store: Store, clock: FakeClock):
+    w = channel_world(description=LONG_TEXT)
+    seeded(store)
+    c = Comments(w, clock, store, channel_cfg())
+    sent_chunks = []
+
+    def fail_second_chunk(r, n):  # forward found, first chunk delivered, the second one fails
+        if r.method == "sendMessage":
+            sent_chunks.append(r)
+            return httpx.Response(400) if len(sent_chunks) == 2 else None
+        return None
+
+    w.tg_script = fail_second_chunk
+    c.cycle()
+    assert [r.method for r in w.sent].count("sendMessage") == 1
+    polls_before = len([q for q in w.queries if q.method == "getUpdates"])
+    assert polls_before == 1
+    w.tg_script = lambda r, n: None
+    w.forward_delay_polls = 10**6  # an update could not be fetched again anyway
+    w._updates.clear()
+    c.cycle()
+    assert len([q for q in w.queries if q.method == "getUpdates"]) == polls_before
+    comments = [r for r in w.sent if r.method == "sendMessage"]
+    assert len(comments) == 3  # the failed second chunk was retried, none repeated
+    assert {json_of(r)["reply_parameters"]["message_id"] for r in comments} == {first_forward(w)}
+    assert [r.method for r in w.sent].count("sendMediaGroup") == 1
+    rec = store.get("rad", listing_id("private_vb"))
+    assert rec is not None and rec.notified
+
+
+def test_every_forward_seen_is_recorded_not_only_the_awaited_one(store: Store, clock: FakeClock):
+    w = channel_world()
+    seeded(store)
+    foreign = w._posted(CHANNEL, 1)[0]["message_id"]  # someone else's channel post
+    Comments(w, clock, store, channel_cfg()).cycle()
+    assert store.get_forward(CHANNEL, foreign) == (GROUP, w.forwards[(CHANNEL, foreign)])
+
+
+def test_non_channel_targets_behave_as_before_and_never_poll(store: Store, clock: FakeClock):
+    w = World()
+    w.set_search(item("private_vb"))
+    w.add_listing("private_vb")
+    w.add_channel(CHANNEL, GROUP)  # exists, but is not the target
+    seeded(store)
+    c = Comments(w, clock, store, make_config(make_search(chat_id=CHAT)))
+    c.cycle()
+    assert [q.method for q in w.queries] == ["getChat"]  # one getChat, no getUpdates
+    assert [r.method for r in w.sent] == ["sendMediaGroup", "sendMessage"]
+    assert all(str(r.chat_id) == str(CHAT) for r in w.sent)
+    assert "reply_parameters" not in json_of(w.sent[1])
+
+
+def test_channel_without_linked_group_posts_description_in_the_channel(
+    store: Store, clock: FakeClock, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level("INFO")
+    w = World()
+    w.set_search(item("private_vb"))
+    w.add_listing("private_vb")
+    w.chats[CHANNEL] = {"id": CHANNEL, "type": "channel"}
+    seeded(store)
+    Comments(w, clock, store, make_config(make_search(chat_id=CHANNEL))).cycle()
+    assert [r.method for r in w.sent] == ["sendMediaGroup", "sendMessage"]
+    assert w.sent[1].chat_id == CHANNEL and "reply_parameters" not in json_of(w.sent[1])
+    assert all(q.method == "getChat" for q in w.queries)
+    assert "without a linked discussion group" in caplog.text
+
+
+def test_discovery_logs_channel_with_comments_and_asks_once_per_distinct_chat(
+    store: Store, clock: FakeClock, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level("INFO")
+    w = channel_world()
+    cfg = Config(
+        (make_search(name="a", chat_id=CHANNEL), make_search(name="b", chat_id=CHANNEL)),
+        TOKEN, ADMIN, CHANNEL,
+    )
+    Comments(w, clock, store, cfg)
+    assert [json_of(q)["chat_id"] for q in w.queries] == [CHANNEL]
+    assert f"chat {CHANNEL} is a channel; descriptions go to its comment thread in {GROUP}" in (
+        caplog.text
+    )
+
+
+def test_getchat_failure_is_a_clear_startup_error(store: Store, clock: FakeClock):
+    w = World()
+    w.chat_errors[CHANNEL] = (403, "Forbidden: bot is not a member of the channel chat")
+    ka = KaClient(w.client, clock.sleep, random.Random(1))
+    n = Notifier(w.client, TOKEN, clock.sleep, ka, clock, store)
+    with pytest.raises(ChatLookupError, match=str(CHANNEL)):
+        n.discover([CHANNEL])
+
+
+def test_getchat_failure_stops_run_forever_before_any_cycle(store: Store, clock: FakeClock):
+    w = channel_world()
+    w.chat_errors[CHANNEL] = (400, "Bad Request: chat not found")
+    with pytest.raises(ChatLookupError, match=str(CHANNEL)):
+        run_forever(channel_cfg(), store, w.client, clock=clock, sleep=clock.sleep,
+                    should_stop=lambda: False)
+    assert w.ka_requests == [] and w.sent == []
+
+
+def test_run_forever_discovers_channels_and_posts_comments(store: Store, clock: FakeClock):
+    w = channel_world()
+    w.clock = clock
+    seeded(store)
+    start = clock()
+    run_forever(channel_cfg(), store, w.client, clock=clock, sleep=clock.sleep,
+                should_stop=lambda: clock() - start > 100)
+    assert [r.method for r in w.sent] == ["sendMediaGroup", "sendMessage"]
+    assert w.sent[1].chat_id == GROUP
+
+
+def test_getupdates_is_not_delayed_by_the_gap_and_sends_stay_two_seconds_apart(
+    store: Store, clock: FakeClock
+):
+    w = channel_world(description=LONG_TEXT)
+    seeded(store)
+    log: list[tuple[str, float]] = []
+
+    def script(req, n):
+        log.append((req.method, clock.now))
+        return None
+
+    w.tg_script = script
+    c = Comments(w, clock, store, channel_cfg())
+    log.clear()
+    c.cycle()
+    methods = [m for m, _ in log]
+    assert methods[:2] == ["sendMediaGroup", "getUpdates"]
+    assert log[1][1] == log[0][1]  # the long poll starts right after the album, no gap
+    sends = [t for m, t in log if m != "getUpdates"]
+    assert len(sends) == 4  # album + three description chunks
+    assert all(b - a >= 2.0 for a, b in zip(sends, sends[1:]))
+
+
+def test_a_long_poll_counts_towards_the_gap_instead_of_adding_to_it(
+    store: Store, clock: FakeClock
+):
+    w = channel_world()
+    w.forward_delay_polls = 1  # one empty 5 s long poll, then the forward
+    seeded(store)
+    log: list[tuple[str, float]] = []
+    w.tg_script = lambda r, n: log.append((r.method, clock.now)) or None
+    Comments(w, clock, store, channel_cfg()).cycle()
+    by = {m: t for m, t in log if m != "getUpdates"}
+    last_poll = [t for m, t in log if m == "getUpdates"][-1]
+    assert by["sendMessage"] == last_poll  # no pacing sleep on top of the poll time
+    assert by["sendMessage"] - by["sendMediaGroup"] == 5.0
+
+
+def test_403_in_discussion_group_logs_how_to_fix_and_does_not_resend_album(
+    store: Store, clock: FakeClock, caplog: pytest.LogCaptureFixture
+):
+    w = channel_world()
+    seeded(store)
+    c = Comments(w, clock, store, channel_cfg())
+    w.tg_script = lambda r, n: (
+        httpx.Response(403, json={"ok": False, "description": "Forbidden: bot is not a member"})
+        if r.method == "sendMessage" else None
+    )
+    reports = c.cycle()
+    assert reports[0].errors
+    assert "discussion group as an admin" in caplog.text and str(GROUP) in caplog.text
+    rec = store.get("rad", listing_id("private_vb"))
+    assert rec is not None and not rec.notified and rec.album_sent
+    w.tg_script = lambda r, n: None
+    c.cycle()
+    assert [r.method for r in w.sent] == ["sendMediaGroup", "sendMessage"]
+    rec = store.get("rad", listing_id("private_vb"))
+    assert rec is not None and rec.notified
+
+
+def test_webhook_conflict_on_getupdates_is_explained(store: Store, clock: FakeClock):
+    w = channel_world()
+    seeded(store)
+    c = Comments(w, clock, store, channel_cfg())
+    w.tg_script = lambda r, n: httpx.Response(409) if r.method == "getUpdates" else None
+    reports = c.cycle()
+    assert any("webhook" in e for e in reports[0].errors)
+    assert [r.method for r in w.sent] == ["sendMediaGroup"]
+
+
+def test_admin_warnings_stay_plain_messages_with_comments_mode(store: Store, clock: FakeClock):
+    w = World()
+    w.add_channel(CHANNEL, GROUP)
+    w.search_status = 429
+    seeded(store)
+    Comments(w, clock, store, channel_cfg()).cycle()
+    warnings = w.sent_to_admin()
+    assert warnings and all(r.method == "sendMessage" for r in warnings)
+    assert all("reply_parameters" not in json_of(r) for r in warnings)
+    assert not [q for q in w.queries if q.method == "getUpdates"]

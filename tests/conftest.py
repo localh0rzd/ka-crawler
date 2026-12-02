@@ -166,6 +166,19 @@ class World:
         self.tg_calls = 0
         self.ka_requests: list[httpx.Request] = []
         self.image_requests: list[str] = []
+        # --- channels with a linked discussion group (comments mode) ---
+        self.clock: FakeClock | None = None  # a long poll without updates advances it
+        self.chats: dict[int | str, dict[str, Any]] = {}  # getChat answers; default: private
+        self.chat_errors: dict[int | str, tuple[int, str]] = {}  # getChat failures
+        self.channels: dict[int, int] = {}  # channel id -> linked discussion chat id
+        self.forward_delay_polls = 0  # that many getUpdates calls return nothing first
+        self.forwards: dict[tuple[int, int], int] = {}  # (channel, post id) -> forward id
+        self.queries: list[TgRequest] = []  # getChat / getUpdates requests (not in `sent`)
+        self.last_offset = 0
+        self._polls = 0
+        self._next_id: dict[int, int] = {}
+        self._updates: list[tuple[int, dict[str, Any]]] = []  # (visible from poll no., update)
+        self._update_id = 100
         self.client = httpx.Client(transport=httpx.MockTransport(self._handle))
 
     # configuration helpers
@@ -181,6 +194,54 @@ class World:
 
     def sent_to_admin(self) -> list[TgRequest]:
         return [r for r in self.tg if str(r.chat_id) == str(ADMIN)]
+
+    def add_channel(self, channel_id: int, discussion_id: int) -> None:
+        self.channels[channel_id] = discussion_id
+        self.chats[channel_id] = {
+            "id": channel_id, "type": "channel", "linked_chat_id": discussion_id,
+        }
+        self.chats[discussion_id] = {"id": discussion_id, "type": "supergroup"}
+
+    def release_forwards(self) -> None:
+        """Make forwards that are still being held back visible to the next getUpdates."""
+        self._updates = [(0, u) for _, u in self._updates]
+
+    def _new_id(self, chat: int) -> int:
+        self._next_id[chat] = self._next_id.get(chat, 500) + 1
+        return self._next_id[chat]
+
+    def _posted(self, chat_id: int | str, count: int) -> list[dict[str, Any]]:
+        """Message ids Telegram would assign; a channel post is auto-forwarded (as an update)."""
+        chat = int(chat_id)
+        messages = [{"message_id": self._new_id(chat), "chat": {"id": chat}} for _ in range(count)]
+        linked = self.channels.get(chat)
+        if linked is None:
+            return messages
+        for m in messages:
+            fwd = self._new_id(linked)
+            self.forwards[(chat, m["message_id"])] = fwd
+            self._update_id += 1
+            self._updates.append((self._polls + self.forward_delay_polls + 1, {
+                "update_id": self._update_id,
+                "message": {
+                    "message_id": fwd, "chat": {"id": linked, "type": "supergroup"},
+                    "is_automatic_forward": True,
+                    "forward_origin": {"type": "channel", "message_id": m["message_id"],
+                                       "chat": {"id": chat, "type": "channel"}, "date": 1},
+                },
+            }))
+        return messages
+
+    def _get_updates(self, rec: TgRequest) -> httpx.Response:
+        assert rec.json is not None
+        self._polls += 1
+        offset = rec.json.get("offset", 0)
+        self.last_offset = offset
+        self._updates = [(v, u) for v, u in self._updates if u["update_id"] >= offset]  # confirmed
+        ready = [u for v, u in self._updates if v <= self._polls]
+        if not ready and self.clock is not None:
+            self.clock.advance(rec.json["timeout"])  # the long poll blocks until it times out
+        return httpx.Response(200, json={"ok": True, "result": ready})
 
     # transport
     def _handle(self, req: httpx.Request) -> httpx.Response:
@@ -226,8 +287,25 @@ class World:
         scripted = self.tg_script(rec, self.tg_calls)
         if scripted is not None:
             return scripted
+        if method in ("getChat", "getUpdates"):
+            self.queries.append(rec)
+            if method == "getUpdates":
+                return self._get_updates(rec)
+            assert rec.json is not None
+            chat_id = rec.json["chat_id"]
+            if chat_id in self.chat_errors:
+                code, text = self.chat_errors[chat_id]
+                return httpx.Response(code, json={"ok": False, "description": text})
+            chat = self.chats.get(chat_id, {"id": chat_id, "type": "private"})
+            return httpx.Response(200, json={"ok": True, "result": chat})
         self.tg.append(rec)
-        return httpx.Response(200, json={"ok": True, "result": {}})
+        if method == "sendMediaGroup":
+            result: Any = self._posted(rec.chat_id, len(rec.media))
+        elif method == "sendMessage":
+            result = self._posted(rec.chat_id, 1)[0]
+        else:
+            result = {}
+        return httpx.Response(200, json={"ok": True, "result": result})
 
 
 class FakeClock:

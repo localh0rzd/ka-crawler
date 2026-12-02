@@ -97,6 +97,21 @@ def test_unknown_city_fails_startup(
     assert "Leipzig" in capsys.readouterr().err
 
 
+def test_unreachable_target_chat_is_a_clear_startup_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:TESTTOKEN")
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    w = World()
+    w.chat_errors[1] = (403, "Forbidden: bot is not a member of the channel chat")
+    rc = main(["-c", str(write_config(tmp_path)), "--db", str(tmp_path / "x.db")],
+              transport=w.client._transport)
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "startup error" in err and "chat 1" in err and "Is the bot a member" in err
+    assert w.sent == []
+
+
 def test_blocked_location_lookup_is_a_clear_startup_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ):
@@ -138,7 +153,7 @@ def test_sigterm_stops_gracefully_without_traceback(
 
     from .conftest import fixture_text
 
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:TESTTOKEN")
     w = World()
     w.search_override = fixture_text("search_empty.html")
     previous = signal.getsignal(signal.SIGTERM)
@@ -151,3 +166,54 @@ def test_sigterm_stops_gracefully_without_traceback(
         timer.cancel()
         signal.signal(signal.SIGTERM, previous)
     assert rc == 0
+
+
+def test_bot_token_never_appears_in_info_logs(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    from .conftest import TOKEN, listing_html, with_description
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TOKEN)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    monkeypatch.setattr("ka_crawler.client.DELAY_RANGE", (0.0, 0.0))
+    caplog.set_level(logging.INFO)
+    w = World()
+    w.set_search(item("no_photos"))
+    w.add_listing("no_photos", with_description(listing_html("no_photos"), "unbenutzt"))
+    db = tmp_path / "x.db"
+    seed = Store(db)
+    seed.mark_seeded("x")
+    seed.close()
+    # one real cycle through the CLI (sends to Telegram), then stop via SIGTERM
+    import os
+    import signal
+    import threading
+
+    previous = signal.getsignal(signal.SIGTERM)
+    timer = threading.Timer(1.0, os.kill, (os.getpid(), signal.SIGTERM))
+    timer.start()
+    try:
+        rc = main(["-c", str(write_config(tmp_path)), "--db", str(db)],
+                  transport=w.client._transport)
+    finally:
+        timer.cancel()
+        signal.signal(signal.SIGTERM, previous)
+    assert rc == 0
+    assert [r.method for r in w.sent] == ["sendMessage"]  # Telegram really was called
+    assert "TESTTOKEN" not in caplog.text and TOKEN not in caplog.text
+    assert "api.telegram.org" not in caplog.text
+
+
+def test_redact_removes_token_from_urls_and_tracebacks():
+    from ka_crawler.logsetup import RedactingFormatter, redact
+
+    assert redact("POST https://api.telegram.org/bot123:AB-c_d/sendMessage x") == (
+        "POST https://api.telegram.org/bot<redacted>/sendMessage x"
+    )
+    try:
+        raise RuntimeError("boom https://api.telegram.org/bot123:SECRET/getMe")
+    except RuntimeError:
+        import sys
+
+        rec = logging.LogRecord("n", logging.ERROR, "f", 1, "failed", None, sys.exc_info())
+    assert "SECRET" not in RedactingFormatter("%(message)s").format(rec)

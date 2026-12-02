@@ -14,7 +14,7 @@ from .client import Blocked, FetchError, KaClient, search_url
 from .config import Config, Search
 from .matcher import matches
 from .models import Listing, ListingStub
-from .notifier import Notifier, SendProgress, TelegramError
+from .notifier import DiscussionAccessError, Notifier, SendProgress, TelegramError
 from .parser import ParseError, parse_listing_page, parse_search_page
 from .store import Store
 
@@ -85,20 +85,21 @@ def run_cycle(
     out: Callable[[str], None] = print,
     ka: KaClient | None = None,
     should_stop: Callable[[], bool] = lambda: False,
+    notifier: Notifier | None = None,
 ) -> list[SearchReport]:
     """Run every search that is due once. Never raises for per-search problems.
 
     `ka` lets the caller share one politeness state (request pacing) across cycles and
-    startup; `should_stop` is checked between searches and between listings, never mid-send.
+    startup; `notifier` the long-lived Telegram client of a long-running process (it knows
+    which chats are channels with comments); `should_stop` is checked between searches and between listings, never mid-send.
     """
     state = state if state is not None else RuntimeState()
     rng = rng or random.Random()
     ka = ka if ka is not None else KaClient(client, sleep, rng)
-    notifier = (
-        None
-        if dry_run
-        else Notifier(client, config.bot_token or "", sleep, ka, clock)
-    )
+    if dry_run:
+        notifier = None
+    elif notifier is None:
+        notifier = Notifier(client, config.bot_token or "", sleep, ka, clock, store)
     runner = _Runner(config, store, ka, notifier, clock, state, dry_run, out, should_stop)
     reports: list[SearchReport] = []
     for search in config.searches:
@@ -251,6 +252,7 @@ class _Runner:
                 teaser_hash=teaser_hash, desc_hash=desc_hash, matched=matched, notified=notified,
                 album_sent=progress.album_sent if progress else None,
                 chunks_sent=progress.chunks_sent if progress else None,
+                post_ids=progress.post_ids if progress else None,
             )
 
         if rec is not None and rec.matched is False and rec.desc_hash == desc_hash:
@@ -265,12 +267,21 @@ class _Runner:
             self._print_match(search, stub, listing)
             return True
         assert self.notifier is not None
-        resume = SendProgress(rec.album_sent, rec.chunks_sent) if rec is not None else SendProgress()
+        resume = SendProgress(rec.album_sent, rec.chunks_sent, rec.post_ids) if rec is not None else SendProgress()
         try:
             self.notifier.send_listing(
                 search.chat_id, listing, stub.url, resume,
                 lambda p: save(True, False, p),
             )
+        except DiscussionAccessError as exc:
+            save(True, False)
+            report.errors.append(f"telegram: {exc}")
+            log.error(
+                "search %s: sending %s failed: %s. Add the bot to the channel's discussion "
+                "group as an admin. Will retry next cycle (the album is not sent again).",
+                search.name, stub.ad_id, exc,
+            )
+            return False
         except TelegramError as exc:
             save(True, False)
             report.errors.append(f"telegram: {exc}")

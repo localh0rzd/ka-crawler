@@ -194,3 +194,16 @@ def test_parse_config_accepts_dicts():
         ENV,
     )
     assert cfg.searches[0].chat_id == "@chan"
+
+
+def test_negative_group_chat_ids_are_accepted():
+    cfg = parse_config(
+        {"telegram": {"default_chat_id": -1006092183279, "admin_chat_id": -100123},
+         "searches": [
+             {"name": "a", "term": "b", "location_id": 1, "radius_km": 5},
+             {"name": "c", "term": "d", "location_id": 1, "radius_km": 5,
+              "chat_id": -1009999999999}]},
+        ENV,
+    )
+    assert cfg.default_chat_id == -1006092183279 and cfg.admin_chat_id == -100123
+    assert [x.chat_id for x in cfg.searches] == [-1006092183279, -1009999999999]

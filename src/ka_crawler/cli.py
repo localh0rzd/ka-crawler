@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import logging
 import os
 import signal
 import sys
@@ -17,6 +16,8 @@ from .client import KaClient
 from .config import ConfigError, load_config
 from .cycle import run_cycle
 from .location import resolve_locations
+from .notifier import ChatLookupError
+from .logsetup import setup_logging
 from .runner import run_forever
 from .store import Store
 
@@ -41,10 +42,7 @@ def main(
         help="dry run: one cycle, print matches, no Telegram calls, no state written",
     )
     args = parser.parse_args(argv)
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        stream=sys.stderr,
-    )
+    setup_logging()
     try:
         config = load_config(args.config, os.environ, require_token=not args.once)
         with httpx.Client(timeout=30.0, follow_redirects=True, transport=transport) as client:
@@ -74,6 +72,9 @@ def main(
                     signal.signal(sig, handler)
     except ConfigError as exc:
         print(f"configuration error: {exc}", file=sys.stderr)
+        return 2
+    except ChatLookupError as exc:
+        print(f"startup error: {exc}", file=sys.stderr)
         return 2
     return 0
 

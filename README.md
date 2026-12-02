@@ -59,6 +59,26 @@ searches:
       price: {min: 50, max: 300}         # listings without a numeric price ("VB", "Zu verschenken") pass
 ```
 
+### Optional: posting to a channel with the description as comments
+
+Instead of a private chat you can post every matching listing to a Telegram channel: the
+photo album is the channel post and the description appears underneath, in the post's comment
+thread (where "Leave a comment" sits):
+
+1. Create the channel and link a discussion group to it (channel settings, **Discussion**).
+2. Add your bot to the channel as an **administrator** with the **Post messages** right.
+3. Add your bot to the discussion group as an **administrator** too, so it may write there.
+4. Use the channel's id (negative, like `-1001234567890`) as `telegram.default_chat_id` or as a
+   search's `chat_id`.
+5. Make sure the bot has no webhook set (`curl "https://api.telegram.org/bot<TOKEN>/deleteWebhook"`
+   removes one): the crawler reads the forwarded posts with `getUpdates`, which Telegram refuses
+   while a webhook is active.
+
+Nothing else is configured: at startup the crawler asks Telegram about every target chat and
+logs what it found, for example `chat -100... is a channel; descriptions go to its comment
+thread in -100...`. A channel without a linked discussion group works too; the description then
+follows as ordinary posts in the channel. `--once` makes no Telegram calls and is unaffected.
+
 See `config.example.yaml` for all options. Invalid values (unknown city, bad radius, broken
 regex, missing fields or token) stop the program at startup with a clear error. Config changes
 take effect after a restart.
@@ -169,10 +189,24 @@ To update: copy the new `pyproject.toml` and `src` to `/opt/ka-crawler/`, run
 - You are notified at most once per listing per search, also across restarts.
 - A matching listing arrives as an album of up to 10 photos (caption: title, price, location,
   link) followed by the full description. Listings without photos arrive as text.
+- For a channel with a linked discussion group (see [posting to a channel with
+  comments](#optional-posting-to-a-channel-with-the-description-as-comments)) the album (or, for
+  a listing without photos, a header message) is posted to the channel. Telegram forwards the
+  post into the discussion group automatically; the crawler waits for that forward (long
+  polling `getUpdates` for up to about 60 s) and sends the description as replies to it, which
+  puts it into the post's comment thread. If the forward does not show up in time, or the bot
+  may not write in the discussion group (the log then says to add it as an admin), the listing
+  stays un-notified and the next cycle only finds the forward and sends the missing description
+  parts; the album is never posted twice. Other chats (private chats, groups) behave as before.
 - Telegram messages are sent at least 2 s apart (`TELEGRAM_MIN_GAP_S`).
+  Waiting for the forward (`getUpdates`) is not subject to this gap.
 - If Kleinanzeigen blocks the crawler (HTTP 403/429, captcha) the search backs off
   exponentially. Blocks and suspected layout changes are reported to the admin chat at most
   once per hour.
+
+Logs never contain the bot token: `httpx`/`httpcore` request logging is turned down to
+WARNING, and any Telegram API URL that does reach a log line is redacted. Kleinanzeigen fetches
+are logged by the crawler itself (URL only).
 
 ## Development
 

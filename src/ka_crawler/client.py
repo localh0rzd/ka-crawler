@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import random
 import re
 from collections.abc import Callable
@@ -12,6 +13,8 @@ import httpx
 from .config import Search
 from .models import BASE_URL
 from .parser import looks_like_challenge
+
+log = logging.getLogger(__name__)
 
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -67,6 +70,7 @@ class KaClient:
         # Kleinanzeigen sets cookies that flip later pages to an A/B "astro" layout this
         # parser does not know. Stay cookie-less so every request gets the same layout.
         self._http.cookies.clear()
+        log.info("GET %s", url)
         try:
             resp = self._http.get(url, headers=HEADERS)
         except httpx.HTTPError as exc:

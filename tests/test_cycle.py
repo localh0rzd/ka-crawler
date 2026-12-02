@@ -755,7 +755,8 @@ def test_random_2_to_5_second_pauses_between_kleinanzeigen_requests(store: Store
     for n in ("no_photos", "private_vb", "commercial"):
         w.add_listing(n)
     seeded(store)
-    cycle(w, clock, store, make_config(make_search()))
+    # dry run: no Telegram sends, so only Kleinanzeigen pacing sleeps are recorded
+    cycle(w, clock, store, make_config(make_search()), dry_run=True)
     n_requests = len(w.ka_requests)
     assert n_requests == 4
     assert len(clock.sleeps) == n_requests - 1
@@ -1002,3 +1003,26 @@ def test_listing_description_mentioning_captcha_still_matches(store: Store, cloc
     assert reports[0].errors == []
     assert [r.method for r in w.sent] == ["sendMessage"]
     assert w.sent_to_admin() == []
+
+
+# ---- Telegram pacing: >= 2 s between consecutive sends ----------------------------------
+def test_telegram_sends_are_at_least_two_seconds_apart(store: Store, clock: FakeClock):
+    w = World()
+    w.set_search(item("private_vb"), item("top"))
+    long_text = "\n".join(f"Zeile {i:04d} " + "x" * 80 for i in range(120))  # several chunks
+    for name in ("private_vb", "top"):
+        w.add_listing(name, with_description(listing_html(name), long_text))
+    stamps: list[float] = []
+
+    def script(req, n):  # records fake-clock time of every Telegram request
+        stamps.append(clock.now)
+        return None
+
+    w.tg_script = script
+    seeded(store)
+    cycle(w, clock, store, make_config(make_search()))
+    methods = [r.method for r in w.sent]
+    assert methods.count("sendMediaGroup") == 2
+    assert methods.count("sendMessage") >= 4
+    assert len(stamps) == len(w.sent)
+    assert all(b - a >= 2.0 for a, b in zip(stamps, stamps[1:]))

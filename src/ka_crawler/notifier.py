@@ -19,6 +19,7 @@ MESSAGE_LIMIT = 4096
 ALBUM_LIMIT = 10
 MAX_RATE_LIMIT_RETRIES = 3
 SERVER_ERROR_BACKOFF = (1.0, 3.0)
+TELEGRAM_MIN_GAP_S = 2.0  # min pause between the end of one Telegram send and the next start
 
 
 class TelegramError(Exception):
@@ -73,11 +74,37 @@ class Notifier:
         token: str,
         sleep: Callable[[float], None],
         ka: KaClient,
+        clock: Callable[[], float],
     ) -> None:
         self._http = http
         self._token = token
         self._sleep = sleep
         self._ka = ka
+        self._clock = clock
+        self._last_send_end: float | None = None
+
+    def _pace(self) -> None:
+        """Sleep only the remainder of TELEGRAM_MIN_GAP_S since the previous send finished."""
+        if self._last_send_end is None:
+            return
+        remaining = TELEGRAM_MIN_GAP_S - (self._clock() - self._last_send_end)
+        if remaining > 0:
+            self._sleep(remaining)
+
+    def _post(
+        self,
+        url: str,
+        data: dict[str, str] | None,
+        files: dict[str, tuple[str, bytes, str]] | None,
+        payload: dict[str, object] | None,
+    ) -> httpx.Response:
+        self._pace()
+        try:
+            if files is not None:
+                return self._http.post(url, data=data, files=files)
+            return self._http.post(url, json=payload)
+        finally:
+            self._last_send_end = self._clock()
 
     def _call(
         self,
@@ -92,10 +119,7 @@ class Notifier:
         server_retries = 0
         while True:
             try:
-                if files is not None:
-                    resp = self._http.post(url, data=data, files=files)
-                else:
-                    resp = self._http.post(url, json=payload)
+                resp = self._post(url, data, files, payload)
             except httpx.HTTPError as exc:
                 if server_retries < len(SERVER_ERROR_BACKOFF):
                     self._sleep(SERVER_ERROR_BACKOFF[server_retries])

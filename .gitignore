@@ -4,3 +4,8 @@ __pycache__/
 .mypy_cache/
 .pytest_cache/
 *.db
+
+# local deployment files (may contain secrets)
+config.yaml
+compose.yaml
+.env.ka-crawler

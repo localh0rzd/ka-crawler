@@ -97,7 +97,7 @@ def run_cycle(
     notifier = (
         None
         if dry_run
-        else Notifier(client, config.bot_token or "", sleep, ka)
+        else Notifier(client, config.bot_token or "", sleep, ka, clock)
     )
     runner = _Runner(config, store, ka, notifier, clock, state, dry_run, out, should_stop)
     reports: list[SearchReport] = []

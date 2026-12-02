@@ -1,0 +1,15 @@
+# Example docker compose file. Copy to compose.yaml.
+#   cp config.example.yaml config.yaml          # then edit
+#   echo 'TELEGRAM_BOT_TOKEN=123456:ABC...' > .env.ka-crawler
+#   docker compose up -d --build
+services:
+  ka-crawler:
+    build: .
+    restart: unless-stopped
+    env_file: .env.ka-crawler          # provides TELEGRAM_BOT_TOKEN
+    volumes:
+      - ./config.yaml:/config/config.yaml:ro
+      - ka-crawler-state:/data         # SQLite state
+
+volumes:
+  ka-crawler-state:

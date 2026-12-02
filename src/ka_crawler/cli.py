@@ -1,0 +1,82 @@
+"""Command line entry point."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+
+import httpx
+
+from .client import KaClient
+from .config import ConfigError, load_config
+from .cycle import run_cycle
+from .location import resolve_locations
+from .runner import run_forever
+from .store import Store
+
+
+
+def main(
+    argv: list[str] | None = None, *, transport: httpx.BaseTransport | None = None
+) -> int:
+    parser = argparse.ArgumentParser(prog="ka-crawler", description=__doc__)
+    parser.add_argument(
+        "-c", "--config", type=Path,
+        default=Path(os.environ.get("KA_CRAWLER_CONFIG", "config.yaml")),
+        help="config file (env KA_CRAWLER_CONFIG, default config.yaml)",
+    )
+    parser.add_argument(
+        "--db", type=Path,
+        default=Path(os.environ.get("KA_CRAWLER_DB", "ka-crawler.db")),
+        help="SQLite state file (env KA_CRAWLER_DB, default ka-crawler.db)",
+    )
+    parser.add_argument(
+        "--once", action="store_true",
+        help="dry run: one cycle, print matches, no Telegram calls, no state written",
+    )
+    args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stderr,
+    )
+    try:
+        config = load_config(args.config, os.environ, require_token=not args.once)
+        with httpx.Client(timeout=30.0, follow_redirects=True, transport=transport) as client:
+            if args.once:
+                ka = KaClient(client, time.sleep)  # one politeness state for the whole run
+                config = resolve_locations(config, ka)
+                run_cycle(config, Store(":memory:"), client, clock=time.monotonic,
+                          sleep=time.sleep, dry_run=True, ka=ka)
+                return 0
+            # SIGTERM/SIGINT only set a flag; the loop stops between listings, never mid-send.
+            stop = threading.Event()
+
+            def sleep(seconds: float) -> None:
+                stop.wait(seconds)  # wakes early on stop
+
+            ka = KaClient(client, sleep)
+            config = resolve_locations(config, ka)
+            old = {sig: signal.signal(sig, lambda *_: stop.set())
+                   for sig in (signal.SIGTERM, signal.SIGINT)}
+            store = Store(args.db)
+            try:
+                run_forever(config, store, client, sleep=sleep,
+                            should_stop=stop.is_set, ka=ka)
+            finally:
+                store.close()
+                for sig, handler in old.items():
+                    signal.signal(sig, handler)
+    except ConfigError as exc:
+        print(f"configuration error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,196 @@
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+import httpx
+import pytest
+
+from ka_crawler.client import KaClient
+from ka_crawler.config import Config, ConfigError, load_config, parse_config
+from ka_crawler.location import resolve_locations
+
+from .conftest import World
+
+ENV = {"TELEGRAM_BOT_TOKEN": "t"}
+
+
+def write(tmp_path: Path, text: str) -> Path:
+    p = tmp_path / "config.yaml"
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+FULL = """
+telegram:
+  default_chat_id: 123
+  admin_chat_id: 456
+searches:
+  - name: rennrad-leipzig
+    term: rennrad
+    location: Leipzig
+    radius_km: 10
+    private_only: true
+    backfill: true
+    match:
+      all: [unbenutzt]
+      any: [OVP, originalverpackt]
+      none: [defekt]
+      regex: '\\b(52|54) ?cm\\b'
+      price: {min: 50, max: 300}
+  - name: second
+    term: gravel
+    location_id: 4233
+    radius_km: 50
+    chat_id: 789
+"""
+
+
+def test_full_config_loads(tmp_path: Path):
+    cfg = load_config(write(tmp_path, FULL), ENV)
+    assert cfg.bot_token == "t" and cfg.admin_chat_id == 456
+    first, second = cfg.searches
+    assert first.chat_id == 123 and second.chat_id == 789
+    assert first.private_only and first.backfill and not second.backfill
+    assert first.match.all == ("unbenutzt",) and first.match.any == ("OVP", "originalverpackt")
+    assert first.match.regex is not None and first.match.regex.search("54 CM")
+    assert first.match.price is not None and first.match.price.max == 300
+    assert second.location_id == 4233 and second.location is None
+
+
+def bad(tmp_path: Path, text: str, env=ENV) -> str:
+    with pytest.raises(ConfigError) as exc:
+        load_config(write(tmp_path, text), env)
+    return str(exc.value)
+
+
+BASE = "telegram: {default_chat_id: 1}\nsearches:\n  - name: x\n    term: a\n    location: Leipzig\n    radius_km: 10\n"
+
+
+def test_minimal_config_is_valid(tmp_path: Path):
+    assert len(load_config(write(tmp_path, BASE), ENV).searches) == 1
+
+
+@pytest.mark.parametrize("radius", [7, 0, 250, "10", 10.5])
+def test_invalid_radius(tmp_path: Path, radius):
+    msg = bad(tmp_path, BASE.replace("radius_km: 10", f"radius_km: {radius!r}"))
+    assert "radius_km" in msg and "5/10/20/30/50/100/150/200" in msg and "'x'" in msg
+
+
+@pytest.mark.parametrize("radius", [5, 10, 20, 30, 50, 100, 150, 200])
+def test_valid_radii(tmp_path: Path, radius: int):
+    cfg = load_config(write(tmp_path, BASE.replace("radius_km: 10", f"radius_km: {radius}")), ENV)
+    assert cfg.searches[0].radius_km == radius
+
+
+def test_invalid_regex(tmp_path: Path):
+    msg = bad(tmp_path, BASE + "    match:\n      regex: '('\n")
+    assert "regex" in msg and "'x'" in msg
+
+
+def test_missing_token(tmp_path: Path):
+    assert "TELEGRAM_BOT_TOKEN" in bad(tmp_path, BASE, env={})
+
+
+def test_token_not_required_for_dry_run(tmp_path: Path):
+    cfg = load_config(write(tmp_path, BASE), {}, require_token=False)
+    assert cfg.bot_token is None
+
+
+@pytest.mark.parametrize(
+    ("remove", "needle"),
+    [("    term: a\n", "term"), ("    location: Leipzig\n", "location"),
+     ("    radius_km: 10\n", "radius_km")],
+)
+def test_missing_required_fields(tmp_path: Path, remove: str, needle: str):
+    msg = bad(tmp_path, BASE.replace(remove, ""))
+    assert needle in msg and "'x'" in msg
+
+
+def test_missing_name_is_reported(tmp_path: Path):
+    assert "name" in bad(tmp_path, BASE.replace("name: x", "term0: x"))
+
+
+def test_missing_chat_everywhere(tmp_path: Path):
+    msg = bad(tmp_path, BASE.replace("telegram: {default_chat_id: 1}", "telegram: {}"))
+    assert "chat_id" in msg and "'x'" in msg
+
+
+def test_missing_searches(tmp_path: Path):
+    assert "searches" in bad(tmp_path, "telegram: {default_chat_id: 1}\n")
+
+
+def test_unknown_keys_are_rejected(tmp_path: Path):
+    assert "regexp" in bad(tmp_path, BASE + "    match:\n      regexp: a\n")
+    assert "colour" in bad(tmp_path, BASE + "    colour: red\n")
+
+
+def test_duplicate_search_names(tmp_path: Path):
+    block = BASE.split("searches:\n")[1]
+    assert "duplicate" in bad(tmp_path, BASE + block)
+
+
+def test_price_min_above_max(tmp_path: Path):
+    assert "price" in bad(tmp_path, BASE + "    match:\n      price: {min: 5, max: 1}\n")
+
+
+def test_invalid_yaml_and_missing_file(tmp_path: Path):
+    assert "YAML" in bad(tmp_path, "a: [")
+    with pytest.raises(ConfigError):
+        load_config(tmp_path / "nope.yaml", ENV)
+
+
+# ---- location resolution -------------------------------------------------------------
+def cfg_for(tmp_path: Path, text: str) -> Config:
+    return load_config(write(tmp_path, text), ENV)
+
+
+def test_city_resolves_to_top_suggestion_and_is_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    w = World()
+    caplog.set_level(logging.INFO)
+    cfg = resolve_locations(cfg_for(tmp_path, BASE), KaClient(w.client, lambda s: None))
+    s = cfg.searches[0]
+    assert s.location_id == 4233 and s.location_label == "Leipzig - Sachsen"
+    assert "Leipzig → 4233 (Leipzig - Sachsen)" in caplog.text
+    assert "query=Leipzig" in str(w.ka_requests[0].url)
+
+
+def test_explicit_location_id_bypasses_lookup(tmp_path: Path):
+    w = World()
+    text = BASE.replace("location: Leipzig", "location: Leipzig\n    location_id: 77")
+    cfg = resolve_locations(cfg_for(tmp_path, text), KaClient(w.client, lambda s: None))
+    assert cfg.searches[0].location_id == 77
+    assert w.ka_requests == []
+
+
+def test_unknown_city_is_a_startup_error(tmp_path: Path):
+    w = World()
+    w.location_json = '{"_0": "Deutschland"}'
+    with pytest.raises(ConfigError) as exc:
+        resolve_locations(cfg_for(tmp_path, BASE.replace("Leipzig", "Xyzzyville")),
+                          KaClient(w.client, lambda s: None))
+    assert "'x'" in str(exc.value) and "Xyzzyville" in str(exc.value)
+
+
+def test_empty_suggestions_is_a_startup_error(tmp_path: Path):
+    w = World()
+    w.location_json = "{}"
+    with pytest.raises(ConfigError):
+        resolve_locations(cfg_for(tmp_path, BASE), KaClient(w.client, lambda s: None))
+
+
+def test_lookup_failure_is_a_startup_error(tmp_path: Path):
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    with pytest.raises(ConfigError):
+        resolve_locations(cfg_for(tmp_path, BASE), KaClient(client, lambda s: None))
+
+
+def test_parse_config_accepts_dicts():
+    cfg = parse_config(
+        {"telegram": {"default_chat_id": "@chan"},
+         "searches": [{"name": "a", "term": "b", "location_id": 1, "radius_km": 5}]},
+        ENV,
+    )
+    assert cfg.searches[0].chat_id == "@chan"

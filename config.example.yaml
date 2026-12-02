@@ -1,0 +1,23 @@
+# ka-crawler example configuration. Copy to config.yaml and adjust.
+# The bot token is NOT stored here: set TELEGRAM_BOT_TOKEN in the environment.
+# Config changes take effect after a restart.
+
+telegram:
+  default_chat_id: 123456789
+  admin_chat_id: 123456789        # receives block / layout-change warnings (max once per hour)
+
+searches:
+  - name: rennrad-leipzig         # used in logs and state
+    term: rennrad
+    location: Leipzig             # resolved at startup, logged as "Leipzig → 4233 (Leipzig - Sachsen)"
+    # location_id: 4233           # optional explicit override (skips the lookup)
+    radius_km: 10                 # one of 5/10/20/30/50/100/150/200
+    # chat_id: 123456789          # optional, defaults to telegram.default_chat_id
+    private_only: false           # skip commercial sellers
+    backfill: false               # true: also notify about matches already online on first run
+    match:                        # all optional; case-insensitive; title + full description
+      all: ["unbenutzt"]          # every term must appear
+      any: ["OVP", "originalverpackt"]   # at least one must appear
+      none: ["defekt", "bastler"] # reject if any appears
+      regex: '\b(52|54) ?cm\b'
+      price: {min: 50, max: 300}  # listings without a numeric price ("VB", "Zu verschenken") pass

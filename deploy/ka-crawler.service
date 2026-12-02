@@ -1,0 +1,27 @@
+[Unit]
+Description=Kleinanzeigen search watcher (Telegram notifications)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# Adjust paths/user. The env file holds: TELEGRAM_BOT_TOKEN=123456:ABC...
+User=ka-crawler
+WorkingDirectory=/opt/ka-crawler
+EnvironmentFile=/etc/ka-crawler/env
+Environment=KA_CRAWLER_CONFIG=/etc/ka-crawler/config.yaml
+Environment=KA_CRAWLER_DB=/var/lib/ka-crawler/state.db
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/ka-crawler/.venv/bin/ka-crawler
+Restart=always
+RestartSec=10
+StateDirectory=ka-crawler
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

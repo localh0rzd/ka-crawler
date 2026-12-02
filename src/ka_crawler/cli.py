@@ -20,7 +20,7 @@ from .notifier import ChatLookupError
 from .logsetup import setup_logging
 from .runner import run_forever
 from .store import Store
-
+from .telegram_check import TelegramConfigError, check_telegram
 
 
 def main(
@@ -52,6 +52,7 @@ def main(
                 run_cycle(config, Store(":memory:"), client, clock=time.monotonic,
                           sleep=time.sleep, dry_run=True, ka=ka)
                 return 0
+            check_telegram(config, client, time.sleep)  # before any other request or file
             # SIGTERM/SIGINT only set a flag; the loop stops between listings, never mid-send.
             stop = threading.Event()
 
@@ -73,7 +74,7 @@ def main(
     except ConfigError as exc:
         print(f"configuration error: {exc}", file=sys.stderr)
         return 2
-    except ChatLookupError as exc:
+    except (ChatLookupError, TelegramConfigError) as exc:
         print(f"startup error: {exc}", file=sys.stderr)
         return 2
     return 0

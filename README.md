@@ -14,6 +14,9 @@ There are two ways to run it:
 
 Both need the same two preparation steps first.
 
+Just want to see it work? Use a [throwaway Docker container](#quick-try-throwaway-docker-container);
+its dry run needs no preparation.
+
 ## 1. Create a Telegram bot and find your chat id
 
 1. In Telegram, message [@BotFather](https://t.me/BotFather), send `/newbot` and follow the
@@ -74,10 +77,16 @@ thread (where "Leave a comment" sits):
    removes one): the crawler reads the forwarded posts with `getUpdates`, which Telegram refuses
    while a webhook is active.
 
-Nothing else is configured: at startup the crawler asks Telegram about every target chat and
-logs what it found, for example `chat -100... is a channel; descriptions go to its comment
+Nothing else is configured. Before doing anything else (before any Kleinanzeigen request and
+before the state file is created) the crawler validates the Telegram setup and exits with
+status 2 and a clear message if something is wrong: a rejected bot token, Telegram not
+reachable, a webhook set for the bot, or a chat where the bot cannot post (not a member, a
+private chat that never pressed Start or blocked the bot, a channel without the Post messages
+right, a muted or restricted group, a discussion group where the bot is neither an
+administrator nor allowed to read all messages). All chat problems are listed together. No test
+message is sent. Then it asks Telegram about every target chat and logs what it found, for example `chat -100... is a channel; descriptions go to its comment
 thread in -100...`. A channel without a linked discussion group works too; the description then
-follows as ordinary posts in the channel. `--once` makes no Telegram calls and is unaffected.
+follows as ordinary posts in the channel. `--once` makes no Telegram calls, needs no token and skips this validation.
 
 See `config.example.yaml` for all options. Invalid values (unknown city, bad radius, broken
 regex, missing fields or token) stop the program at startup with a clear error. Config changes
@@ -86,6 +95,62 @@ take effect after a restart.
 **First run:** a new search silently marks all listings currently online as seen, so you are
 not flooded. You only get messages for listings that appear afterwards, unless the search has
 `backfill: true`.
+
+## Quick try: throwaway Docker container
+
+Only Docker is needed, and nothing is kept: `--rm` deletes the container and its state on exit.
+Run from the repository root. The dry run needs neither a bot nor a chat id, so you can skip
+steps 1 and 2.
+
+Build the image and write a small working config:
+
+```sh
+docker build -t ka-crawler:throwaway .
+
+cat > /tmp/ka-try.yaml <<'EOF'
+telegram:
+  default_chat_id: 123456789      # placeholder is fine for the dry run
+  admin_chat_id: 123456789
+
+searches:
+  - name: rennrad-leipzig
+    term: rennrad
+    location: Leipzig
+    radius_km: 10
+    backfill: true                # live run: also send matches that are already online
+    match:
+      none: ["defekt", "bastler"]
+      price: {min: 50, max: 1000}
+EOF
+chmod 644 /tmp/ka-try.yaml        # the container's non-root user must be able to read it
+```
+
+Dry run: one cycle against the live site, matches are printed, no Telegram calls. It takes a
+minute or two because listings are opened with a pause in between:
+
+```sh
+docker run --rm -it -v /tmp/ka-try.yaml:/config/config.yaml:ro ka-crawler:throwaway --once
+```
+
+To get real Telegram messages, put your chat id (step 1) into both `telegram` fields of
+`/tmp/ka-try.yaml`, then run it without `--once` and stop it with Ctrl+C:
+
+```sh
+export TELEGRAM_BOT_TOKEN='123456789:AA...'
+docker run --rm -it -e TELEGRAM_BOT_TOKEN \
+  -v /tmp/ka-try.yaml:/config/config.yaml:ro ka-crawler:throwaway
+```
+
+With `backfill: true` this immediately sends every current match (easily a dozen or more), and
+because the state is thrown away it sends them again on every start. Set it to `false` to
+only get listings that appear while the container is running.
+
+Clean up:
+
+```sh
+docker rmi ka-crawler:throwaway
+rm /tmp/ka-try.yaml
+```
 
 ## Option A: Docker Compose
 
@@ -198,6 +263,17 @@ To update: copy the new `pyproject.toml` and `src` to `/opt/ka-crawler/`, run
   may not write in the discussion group (the log then says to add it as an admin), the listing
   stays un-notified and the next cycle only finds the forward and sends the missing description
   parts; the album is never posted twice. Other chats (private chats, groups) behave as before.
+- **Keeping posts up to date:** react with a heart to a listing's post and the crawler
+  re-fetches that listing every cycle (also when it has left the first results page). It edits
+  the posted messages when the title, price, description or photos change (a changed photo is
+  replaced in place; additional photos arrive after the description and are tracked too). If
+  the listing is deleted on Kleinanzeigen the post gets the prefix "❌ Nicht mehr verfügbar" and
+  tracking stops. If it no longer matches the search its messages are deleted; it stays
+  watched and is posted again when it matches again. Remove the heart to stop watching (in a group the listing stays watched until every user has
+  removed their heart). This
+  needs the bot to be an **administrator** of the channel or group (Telegram only delivers
+  reactions to admins) and no webhook; reaction updates are read with `getUpdates` at the start
+  of every cycle. Posts made before this feature are not tracked. `--once` does none of this.
 - Telegram messages are sent at least 2 s apart (`TELEGRAM_MIN_GAP_S`).
   Waiting for the forward (`getUpdates`) is not subject to this gap.
 - If Kleinanzeigen blocks the crawler (HTTP 403/429, captcha) the search backs off
@@ -222,6 +298,14 @@ Tests drive `run_cycle` through `httpx.MockTransport` with real saved pages in
 derived from a real page with its gallery removed; see the comments in the test setup).
 
 ## Known limitations
+
+- Telegram refuses to delete old messages (48 h in private chats and basic groups) and in
+  channels where the bot lacks the delete right. Such a message cannot be removed: the bot edits
+  it to "❌ Passt nicht mehr zum Filter" (or "–" for a surplus description part) and stops
+  tracking it, but it stays in the chat. When a listing's photos change, a slot is re-sent with
+  `editMessageMedia`; photos beyond the album arrive after the description. If the description
+  later grows, those extra photos are deleted and sent again after the new parts, so they stay
+  last.
 
 - Kleinanzeigen A/B-tests a different listing-page layout, served after a cookie is set.
   The client therefore never replays cookies. If the old layout disappears the parser will

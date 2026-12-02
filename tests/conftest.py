@@ -55,6 +55,29 @@ def with_description(page: str, text: str) -> str:
     )
 
 
+def photo_url(n: int | str) -> str:
+    return f"https://img.kleinanzeigen.de/api/v1/prod-ads/images/aa/photo{n}?rule=$_59.AUTO"
+
+
+def with_photos(page: str, urls: list[str]) -> str:
+    """Replace the gallery of a listing page by exactly these photos."""
+    first = page.index('<div class="galleryimage-element')
+    last = page.rindex('decoding="async"/>')
+    end = page.index("</div>", last) + len("</div>")
+    gallery = "".join(
+        f'<div class="galleryimage-element"><img src="{u}" data-imgsrc="{u}"/></div>' for u in urls
+    )
+    return page[:first] + gallery + page[end:]
+
+
+def with_title(page: str, title: str) -> str:
+    return re.sub(
+        r'(id="viewad-title"[^>]*>)(.*?)(</h1>)',
+        lambda m: m.group(1) + htmllib.escape(title) + m.group(3),
+        page, count=1, flags=re.DOTALL,
+    )
+
+
 def with_price(page: str, text: str) -> str:
     return re.sub(
         r'(id="viewad-price">).*?(</h2>)',
@@ -152,6 +175,11 @@ def _parse_multipart(req: httpx.Request) -> tuple[dict[str, str], dict[str, byte
     return fields, files
 
 
+_QUERY_METHODS = (
+    "getChat", "getUpdates", "getMe", "getWebhookInfo", "getChatMember", "sendChatAction",
+)
+
+
 class World:
     def __init__(self) -> None:
         self.search_pages: dict[int, str] = {1: search_page([])}
@@ -159,6 +187,7 @@ class World:
         self.search_override: str | None = None  # force body for search requests
         self.listings: dict[str, str] = {}
         self.listing_status: dict[str, int] = {}
+        self.listing_redirect: set[str] = set()  # deleted ads: 301 to a category page
         self.location_json = fixture_text("location.json")
         self.location_status: int | None = None
         self.tg: list[TgRequest] = []
@@ -173,13 +202,23 @@ class World:
         self.channels: dict[int, int] = {}  # channel id -> linked discussion chat id
         self.forward_delay_polls = 0  # that many getUpdates calls return nothing first
         self.forwards: dict[tuple[int, int], int] = {}  # (channel, post id) -> forward id
-        self.queries: list[TgRequest] = []  # getChat / getUpdates requests (not in `sent`)
+        self.queries: list[TgRequest] = []  # getChat / getUpdates / ... requests (not in `sent`)
+        # --- startup validation (getMe, getWebhookInfo, getChatMember, sendChatAction) ---
+        self.reject_other_tokens = False  # answer 401 to a token other than TOKEN
+        self.bot_id = 4242
+        self.can_read_all_group_messages = False  # getMe: the bot's privacy mode is on
+        self.webhook_url = ""
+        # getChatMember answers; default: administrator (a channel: with post rights)
+        self.members: dict[int | str, dict[str, Any]] = {}
+        self.action_errors: dict[int | str, tuple[int, str]] = {}  # sendChatAction failures
         self.last_offset = 0
         self._polls = 0
         self._next_id: dict[int, int] = {}
         self._updates: list[tuple[int, dict[str, Any]]] = []  # (visible from poll no., update)
         self._update_id = 100
-        self.client = httpx.Client(transport=httpx.MockTransport(self._handle))
+        self.client = httpx.Client(
+            transport=httpx.MockTransport(self._handle), follow_redirects=True  # as in cli.py
+        )
 
     # configuration helpers
     def set_search(self, *items: Item, page: int = 1) -> None:
@@ -192,6 +231,15 @@ class World:
     def sent(self) -> list[TgRequest]:
         return self.tg
 
+    def waits(self) -> list[TgRequest]:
+        """getUpdates long polls (waiting for a forward); the start-of-cycle drain has timeout 0."""
+        return [q for q in self.queries
+                if q.method == "getUpdates" and q.json is not None and q.json["timeout"] > 0]
+
+    def nothing_sent(self) -> bool:
+        """No message was sent or edited; reading updates (getUpdates) is allowed."""
+        return not self.tg and all(q.method == "getUpdates" for q in self.queries)
+
     def sent_to_admin(self) -> list[TgRequest]:
         return [r for r in self.tg if str(r.chat_id) == str(ADMIN)]
 
@@ -201,6 +249,28 @@ class World:
             "id": channel_id, "type": "channel", "linked_chat_id": discussion_id,
         }
         self.chats[discussion_id] = {"id": discussion_id, "type": "supergroup"}
+
+    def queue_update(self, update: dict[str, Any]) -> None:
+        """Make an update (e.g. a reaction) visible to the next getUpdates."""
+        self._update_id += 1
+        self._updates.append((0, {"update_id": self._update_id, **update}))
+
+    def heart(
+        self, chat: int, message_id: int, *, on: bool = True, emoji: str = "❤️", user: int = 1
+    ) -> None:
+        """User `user` adds or removes a heart (group / private chat: message_reaction)."""
+        heart = [{"type": "emoji", "emoji": emoji}]
+        self.queue_update({"message_reaction": {
+            "chat": {"id": chat}, "message_id": message_id, "user": {"id": user},
+            "old_reaction": [] if on else heart, "new_reaction": heart if on else [],
+        }})
+
+    def heart_count(self, chat: int, message_id: int, count: int) -> None:
+        """Channel (anonymous) reaction totals: message_reaction_count."""
+        reactions = [{"type": {"type": "emoji", "emoji": "❤"}, "total_count": count}] if count else []
+        self.queue_update({"message_reaction_count": {
+            "chat": {"id": chat}, "message_id": message_id, "reactions": reactions,
+        }})
 
     def release_forwards(self) -> None:
         """Make forwards that are still being held back visible to the next getUpdates."""
@@ -238,7 +308,7 @@ class World:
         offset = rec.json.get("offset", 0)
         self.last_offset = offset
         self._updates = [(v, u) for v, u in self._updates if u["update_id"] >= offset]  # confirmed
-        ready = [u for v, u in self._updates if v <= self._polls]
+        ready = [u for v, u in self._updates if v <= self._polls][: rec.json.get("limit", 100)]
         if not ready and self.clock is not None:
             self.clock.advance(rec.json["timeout"])  # the long poll blocks until it times out
         return httpx.Response(200, json={"ok": True, "result": ready})
@@ -257,8 +327,12 @@ class World:
             if self.location_status:
                 return httpx.Response(self.location_status, text="blocked")
             return httpx.Response(200, text=self.location_json)
+        if path.startswith("/s-fahrraeder/"):  # where deleted ads are redirected to
+            return httpx.Response(200, text="<html><body>Fahrräder in Sachsen</body></html>")
         if path.startswith("/s-anzeige/"):
             ad_id = path.rsplit("/", 1)[1].split("-")[0]
+            if ad_id in self.listing_redirect:
+                return httpx.Response(301, headers={"location": "/s-fahrraeder/sachsen/c217l3799"})
             status = self.listing_status.get(ad_id)
             if status:
                 return httpx.Response(status, text="error")
@@ -276,6 +350,9 @@ class World:
         )
 
     def _telegram(self, req: httpx.Request) -> httpx.Response:
+        if self.reject_other_tokens and not req.url.path.startswith(f"/bot{TOKEN}/"):
+            self.tg_calls += 1
+            return httpx.Response(401, json={"ok": False, "description": "Unauthorized"})
         assert req.url.path.startswith(f"/bot{TOKEN}/")
         method = req.url.path.rsplit("/", 1)[1]
         if req.headers["content-type"].startswith("multipart/"):
@@ -287,12 +364,36 @@ class World:
         scripted = self.tg_script(rec, self.tg_calls)
         if scripted is not None:
             return scripted
-        if method in ("getChat", "getUpdates"):
+        if method in _QUERY_METHODS:
             self.queries.append(rec)
             if method == "getUpdates":
                 return self._get_updates(rec)
             assert rec.json is not None
+            if method == "getMe":
+                return httpx.Response(200, json={"ok": True, "result": {
+                    "id": self.bot_id, "is_bot": True, "username": "ka_test_bot",
+                    "can_read_all_group_messages": self.can_read_all_group_messages,
+                }})
+            if method == "getWebhookInfo":
+                return httpx.Response(200, json={"ok": True, "result": {
+                    "url": self.webhook_url, "pending_update_count": 0,
+                }})
             chat_id = rec.json["chat_id"]
+            if method == "getChatMember":
+                assert rec.json["user_id"] == self.bot_id
+                chat_type = self.chats.get(chat_id, {}).get("type", "private")
+                member = self.members.get(chat_id) or (
+                    {"status": "administrator", "can_post_messages": True}
+                    if chat_type == "channel" else {"status": "administrator"}
+                )
+                return httpx.Response(200, json={"ok": True, "result": {
+                    "user": {"id": self.bot_id}, **member}})
+            if method == "sendChatAction":
+                assert rec.json["action"] == "typing"
+                if chat_id in self.action_errors:
+                    code, text = self.action_errors[chat_id]
+                    return httpx.Response(code, json={"ok": False, "description": text})
+                return httpx.Response(200, json={"ok": True, "result": True})
             if chat_id in self.chat_errors:
                 code, text = self.chat_errors[chat_id]
                 return httpx.Response(code, json={"ok": False, "description": text})
@@ -301,7 +402,7 @@ class World:
         self.tg.append(rec)
         if method == "sendMediaGroup":
             result: Any = self._posted(rec.chat_id, len(rec.media))
-        elif method == "sendMessage":
+        elif method in ("sendMessage", "sendPhoto"):
             result = self._posted(rec.chat_id, 1)[0]
         else:
             result = {}

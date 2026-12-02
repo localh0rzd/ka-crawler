@@ -164,7 +164,7 @@ def test_first_run_seeds_silently(store: Store, clock: FakeClock):
     w.add_listing("private_vb")
     cfg = make_config(make_search())
     cycle(w, clock, store, cfg)
-    assert w.tg_calls == 0
+    assert w.nothing_sent()
     assert not any(r.url.path.startswith("/s-anzeige/") for r in w.ka_requests)
     # now a new listing shows up on the next poll -> notified; the old ones stay quiet
     w.set_search(item("commercial"), item("no_photos"), item("private_vb"))
@@ -185,7 +185,7 @@ def test_first_run_fetches_a_few_result_pages(store: Store, clock: FakeClock):
     # listings from page 2 were seeded too: they are not notified later
     w.add_listing("private_vb")
     cycle(w, clock, store, make_config(make_search()), state=RuntimeState())
-    assert w.tg_calls == 0
+    assert w.nothing_sent()
 
 
 def test_first_run_with_backfill_notifies_matches(store: Store, clock: FakeClock):
@@ -646,7 +646,7 @@ def test_genuinely_empty_result_is_silent(store: Store, clock: FakeClock):
     seeded(store)
     reports = cycle(w, clock, store, make_config(make_search()))
     assert reports[0].errors == []
-    assert w.tg_calls == 0
+    assert w.nothing_sent()
 
 
 def test_layout_change_on_first_run_does_not_seed(store: Store, clock: FakeClock):
@@ -693,7 +693,7 @@ def test_no_admin_chat_means_warning_is_only_logged(store: Store, clock: FakeClo
     w.search_status = 403
     seeded(store)
     cycle(w, clock, store, make_config(make_search(), admin=False))
-    assert w.tg_calls == 0
+    assert w.nothing_sent()
 
 
 def test_problem_in_one_search_does_not_stop_others(store: Store, clock: FakeClock):
@@ -876,7 +876,7 @@ def test_partial_send_resumes_after_the_chunks_already_sent(store: Store, clock:
     w.add_listing("no_photos", with_description(listing_html("no_photos"), long_text))
     seeded(store)
     cfg = make_config(make_search())
-    w.tg_script = lambda r, n: httpx.Response(400) if n == 2 else None
+    w.tg_script = lambda r, n: httpx.Response(400) if n == 3 else None  # call 1 drains updates
     cycle(w, clock, store, cfg)
     assert len(w.sent) == 1
     w.tg_script = lambda r, n: None
@@ -986,6 +986,8 @@ def test_stop_request_finishes_current_search_and_skips_the_rest(store: Store, c
     stop = {"now": False}
 
     def script(r, n):
+        if r.method == "getUpdates":
+            return None
         stop["now"] = True  # "SIGTERM" arrives while the first notification is in flight
         return None
 
@@ -1017,8 +1019,9 @@ def test_telegram_sends_are_at_least_two_seconds_apart(store: Store, clock: Fake
         w.add_listing(name, with_description(listing_html(name), long_text))
     stamps: list[float] = []
 
-    def script(req, n):  # records fake-clock time of every Telegram request
-        stamps.append(clock.now)
+    def script(req, n):  # records fake-clock time of every Telegram send
+        if req.method != "getUpdates":
+            stamps.append(clock.now)
         return None
 
     w.tg_script = script
@@ -1089,9 +1092,10 @@ def test_comments_mode_posts_album_to_channel_and_description_as_comment(
     assert comment.json["reply_parameters"] == {"message_id": first_forward(w)}
     assert "Alles unbenutzt und neu." in comment.text
     assert "reply_to_message_id" not in comment.json
-    updates = [q for q in w.queries if q.method == "getUpdates"]
+    updates = w.waits()
     assert len(updates) == 1 and updates[0].json is not None
-    assert updates[0].json["allowed_updates"] == ["message"]
+    assert updates[0].json["allowed_updates"] == [
+        "message", "message_reaction", "message_reaction_count"]
     assert updates[0].json["timeout"] == 5
     rec = store.get("rad", listing_id("private_vb"))
     assert rec is not None and rec.notified and rec.post_ids == tuple(
@@ -1122,7 +1126,7 @@ def test_comments_mode_text_only_without_description_sends_just_the_header(
     Comments(w, clock, store, channel_cfg()).cycle()
     assert [r.method for r in w.sent] == ["sendMessage"]
     assert w.sent[0].chat_id == CHANNEL
-    assert not [q for q in w.queries if q.method == "getUpdates"]  # nothing to wait for
+    assert not w.waits()  # nothing to wait for
 
 
 def test_every_description_chunk_replies_to_the_forward(store: Store, clock: FakeClock):
@@ -1152,7 +1156,7 @@ def test_forward_that_arrives_on_a_later_poll_is_waited_for(store: Store, clock:
 
     w.tg_script = script
     Comments(w, clock, store, channel_cfg()).cycle()
-    assert len([q for q in w.queries if q.method == "getUpdates"]) == 3
+    assert len(w.waits()) == 3
     assert [r.method for r in w.sent] == ["sendMediaGroup", "sendMessage"]
     assert w.sent[1].json is not None
     assert w.sent[1].json["reply_parameters"] == {"message_id": first_forward(w)}
@@ -1164,7 +1168,7 @@ def test_all_updates_are_confirmed_by_advancing_the_offset(store: Store, clock: 
     w.forward_delay_polls = 1
     seeded(store)
     Comments(w, clock, store, channel_cfg()).cycle()
-    offsets = [json_of(q)["offset"] for q in w.queries if q.method == "getUpdates"]
+    offsets = [json_of(q)["offset"] for q in w.waits()]
     assert offsets == [0, 0]  # the update is delivered on the second poll
     c = Comments(w, clock, store, channel_cfg())
     c.w.forward_delay_polls = 0
@@ -1215,13 +1219,13 @@ def test_mapping_seen_earlier_is_reused_from_the_store(store: Store, clock: Fake
     w.tg_script = fail_second_chunk
     c.cycle()
     assert [r.method for r in w.sent].count("sendMessage") == 1
-    polls_before = len([q for q in w.queries if q.method == "getUpdates"])
+    polls_before = len(w.waits())
     assert polls_before == 1
     w.tg_script = lambda r, n: None
     w.forward_delay_polls = 10**6  # an update could not be fetched again anyway
     w._updates.clear()
     c.cycle()
-    assert len([q for q in w.queries if q.method == "getUpdates"]) == polls_before
+    assert len(w.waits()) == polls_before
     comments = [r for r in w.sent if r.method == "sendMessage"]
     assert len(comments) == 3  # the failed second chunk was retried, none repeated
     assert {json_of(r)["reply_parameters"]["message_id"] for r in comments} == {first_forward(w)}
@@ -1246,7 +1250,8 @@ def test_non_channel_targets_behave_as_before_and_never_poll(store: Store, clock
     seeded(store)
     c = Comments(w, clock, store, make_config(make_search(chat_id=CHAT)))
     c.cycle()
-    assert [q.method for q in w.queries] == ["getChat"]  # one getChat, no getUpdates
+    assert [q.method for q in w.queries if q not in w.waits()
+            and json_of(q).get("timeout") != 0] == ["getChat"]  # one getChat, nothing awaited
     assert [r.method for r in w.sent] == ["sendMediaGroup", "sendMessage"]
     assert all(str(r.chat_id) == str(CHAT) for r in w.sent)
     assert "reply_parameters" not in json_of(w.sent[1])
@@ -1264,7 +1269,7 @@ def test_channel_without_linked_group_posts_description_in_the_channel(
     Comments(w, clock, store, make_config(make_search(chat_id=CHANNEL))).cycle()
     assert [r.method for r in w.sent] == ["sendMediaGroup", "sendMessage"]
     assert w.sent[1].chat_id == CHANNEL and "reply_parameters" not in json_of(w.sent[1])
-    assert all(q.method == "getChat" for q in w.queries)
+    assert not w.waits()
     assert "without a linked discussion group" in caplog.text
 
 
@@ -1328,6 +1333,8 @@ def test_getupdates_is_not_delayed_by_the_gap_and_sends_stay_two_seconds_apart(
     c = Comments(w, clock, store, channel_cfg())
     log.clear()
     c.cycle()
+    assert log[0][0] == "getUpdates"  # the start-of-cycle drain
+    log = log[1:]
     methods = [m for m, _ in log]
     assert methods[:2] == ["sendMediaGroup", "getUpdates"]
     assert log[1][1] == log[0][1]  # the long poll starts right after the album, no gap
@@ -1392,4 +1399,4 @@ def test_admin_warnings_stay_plain_messages_with_comments_mode(store: Store, clo
     warnings = w.sent_to_admin()
     assert warnings and all(r.method == "sendMessage" for r in warnings)
     assert all("reply_parameters" not in json_of(r) for r in warnings)
-    assert not [q for q in w.queries if q.method == "getUpdates"]
+    assert not w.waits()

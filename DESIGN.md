@@ -17,6 +17,12 @@ Status: design agreed 2026-12-02, not yet implemented.
 - Bot token from env var (`TELEGRAM_BOT_TOKEN`), never in the config file.
 - Config changes require a restart (no hot reload).
 - `--once` flag: run one poll cycle as a dry run, printing matches instead of sending.
+- **Startup validation** (`telegram_check.py`, not with `--once`): right after the config is
+  loaded, before any Kleinanzeigen request or opening the state file, `getMe`, `getWebhookInfo`
+  and, per distinct chat (default, search and admin chats), `getChat` plus a rights check
+  (`sendChatAction` for private chats, `getChatMember` for channels and groups; for a channel
+  target also its discussion group) must pass, else exit 2. Token, reachability and webhook
+  problems abort at once; chat problems are collected and reported together. Nothing is sent.
 
 ## Data acquisition
 
@@ -87,10 +93,69 @@ Limits: album ≤ 10 photos, caption ≤ 1024 chars, text message ≤ 4096 chars
 2. Follow-up `sendMessage` with the full description (split if > 4096 chars).
 3. Listing without photos → just a text message with header + description.
 
+## Keeping posts up to date
+
+- **Message map.** Every message sent for a listing is stored in the `messages` table:
+  `(chat_id, message_id)` -> `(search_name, ad_id)` with a role (`album` slot i, `header`,
+  `desc` chunk i, `extra` photo i), the photo URL and the exact text sent. Rows are written in
+  the same transaction as the send progress, so a crash mid-send keeps the ids of what was
+  already sent. This covers plain chats, channels without a discussion group and channels with
+  comments (description chunks are stored under the discussion group's chat id). Listings posted
+  before this feature have no map and are not tracked.
+- **Heart to watch.** A listing is *watched* while one of its messages carries a heart reaction
+  (`❤`/`❤️`). Reactions come from `getUpdates`: `message_reaction_count` in channels
+  (anonymous), `message_reaction` in groups and private chats. The bot must be an **admin** to
+  receive them, and no webhook may be set. Every `getUpdates` call (the drain at the start of a
+  cycle with timeout 0, and the forward wait) sends the same full `allowed_updates` list
+  (`message`, `message_reaction`, `message_reaction_count`), because Telegram remembers the last
+  one. Un-hearting the last hearted message unwatches the listing. The flag belongs to the
+  listing and survives a delete for no longer matching. Dry run polls no reactions.
+  Hearts are tracked **per user** in groups and private chats (table `heart_users`: chat,
+  message, user id or anonymous `actor_chat` id; created in place in existing databases): a
+  message is hearted while at least one user's heart is recorded, so one user removing theirs
+  does not unwatch what another still hearts. Channels only report totals
+  (`message_reaction_count`; a heart count above 0 means hearted). The start-of-cycle drain
+  repeats `getUpdates` (timeout 0) until a call returns nothing, and an update is confirmed
+  (offset advanced) only after it was recorded; an unparseable update is skipped and confirmed.
+- **Recheck.** After the results page, every watched listing of the search that was not
+  fetched already is fetched from its stored URL. Non-watched listings are never re-fetched.
+- **What gets updated.** Title/price/location: `editMessageCaption` on album slot 0 (or
+  `editMessageText` on the header). Description: re-split; changed chunks are edited, new ones
+  sent in the same place, surplus ones deleted. Photos: a changed slot is replaced with
+  `editMessageMedia` (slot 0 re-sends the caption); photos beyond the album slots are sent after
+  the description as extra photos (thread in comments mode, else replies in the chat), tracked
+  and edited/deleted later. When the description later needs more chunks than are mapped and
+  extra photos exist, the extras are deleted first, the new chunks sent, and the extras sent
+  again after them (map order: description chunks, then extras); this cycle's photo diff is
+  applied to that re-sent set, so no photo is sent twice. A description growing without extras
+  leaves the photos alone; fewer photos delete surplus slots (never slot 0; if no photos are
+  left slot 0 keeps its photo). "message is not modified" counts as success; state is updated
+  only for confirmed requests, so failures are retried next cycle.
+- **Gone.** A 404/410, or a redirect away from `/s-anzeige/` (deleted ads answer 301 to a
+  category page; the final page is checked for a captcha/challenge first, which means
+  blocked, not gone), prefixes the caption/header with `❌ Nicht mehr verfügbar`, drops the map
+  rows and stops watching. If marking fails the listing stays watched and is retried.
+- **No longer matching.** All its messages are deleted and removed from the map; it stays
+  watched. When it matches again it is posted fresh through the normal path. This also applies
+  to a partial send (some messages mapped, not yet notified). Deleting a channel post in
+  comments mode also deletes its automatic forward in the discussion group when it is known
+  (not-found and can't-be-deleted errors are ignored). A listing marked as sent whose map is
+  empty (post deleted by hand, crash before `clear_post`) has its send progress reset first and
+  is then judged normally.
+- **Undeletable messages.** `deleteMessage` answers 400 "message can't be deleted" for old
+  messages (48 h limit in private chats and basic groups) or without the delete right in a
+  channel. That is terminal, not an error: the message is edited best effort (failures
+  ignored) to `❌ Passt nicht mehr zum Filter` (listing deleted; caption for photos, text
+  otherwise) or `–` (surplus description chunk), dropped from the map, and the operation goes
+  on. Such messages stay visible in the chat. Surplus photos are only dropped from the map.
+
 ## State (SQLite)
 
 - Table of seen listings: `search_name`, `ad_id`, description hash, matched/notified flag,
   timestamps.
+- Table `messages`: the message map above; table `heart_users`: who hearted which message
+  (groups / private chats). `listings` also stores the URL and the watched flag;
+  existing databases are migrated in place.
 - Notify **once per listing per search**.
 - A listing that did not match is re-evaluated if its description hash changes; if it
   now matches, notify.

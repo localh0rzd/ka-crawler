@@ -10,13 +10,13 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from .client import Blocked, FetchError, KaClient, search_url
+from .client import Blocked, FetchError, KaClient, ListingGone, search_url
 from .config import Config, Search
 from .matcher import matches
 from .models import Listing, ListingStub
 from .notifier import DiscussionAccessError, Notifier, SendProgress, TelegramError
 from .parser import ParseError, parse_listing_page, parse_search_page
-from .store import Store
+from .store import Record, Store
 
 log = logging.getLogger(__name__)
 
@@ -102,6 +102,10 @@ def run_cycle(
         notifier = Notifier(client, config.bot_token or "", sleep, ka, clock, store)
     runner = _Runner(config, store, ka, notifier, clock, state, dry_run, out, should_stop)
     reports: list[SearchReport] = []
+    if notifier is not None and any(
+        clock() >= state.for_search(s.name).next_due for s in config.searches
+    ):
+        runner.poll_reactions()  # hearts set since the last cycle decide what is rechecked
     for search in config.searches:
         if should_stop():
             break
@@ -177,19 +181,46 @@ class _Runner:
             return
         self.state.last_warning[kind] = now
 
+    def poll_reactions(self) -> None:
+        assert self.notifier is not None
+        try:
+            self.notifier.poll_reactions()
+        except TelegramError as exc:
+            log.warning("could not read reactions: %s", exc)
+
     def run_search(self, search: Search, report: SearchReport) -> None:
+        fetched: set[str] = set()  # listings fetched this cycle (not fetched twice)
+        if self._scan(search, report, fetched) and not self.dry_run:
+            self._recheck(search, report, fetched)
+
+    def _recheck(self, search: Search, report: SearchReport, fetched: set[str]) -> None:
+        """Re-fetch every watched listing the results page did not already bring along."""
+        for rec in self.store.watched(search.name):
+            if self.should_stop():
+                return
+            if rec.ad_id in fetched or rec.url is None:
+                continue
+            fetched.add(rec.ad_id)
+            try:
+                self._refresh(search, rec, rec.url, rec.teaser_hash, report)
+            except FetchError as exc:
+                report.errors.append(str(exc))
+                log.warning("search %s: %s", search.name, exc)
+
+    def _scan(self, search: Search, report: SearchReport, fetched: set[str]) -> bool:
+        """Process the results page. False when the search must stop (layout, Telegram down)."""
         page = parse_search_page(self.ka.get_page(search_url(search)))
         if not page.stubs:
             if page.no_results:
                 self.store.mark_seeded(search.name)
-                return
+                return True
             self.warn(
                 "layout",
                 f"ka-crawler: search '{search.name}' returned a page with no listings and "
                 "no 'no results' message. The site layout probably changed.",
             )
             report.errors.append("layout change: no listings parsed")
-            return
+            return False
 
         stubs = list(page.stubs)
         seeding = not self.dry_run and not self.store.is_seeded(search.name)
@@ -211,66 +242,96 @@ class _Runner:
                 )
             self.store.mark_seeded(search.name)
             log.info("search %s: seeded %d listings silently", search.name, len(stubs))
-            return
+            return True
 
+        ok = True
         for stub in stubs:
             if self.should_stop():
                 break
             try:
-                if not self._handle(search, stub, report):
+                if not self._handle(search, stub, report, fetched):
+                    ok = False
                     break
             except FetchError as exc:
                 report.errors.append(str(exc))
                 log.warning("search %s: %s", search.name, exc)
         if seeding:
             self.store.mark_seeded(search.name)
+        return ok
 
-    def _handle(self, search: Search, stub: ListingStub, report: SearchReport) -> bool:
+    def _handle(
+        self, search: Search, stub: ListingStub, report: SearchReport,
+        fetched: set[str] | None = None,
+    ) -> bool:
         """Process one stub. Returns False when the search should stop (Telegram down)."""
         teaser_hash = _hash(stub.title, stub.teaser)
         rec = self.store.get(search.name, stub.ad_id)
+        if rec is not None and rec.watched and not self.dry_run:
+            if fetched is not None:
+                fetched.add(stub.ad_id)
+            self._refresh(search, rec, stub.url, teaser_hash, report)
+            return True
         if rec is not None:
             if rec.notified:
                 return True
             if rec.matched is not True and rec.teaser_hash == teaser_hash:
                 return True
-        try:
-            listing = parse_listing_page(self.ka.get_page(stub.url))
-        except ParseError as exc:
-            self.warn(
-                "layout",
-                f"ka-crawler: could not parse listing page {stub.url} ({exc}). "
-                "The site layout probably changed.",
-            )
-            raise FetchError(f"{stub.url}: {exc}") from exc
+        listing = self._fetch(stub.url)
         report.opened += 1
         desc_hash = _hash(listing.title, listing.description, listing.price_text)
-
-        def save(matched: bool, notified: bool, progress: SendProgress | None = None) -> None:
-            self.store.save(
-                search.name, stub.ad_id,
-                teaser_hash=teaser_hash, desc_hash=desc_hash, matched=matched, notified=notified,
-                album_sent=progress.album_sent if progress else None,
-                chunks_sent=progress.chunks_sent if progress else None,
-                post_ids=progress.post_ids if progress else None,
-            )
-
         if rec is not None and rec.matched is False and rec.desc_hash == desc_hash:
-            save(False, False)  # only the teaser moved: title, description and price are as before
-            return True
+            self._save(search, stub.ad_id, teaser_hash, desc_hash, False, False)
+            return True  # only the teaser moved: title, description and price are as before
         is_match = matches(search, listing)
         if not is_match:
-            save(False, False)
+            self._save(search, stub.ad_id, teaser_hash, desc_hash, False, False)
             return True
         report.matches += 1
         if self.dry_run:
             self._print_match(search, stub, listing)
             return True
+        return self._post(search, stub.ad_id, stub.url, teaser_hash, desc_hash, listing, rec, report)
+
+    def _fetch(self, url: str) -> Listing:
+        try:
+            return parse_listing_page(self.ka.get_listing_page(url))
+        except ParseError as exc:
+            self.warn(
+                "layout",
+                f"ka-crawler: could not parse listing page {url} ({exc}). "
+                "The site layout probably changed.",
+            )
+            raise FetchError(f"{url}: {exc}") from exc
+
+    def _save(
+        self, search: Search, ad_id: str, teaser_hash: str, desc_hash: str | None,
+        matched: bool, notified: bool, progress: SendProgress | None = None,
+        url: str | None = None,
+    ) -> None:
+        self.store.save(
+            search.name, ad_id,
+            teaser_hash=teaser_hash, desc_hash=desc_hash, matched=matched, notified=notified,
+            album_sent=progress.album_sent if progress else None,
+            chunks_sent=progress.chunks_sent if progress else None,
+            post_ids=progress.post_ids if progress else None,
+            url=url,
+            messages=progress.sent if progress else (),
+        )
+
+    def _post(
+        self, search: Search, ad_id: str, url: str, teaser_hash: str, desc_hash: str,
+        listing: Listing, rec: Record | None, report: SearchReport,
+    ) -> bool:
+        """Send a matching listing (resuming a partial send). False: stop the search."""
         assert self.notifier is not None
+
+        def save(matched: bool, notified: bool, progress: SendProgress | None = None) -> None:
+            self._save(search, ad_id, teaser_hash, desc_hash, matched, notified, progress, url)
+
         resume = SendProgress(rec.album_sent, rec.chunks_sent, rec.post_ids) if rec is not None else SendProgress()
         try:
             self.notifier.send_listing(
-                search.chat_id, listing, stub.url, resume,
+                search.chat_id, listing, url, resume,
                 lambda p: save(True, False, p),
             )
         except DiscussionAccessError as exc:
@@ -279,16 +340,80 @@ class _Runner:
             log.error(
                 "search %s: sending %s failed: %s. Add the bot to the channel's discussion "
                 "group as an admin. Will retry next cycle (the album is not sent again).",
-                search.name, stub.ad_id, exc,
+                search.name, ad_id, exc,
             )
             return False
         except TelegramError as exc:
             save(True, False)
             report.errors.append(f"telegram: {exc}")
-            log.error("search %s: sending %s failed: %s", search.name, stub.ad_id, exc)
+            log.error("search %s: sending %s failed: %s", search.name, ad_id, exc)
             return False
         save(True, True)
         return True
+
+    def _refresh(
+        self, search: Search, rec: Record, url: str, teaser_hash: str, report: SearchReport
+    ) -> None:
+        """Re-fetch a watched listing and bring its Telegram post in line with it.
+
+        Gone -> caption marked, no longer tracked. No longer matching -> post deleted (stays
+        watched). Matching -> edited in place, or posted again if it had been deleted.
+        Telegram failures are logged and retried next cycle; they never stop the search.
+        """
+        assert self.notifier is not None
+        ad_id = rec.ad_id
+        try:
+            listing = self._fetch(url)
+        except ListingGone:
+            self._gone(search, rec)
+            return
+        report.opened += 1
+        desc_hash = _hash(listing.title, listing.description, listing.price_text)
+        is_match = matches(search, listing)
+        mapped = self.store.messages(search.name, ad_id)
+        if rec.notified and not mapped:
+            # Marked as sent, but no message is mapped any more (deleted by hand, or a crash
+            # between the deletes and clear_post): the old send progress is meaningless.
+            self.store.clear_post(search.name, ad_id)
+            reset = self.store.get(search.name, ad_id)
+            assert reset is not None
+            rec = reset
+        posted = rec.notified and bool(mapped)
+        try:
+            if mapped and not is_match:  # a full post or a partial send: nothing may stay behind
+                self.notifier.delete_listing(search.name, ad_id)
+                self.store.clear_post(search.name, ad_id)
+                log.info("search %s: %s no longer matches; post deleted", search.name, ad_id)
+            elif posted and not is_match:
+                self.notifier.delete_listing(search.name, ad_id)
+                self.store.clear_post(search.name, ad_id)
+                log.info("search %s: %s no longer matches; post deleted", search.name, ad_id)
+            elif posted:
+                self.notifier.update_listing(search.name, ad_id, search.chat_id, listing, url)
+            elif is_match:
+                report.matches += 1
+                self._post(search, ad_id, url, teaser_hash, desc_hash, listing, rec, report)
+                return
+        except TelegramError as exc:
+            report.errors.append(f"telegram: {exc}")
+            log.error("search %s: updating %s failed: %s", search.name, ad_id, exc)
+            return
+        if posted and is_match:
+            self._save(search, ad_id, teaser_hash, desc_hash, True, True, url=url)
+        else:
+            self._save(search, ad_id, teaser_hash, desc_hash, False, False, url=url)
+
+    def _gone(self, search: Search, rec: Record) -> None:
+        assert self.notifier is not None
+        try:
+            if rec.notified:
+                self.notifier.mark_gone(search.name, rec.ad_id)
+        except TelegramError as exc:
+            log.error("search %s: marking %s as gone failed: %s", search.name, rec.ad_id, exc)
+            return  # still watched: retried next cycle
+        self.store.delete_messages(search.name, rec.ad_id)
+        self.store.set_watched(search.name, rec.ad_id, False)
+        log.info("search %s: %s is gone; no longer tracked", search.name, rec.ad_id)
 
     def _print_match(self, search: Search, stub: ListingStub, listing: Listing) -> None:
         self.out(f"[{search.name}] MATCH {listing.title}")

@@ -10,7 +10,7 @@ from ka_crawler.cli import main
 from ka_crawler.runner import IDLE_TICK, run_forever
 from ka_crawler.store import Store
 
-from .conftest import FakeClock, World, item, make_config, make_search
+from .conftest import TOKEN, FakeClock, World, item, make_config, make_search
 
 
 def test_run_forever_polls_repeatedly_at_jittered_intervals(
@@ -87,7 +87,7 @@ def test_startup_errors_exit_nonzero(
 def test_unknown_city_fails_startup(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ):
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TOKEN)
     monkeypatch.setattr("time.sleep", lambda s: None)
     w = World()
     w.location_json = '{"_0": "Deutschland"}'
@@ -100,7 +100,7 @@ def test_unknown_city_fails_startup(
 def test_unreachable_target_chat_is_a_clear_startup_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ):
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:TESTTOKEN")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TOKEN)
     monkeypatch.setattr("time.sleep", lambda s: None)
     w = World()
     w.chat_errors[1] = (403, "Forbidden: bot is not a member of the channel chat")
@@ -115,7 +115,7 @@ def test_unreachable_target_chat_is_a_clear_startup_error(
 def test_blocked_location_lookup_is_a_clear_startup_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ):
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TOKEN)
     monkeypatch.setattr("time.sleep", lambda s: None)
     w = World()
     w.location_status = 429
@@ -153,7 +153,7 @@ def test_sigterm_stops_gracefully_without_traceback(
 
     from .conftest import fixture_text
 
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:TESTTOKEN")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TOKEN)
     w = World()
     w.search_override = fixture_text("search_empty.html")
     previous = signal.getsignal(signal.SIGTERM)
@@ -171,7 +171,7 @@ def test_sigterm_stops_gracefully_without_traceback(
 def test_bot_token_never_appears_in_info_logs(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ):
-    from .conftest import TOKEN, listing_html, with_description
+    from .conftest import listing_html, with_description
 
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TOKEN)
     monkeypatch.setattr("time.sleep", lambda s: None)

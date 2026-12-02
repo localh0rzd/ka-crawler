@@ -6,7 +6,7 @@ import logging
 import random
 import re
 from collections.abc import Callable
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 
@@ -30,6 +30,10 @@ class Blocked(Exception):
 
 class FetchError(Exception):
     """Any other failure to fetch a page (404, 5xx, network)."""
+
+
+class ListingGone(FetchError):
+    """The listing was deleted: 404/410, or Kleinanzeigen redirected away from /s-anzeige/."""
 
 
 def _slug(text: str) -> str:
@@ -62,7 +66,7 @@ class KaClient:
         self._rng = rng or random.Random()
         self._requested = False
 
-    def _get(self, url: str, *, politely: bool = True) -> httpx.Response:
+    def _get(self, url: str, *, politely: bool = True, listing: bool = False) -> httpx.Response:
         if politely and self._requested:
             self._sleep(self._rng.uniform(*DELAY_RANGE))
         if politely:
@@ -77,13 +81,28 @@ class KaClient:
             raise FetchError(f"{url}: {exc}") from exc
         if resp.status_code in (403, 429):
             raise Blocked(f"HTTP {resp.status_code} from {url}")
+        if listing and _status_says_gone(resp):
+            raise ListingGone(f"listing gone: HTTP {resp.status_code} from {url}")
         if resp.status_code != 200:
             raise FetchError(f"HTTP {resp.status_code} from {url}")
+        if listing:
+            # A challenge page may sit behind a redirect: check it before judging the path.
+            if looks_like_challenge(resp.text):
+                raise Blocked(f"challenge page from {url}")
+            if not resp.url.path.startswith("/s-anzeige/"):
+                raise ListingGone(f"listing gone: redirected to {resp.url.path} from {url}")
         return resp
 
     def get_page(self, url: str) -> str:
         """Fetch an HTML page; raises Blocked on a challenge page."""
         text = self._get(url).text
+        if looks_like_challenge(text):
+            raise Blocked(f"challenge page from {url}")
+        return text
+
+    def get_listing_page(self, url: str) -> str:
+        """Fetch a listing page; raises ListingGone when the ad no longer exists."""
+        text = self._get(url, listing=True).text
         if looks_like_challenge(text):
             raise Blocked(f"challenge page from {url}")
         return text
@@ -97,3 +116,14 @@ class KaClient:
     def download(self, url: str) -> bytes:
         """Download an image (no politeness delay: static image CDN)."""
         return self._get(url, politely=False).content
+
+
+def _status_says_gone(resp: httpx.Response) -> bool:
+    """A deleted ad answers 404/410, or 301s to a category page (when redirects were not
+    followed; a followed redirect is judged by the final page in `_get`)."""
+    if resp.status_code in (404, 410):
+        return True
+    if 300 <= resp.status_code < 400:
+        target = urlparse(resp.headers.get("location", "")).path
+        return not target.startswith("/s-anzeige/")
+    return False

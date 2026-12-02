@@ -37,19 +37,24 @@ class ListingGone(FetchError):
 
 
 def _slug(text: str) -> str:
-    s = re.sub(r"[^a-z0-9]+", "-", text.lower().replace("ä", "ae").replace("ö", "oe")
-               .replace("ü", "ue").replace("ß", "ss")).strip("-")
-    return s or "anzeigen"
+    return re.sub(r"[^a-z0-9]+", "-", text.lower().replace("ä", "ae").replace("ö", "oe")
+                  .replace("ü", "ue").replace("ß", "ss")).strip("-")
 
 
 def search_url(search: Search, page: int = 1) -> str:
+    """Nationwide: /s-<term>/k0; with a location id: /s-<city>/<term>/k0l<id>r<radius>, or
+    /s-<term>/k0l<id>r<radius> when no city name is known; page n > 1 adds a seite:n segment
+    before the term (after the city, if any)."""
     slug = _slug(search.location or search.location_label or "")
     term = quote(re.sub(r"\s+", "-", search.term.strip().lower()), safe="-")
-    paging = f"/seite:{page}" if page > 1 else ""
-    return (
-        f"{BASE_URL}/s-{slug}{paging}/{term}/k0l{search.location_id}r{search.radius_km}"
-        "?sortingField=SORTING_DATE"
-    )
+    seite = f"seite:{page}"
+    if slug:
+        segments = [f"s-{slug}", *([seite] if page > 1 else []), term]
+    else:  # no city slug: "s-" joins directly with the term, or with the page segment
+        segments = [f"s-{seite}", term] if page > 1 else [f"s-{term}"]
+    path = "/".join(segments)
+    area = "k0" if search.location_id is None else f"k0l{search.location_id}r{search.radius_km}"
+    return f"{BASE_URL}/{path}/{area}?sortingField=SORTING_DATE"
 
 
 class KaClient:

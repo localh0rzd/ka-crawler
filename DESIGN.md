@@ -16,13 +16,15 @@ Status: design agreed 2026-12-02, not yet implemented.
   blocked than VPS/datacenter IPs.
 - Bot token from env var (`TELEGRAM_BOT_TOKEN`), never in the config file.
 - Config changes require a restart (no hot reload).
-- `--once` flag: run one poll cycle as a dry run, printing matches instead of sending.
-- **Startup validation** (`telegram_check.py`, not with `--once`): right after the config is
-  loaded, before any Kleinanzeigen request or opening the state file, `getMe`, `getWebhookInfo`
-  and, per distinct chat (default, search and admin chats), `getChat` plus a rights check
-  (`sendChatAction` for private chats, `getChatMember` for channels and groups; for a channel
-  target also its discussion group) must pass, else exit 2. Token, reachability and webhook
-  problems abort at once; chat problems are collected and reported together. Nothing is sent.
+- `--once` flag: run one poll cycle as a dry run, printing matches instead of sending (no token
+  needed; if one is set, the startup validation below runs first).
+- **Startup validation** (`telegram_check.py`; with `--once` only if `TELEGRAM_BOT_TOKEN` is
+  set, else a warning): right after the config is loaded, before any Kleinanzeigen request or
+  opening the state file, `getMe`, `getWebhookInfo` and, per distinct chat (default, search and
+  admin chats), `getChat` plus a rights check (`sendChatAction` for private chats,
+  `getChatMember` for channels and groups; for a channel target also its discussion group) must
+  pass, else exit 2. Token, reachability and webhook problems abort at once; chat problems are
+  collected and reported together. Nothing is sent.
 
 ## Data acquisition
 
@@ -34,7 +36,7 @@ Verified working on 2026-12-02 with plain `curl` + browser User-Agent (HTTP 200,
 | What | Endpoint / selector |
 |---|---|
 | Location lookup | `GET /s-ort-empfehlungen.json?query=<city>` → `{"_<id>": "<label>", ...}` (e.g. `_4233: "Leipzig - Sachsen"`) |
-| Search results | `GET /s-<city-slug>/<term>/k0l<locationId>r<radiusKm>` → 25 listings/page, `data-adid`, `data-href="/s-anzeige/..."` |
+| Search results | `GET /s-<city-slug>/<term>/k0l<locationId>r<radiusKm>` → 25 listings/page, `data-adid`, `data-href="/s-anzeige/..."`. Page n: `/s-<city-slug>/seite:n/<term>/...`. Without a city name: `/s-<term>/k0l<id>r<radius>` (page 2: `/s-seite:2/<term>/...`); nationwide: `/s-<term>/k0` (page 2: `/s-seite:2/<term>/k0`). A made-up slug such as `/s-anzeigen/...` gives HTTP 400. |
 | Listing page | `GET /s-anzeige/<slug>/<adid>-<cat>-<loc>` |
 | Description | `#viewad-description-text` (HTML with `<br>`, needs unescape) |
 | Price | `#viewad-price` |
@@ -52,6 +54,7 @@ telegram:
 searches:
   - name: rennrad-leipzig
     term: rennrad
+    # location, location_id and radius_km all omitted: search all of Germany
     location: Leipzig            # resolved once at startup, logged as "Leipzig → 4233 (Leipzig - Sachsen)"
     location_id: 4233            # optional explicit override
     radius_km: 10                # must be one of 5/10/20/30/50/100/150/200
@@ -68,7 +71,10 @@ searches:
 
 - Location: name resolved at startup to the top suggestion; ambiguity is handled by the
   log line plus the optional `location_id` override.
-- Radius is validated against the values Kleinanzeigen accepts.
+- Radius is validated against the values Kleinanzeigen accepts. It is required with a location
+  or `location_id` and rejected without one, so a forgotten location cannot silently turn a
+  search nationwide. An empty `location` string is an error; `null`/absent counts as absent.
+  Nationwide searches do no location lookup.
 - TOP (sponsored) and commercial listings are kept by default and run through the normal
   filter; dedup handles repeated TOP ads. `private_only` excludes commercial sellers.
 
@@ -76,7 +82,14 @@ searches:
 
 Per search, every ~5 minutes with ±30% jitter:
 
-1. Fetch search results page 1, sorted newest first.
+1. Fetch search results page 1, sorted newest first. In a live poll of an already seeded
+   search, keep reading pages (at most 5, with the usual delays) until a page's last non-TOP
+   listing is already stored for the search; a page without listings, one adding no new ad id,
+   or a stop request also ends it, and hitting the limit logs a warning. All pages are read
+   before any listing is handled; with several pages the listings are handled oldest first, so
+   an interrupted poll leaves the newest ones unknown and the next poll pages down to the gap
+   again. A failing page 2+ is logged and the pages read so far are handled; a block aborts the
+   poll. Seeding reads 3 pages, the dry run only page 1.
 2. For each listing ID not yet seen (or seen-but-changed, see state), fetch the listing page,
    with 2–5 s randomized delay between requests.
 3. Parse title, price, seller type, full description, photo URLs.
@@ -129,7 +142,14 @@ Limits: album ≤ 10 photos, caption ≤ 1024 chars, text message ≤ 4096 chars
   again after them (map order: description chunks, then extras); this cycle's photo diff is
   applied to that re-sent set, so no photo is sent twice. A description growing without extras
   leaves the photos alone; fewer photos delete surplus slots (never slot 0; if no photos are
-  left slot 0 keeps its photo). "message is not modified" counts as success; state is updated
+  left slot 0 keeps its photo). When extras exist and new photos arrive, the last extra group
+  (`start = len(old) // 10 * 10`, tail = `old[start:]`; empty tail: just send the new ones) is
+  merged: all photos of `want[start:]` are downloaded first (a failure deletes and sends nothing,
+  retried next cycle), the destination is resolved, the tail is deleted from the last message
+  backwards, then `want[survivors:]` goes out as one album. Changed slots that are resent are
+  not edited first. A send failure leaves the map without the deleted ones, so the next cycle
+  sends them all in one album. Full groups of 10 are only edited in place; without new photos
+  nothing is merged. "message is not modified" counts as success; state is updated
   only for confirmed requests, so failures are retried next cycle.
 - **Gone.** A 404/410, or a redirect away from `/s-anzeige/` (deleted ads answer 301 to a
   category page; the final page is checked for a captcha/challenge first, which means
@@ -147,7 +167,11 @@ Limits: album ≤ 10 photos, caption ≤ 1024 chars, text message ≤ 4096 chars
   channel. That is terminal, not an error: the message is edited best effort (failures
   ignored) to `❌ Passt nicht mehr zum Filter` (listing deleted; caption for photos, text
   otherwise) or `–` (surplus description chunk), dropped from the map, and the operation goes
-  on. Such messages stay visible in the chat. Surplus photos are only dropped from the map.
+  on. Such messages stay visible in the chat. Surplus photos are only dropped from the map. The album merge differs: if a tail message
+  cannot be deleted, deletion stops there; that message and all before it stay in the chat
+  and in the map (never dropped, that would duplicate photos), are edited in place if changed,
+  and only the photos after them are sent as one album. "message to delete not found" counts as
+  deleted; a channel post's forward is deleted only after the post itself is gone.
 
 ## State (SQLite)
 

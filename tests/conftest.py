@@ -339,7 +339,9 @@ class World:
             if ad_id not in self.listings:
                 return httpx.Response(404, text="not found")
             return httpx.Response(200, text=self.listings[ad_id])
-        m = re.search(r"/seite:(\d+)/", path)
+        if path.startswith("/s-anzeigen/"):  # the real site's answer to a made-up city slug
+            return httpx.Response(400, text="bad request")
+        m = re.search(r"seite:(\d+)/", path)
         page = int(m.group(1)) if m else 1
         if self.search_status:
             return httpx.Response(self.search_status, text="blocked")

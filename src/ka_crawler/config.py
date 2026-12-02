@@ -37,7 +37,7 @@ class MatchRule:
 class Search:
     name: str
     term: str
-    radius_km: int
+    radius_km: int | None  # None: no location, all of Germany
     chat_id: int | str
     location: str | None = None
     location_id: int | None = None
@@ -164,16 +164,23 @@ def parse_config(raw: Any, env: Mapping[str, str], *, require_token: bool = True
             raise ConfigError(f"{where}: 'location' must be a city name")
         if location_id is not None and (isinstance(location_id, bool) or not isinstance(location_id, int)):
             raise ConfigError(f"{where}: 'location_id' must be an integer")
-        if not location and location_id is None:
-            raise ConfigError(f"{where}: 'location' (city name) or 'location_id' is required")
+        if location == "" or (isinstance(location, str) and not location.strip()):
+            raise ConfigError(f"{where}: 'location' must not be empty (omit it to search all of Germany)")
         radius = s.get("radius_km")
-        if radius is None:
-            raise ConfigError(f"{where}: 'radius_km' is required")
-        if isinstance(radius, bool) or radius not in VALID_RADII:
-            raise ConfigError(
-                f"{where}: radius_km {radius!r} is invalid, must be one of "
-                + "/".join(map(str, VALID_RADII))
-            )
+        if location is None and location_id is None:  # nationwide
+            if radius is not None:
+                raise ConfigError(
+                    f"{where}: radius_km needs 'location' or 'location_id' "
+                    "(without either, the search covers all of Germany)"
+                )
+        else:
+            if radius is None:
+                raise ConfigError(f"{where}: 'radius_km' is required")
+            if isinstance(radius, bool) or radius not in VALID_RADII:
+                raise ConfigError(
+                    f"{where}: radius_km {radius!r} is invalid, must be one of "
+                    + "/".join(map(str, VALID_RADII))
+                )
         chat = _chat(f"{where}.chat_id", s["chat_id"]) if s.get("chat_id") is not None else default_chat
         if chat is None:
             raise ConfigError(f"{where}: no 'chat_id' and no telegram.default_chat_id configured")
@@ -181,9 +188,9 @@ def parse_config(raw: Any, env: Mapping[str, str], *, require_token: bool = True
             Search(
                 name=name,
                 term=term.strip(),
-                radius_km=int(radius),
+                radius_km=int(radius) if radius is not None else None,
                 chat_id=chat,
-                location=location or None,
+                location=location,
                 location_id=location_id,
                 private_only=_bool(f"{where}.private_only", s.get("private_only", False)),
                 backfill=_bool(f"{where}.backfill", s.get("backfill", False)),

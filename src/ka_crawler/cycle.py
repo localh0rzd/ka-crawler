@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import random
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 import httpx
@@ -26,6 +26,7 @@ BACKOFF_BASE = 300.0
 BACKOFF_MAX = 6 * 3600.0
 WARNING_INTERVAL = 3600.0
 SEED_PAGES = 3
+MAX_PAGES = 5  # result pages a normal poll reads while it has not reached a known listing
 
 
 @dataclass
@@ -231,6 +232,8 @@ class _Runner:
                     break
                 known = {s.ad_id for s in stubs}
                 stubs.extend(s for s in more.stubs if s.ad_id not in known)
+        elif not self.dry_run:
+            self._read_until_known(search, page.stubs, stubs, report)
         report.seen = len(stubs)
 
         if seeding and not search.backfill:
@@ -258,6 +261,47 @@ class _Runner:
         if seeding:
             self.store.mark_seeded(search.name)
         return ok
+
+    def _tail_is_known(self, search: Search, page_stubs: Sequence[ListingStub]) -> bool:
+        """True when the last non-TOP listing of a page is already stored (a page of only TOP
+        ads counts as known). Any known listing higher up proves nothing: an old ad that was
+        bumped can sit near the top."""
+        organic = [s for s in page_stubs if not s.is_top]
+        return not organic or self.store.get(search.name, organic[-1].ad_id) is not None
+
+    def _read_until_known(
+        self, search: Search, first: Sequence[ListingStub], stubs: list[ListingStub],
+        report: SearchReport,
+    ) -> None:
+        """Normal poll: append further result pages to `stubs` until a page ends in a known
+        listing. With more than one page, `stubs` ends up oldest first, so an interrupted
+        cycle leaves the newest listings unknown and the next poll pages down to the gap again."""
+        pages = 1
+        reached = self._tail_is_known(search, first)
+        while not reached:
+            if pages >= MAX_PAGES:
+                log.warning(
+                    "search %s: read %d result pages without reaching a known listing; "
+                    "listings may have been missed", search.name, MAX_PAGES,
+                )
+                break
+            if self.should_stop():
+                break
+            try:
+                more = parse_search_page(self.ka.get_page(search_url(search, pages + 1)))
+            except FetchError as exc:
+                report.errors.append(str(exc))
+                log.warning("search %s: %s", search.name, exc)
+                break
+            known = {s.ad_id for s in stubs}
+            new = [s for s in more.stubs if s.ad_id not in known]
+            if not new:  # empty, or a repeat of the last page (out-of-range pages do that)
+                break
+            stubs.extend(new)
+            pages += 1
+            reached = self._tail_is_known(search, more.stubs)
+        if pages > 1:
+            stubs.reverse()
 
     def _handle(
         self, search: Search, stub: ListingStub, report: SearchReport,

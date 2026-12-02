@@ -511,12 +511,13 @@ def test_extra_photos_are_edited_and_removed_on_later_changes(scene: Scene):
     scene.cycle()
     extras = scene.rows("extra")
     n = len(scene.w.sent)
-    scene.set(photos=[0, 1, 2, 3, 8, 5])  # slot 5 replaced, one more added
+    scene.set(photos=[0, 1, 2, 3, 8, 5])  # slot 5 replaced, one more added: one album again
     scene.cycle()
     sent = scene.since(n)
-    assert methods(sent) == ["editMessageMedia", "sendPhoto"]
-    assert sent[0].fields["message_id"] == str(extras[1].message_id)
-    assert [m.photo_url for m in scene.rows("extra")] == [photo_url(3), photo_url(8), photo_url(5)]
+    assert methods(sent) == ["deleteMessage", "deleteMessage", "sendMediaGroup"]
+    assert {json_of(r)["message_id"] for r in sent[:2]} == {m.message_id for m in extras}
+    assert [(m.pos, m.photo_url) for m in scene.rows("extra")] == [
+        (0, photo_url(3)), (1, photo_url(8)), (2, photo_url(5))]
     n = len(scene.w.sent)
     scene.set(photos=[0, 1, 2])
     scene.cycle()
@@ -1190,3 +1191,199 @@ def test_growing_description_without_extras_does_not_touch_the_photos(scene: Sce
     sent = scene.since(n)
     assert methods(sent) == ["editMessageText", "sendMessage", "sendMessage"]
     assert scene.rows("extra") == [] and len(scene.rows("album")) == 3
+
+
+# ---- late photos end up in one post ---------------------------------------------------------
+def extra_urls(s: Scene) -> list[str | None]:
+    return [m.photo_url for m in s.rows("extra")]
+
+
+def test_late_photos_are_merged_into_one_album_over_several_polls(scene: Scene):
+    scene.watch()
+    scene.watch()
+    scene.set(photos=[0, 1, 2, 3])
+    scene.cycle()
+    first = scene.rows("extra")
+    n = len(scene.w.sent)
+    scene.set(photos=[0, 1, 2, 3, 4])
+    scene.cycle()
+    sent = scene.since(n)
+    assert methods(sent) == ["deleteMessage", "sendMediaGroup"]
+    assert json_of(sent[0])["message_id"] == first[0].message_id
+    assert len(sent[1].media) == 2
+    assert json.loads(sent[1].fields["reply_parameters"]) == {
+        "message_id": scene.rows("album")[0].message_id}
+    n = len(scene.w.sent)
+    scene.set(photos=[0, 1, 2, 3, 4, 5])
+    scene.cycle()
+    sent = scene.since(n)
+    assert methods(sent) == ["deleteMessage"] * 2 + ["sendMediaGroup"]
+    assert len(sent[-1].media) == 3
+    assert [m.pos for m in scene.rows("extra")] == [0, 1, 2]
+    assert extra_urls(scene) == [photo_url(i) for i in (3, 4, 5)]
+    n = len(scene.w.sent)
+    scene.cycle()  # idle
+    assert scene.since(n) == []
+
+
+def test_late_photos_merge_in_comments_mode_in_the_thread(store: Store, clock: FakeClock):
+    s = Scene(store, clock, comments=True)
+    s.cycle()
+    s.watch()
+    s.set(photos=[0, 1, 2, 3])
+    s.cycle()
+    n = len(s.w.sent)
+    s.set(photos=[0, 1, 2, 3, 4])
+    s.cycle()
+    sent = s.since(n)
+    forward = s.w.forwards[(CHANNEL, s.rows("album")[0].message_id)]
+    assert methods(sent) == ["deleteMessage", "sendMediaGroup"]
+    assert sent[0].chat_id == GROUP and sent[1].chat_id == str(GROUP)
+    assert json.loads(sent[1].fields["reply_parameters"]) == {"message_id": forward}
+    assert {m.chat_id for m in s.rows("extra")} == {GROUP} and len(s.rows("extra")) == 2
+
+
+def test_text_only_post_merges_late_photos(store: Store, clock: FakeClock):
+    s = Scene(store, clock, comments=True, photos=[])
+    s.cycle()
+    s.watch()
+    s.set(photos=[0])
+    s.cycle()
+    s.set(photos=[0, 1])
+    n = len(s.w.sent)
+    s.cycle()
+    sent = s.since(n)
+    assert methods(sent) == ["deleteMessage", "sendMediaGroup"]
+    assert len(s.rows("extra")) == 2
+
+
+def test_a_full_group_of_ten_is_left_alone(store: Store, clock: FakeClock):
+    s = Scene(store, clock, photos=list(range(13)))
+    s.cycle()
+    s.watch()
+    full = [m.message_id for m in s.rows("extra")]
+    assert len(full) == 3
+    s.set(photos=list(range(20)))  # 10 album + 10 extras: the 3 old ones merge into the new 7
+    n = len(s.w.sent)
+    s.cycle()
+    assert methods(s.since(n)) == ["deleteMessage"] * 3 + ["sendMediaGroup"]
+    s.set(photos=list(range(21)))  # now a full group of ten exists
+    n = len(s.w.sent)
+    s.cycle()
+    assert methods(s.since(n)) == ["sendPhoto"]
+    assert [m.pos for m in s.rows("extra")] == list(range(11))
+
+
+def test_nine_old_extras_become_ten_plus_two(store: Store, clock: FakeClock):
+    s = Scene(store, clock, photos=list(range(19)))
+    s.cycle()
+    s.watch()
+    s.set(photos=list(range(22)))
+    n = len(s.w.sent)
+    s.cycle()
+    sent = s.since(n)
+    assert methods(sent) == ["deleteMessage"] * 9 + ["sendMediaGroup", "sendMediaGroup"]
+    assert [len(r.media) for r in sent[9:]] == [10, 2]
+    assert [m.pos for m in s.rows("extra")] == list(range(12))
+
+
+def test_undeletable_tail_is_kept_and_nothing_is_duplicated(scene: Scene):
+    scene.watch()
+    scene.set(photos=[0, 1, 2, 3, 4, 5])
+    scene.cycle()
+    scene.w.tg_script = lambda r, n: CANT_DELETE if r.method == "deleteMessage" else None
+    scene.set(photos=[0, 1, 2, 3, 4, 5, 6])
+    n = len(scene.w.sent)
+    scene.cycle()
+    assert methods(scene.since(n)) == ["sendPhoto"]  # nothing could be merged
+    assert extra_urls(scene) == [photo_url(i) for i in range(3, 7)]
+    assert [m.pos for m in scene.rows("extra")] == [0, 1, 2, 3]
+
+
+def test_only_the_older_messages_of_the_tail_survive(scene: Scene):
+    scene.watch()
+    scene.set(photos=[0, 1, 2, 3, 4, 5])
+    scene.cycle()
+    old = scene.rows("extra")
+    keep = {old[0].message_id, old[1].message_id}
+    scene.w.tg_script = lambda r, n: (
+        CANT_DELETE if r.method == "deleteMessage" and r.json["message_id"] in keep else None)
+    scene.set(photos=[0, 1, 2, 3, 9, 5, 6])  # slot 1 changed (survivor: edited in place)
+    n = len(scene.w.sent)
+    scene.cycle()
+    sent = scene.since(n)
+    assert methods(sent).count("editMessageMedia") == 1
+    assert sent[-1].method == "sendMediaGroup" and len(sent[-1].media) == 2
+    assert methods(sent).count("deleteMessage") == 1  # the refused one is not logged as sent
+    assert extra_urls(scene) == [photo_url(i) for i in (3, 9, 5, 6)]
+    assert [m.pos for m in scene.rows("extra")] == [0, 1, 2, 3]
+
+
+def test_a_failed_download_deletes_nothing_and_is_retried(scene: Scene):
+    scene.watch()
+    scene.set(photos=[0, 1, 2, 3])
+    scene.cycle()
+    orig = scene.w._handle
+    scene.set(photos=[0, 1, 2, 3, 4])
+    scene.w.client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda r: httpx.Response(500) if r.url.host == "img.kleinanzeigen.de" else orig(r)
+        ), follow_redirects=True,
+    )
+    n = len(scene.w.sent)
+    scene.cycle()
+    assert scene.since(n) == [] and len(scene.rows("extra")) == 1
+    scene.w.client = httpx.Client(transport=httpx.MockTransport(orig), follow_redirects=True)
+    scene.cycle()
+    assert methods(scene.since(n)) == ["deleteMessage", "sendMediaGroup"]
+    assert len(scene.rows("extra")) == 2
+
+
+def test_a_failed_send_after_the_delete_recovers_with_one_album(scene: Scene):
+    scene.watch()
+    scene.set(photos=[0, 1, 2, 3])
+    scene.cycle()
+    scene.set(photos=[0, 1, 2, 3, 4, 5])
+    scene.w.tg_script = lambda r, n: httpx.Response(400) if r.method == "sendMediaGroup" else None
+    scene.cycle()
+    assert scene.rows("extra") == []
+    scene.w.tg_script = lambda r, n: None
+    n = len(scene.w.sent)
+    scene.cycle()
+    assert methods(scene.since(n)) == ["sendMediaGroup"]
+    assert [m.pos for m in scene.rows("extra")] == [0, 1, 2]
+    n = len(scene.w.sent)
+    scene.cycle()
+    assert scene.since(n) == []
+
+
+def test_a_changed_slot_is_not_edited_when_it_is_resent(scene: Scene):
+    scene.watch()
+    scene.set(photos=[0, 1, 2, 3, 4])
+    scene.cycle()
+    scene.set(photos=[0, 1, 2, 3, 9, 5])
+    n = len(scene.w.sent)
+    scene.cycle()
+    assert "editMessageMedia" not in methods(scene.since(n))
+
+
+def test_a_hearted_extra_keeps_the_listing_watched_when_resent(scene: Scene):
+    scene.watch()
+    scene.set(photos=[0, 1, 2, 3])
+    scene.cycle()
+    scene.heart(scene.rows("extra")[0])
+    scene.cycle()
+    assert scene.rec().watched
+    scene.set(photos=[0, 1, 2, 3, 4])
+    scene.cycle()
+    assert scene.rec().watched and len(scene.rows("extra")) == 2
+
+
+def test_old_separate_extras_are_not_merged_without_new_photos(scene: Scene):
+    scene.watch()
+    scene.set(photos=[0, 1, 2, 3, 4])
+    scene.cycle()
+    scene.set(photos=[0, 1, 2, 3, 4], desc="Erste Beschreibung")
+    n = len(scene.w.sent)
+    scene.cycle()
+    assert scene.since(n) == []

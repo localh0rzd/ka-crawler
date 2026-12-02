@@ -99,12 +99,47 @@ def test_token_not_required_for_dry_run(tmp_path: Path):
 
 @pytest.mark.parametrize(
     ("remove", "needle"),
-    [("    term: a\n", "term"), ("    location: Leipzig\n", "location"),
-     ("    radius_km: 10\n", "radius_km")],
+    [("    term: a\n", "term"), ("    radius_km: 10\n", "radius_km")],
 )
 def test_missing_required_fields(tmp_path: Path, remove: str, needle: str):
     msg = bad(tmp_path, BASE.replace(remove, ""))
     assert needle in msg and "'x'" in msg
+
+
+NATIONWIDE = BASE.replace("    location: Leipzig\n    radius_km: 10\n", "")
+
+
+def test_search_without_location_is_nationwide(tmp_path: Path):
+    s = load_config(write(tmp_path, NATIONWIDE), ENV).searches[0]
+    assert s.location is None and s.location_id is None and s.radius_km is None
+
+
+@pytest.mark.parametrize("empty", ["    location:\n", "    location: null\n"])
+def test_null_location_counts_as_absent(tmp_path: Path, empty: str):
+    s = load_config(write(tmp_path, NATIONWIDE + empty), ENV).searches[0]
+    assert s.location is None and s.radius_km is None
+
+
+@pytest.mark.parametrize("empty", ['""', "'  '"])
+def test_empty_location_is_an_error(tmp_path: Path, empty: str):
+    msg = bad(tmp_path, BASE.replace("Leipzig", empty))
+    assert "'location'" in msg and "empty" in msg and "'x'" in msg
+
+
+def test_radius_without_location_is_an_error(tmp_path: Path):
+    msg = bad(tmp_path, NATIONWIDE + "    radius_km: 10\n")
+    assert "radius_km needs 'location' or 'location_id'" in msg and "'x'" in msg
+
+
+def test_location_id_alone_needs_a_radius(tmp_path: Path):
+    assert "radius_km" in bad(tmp_path, NATIONWIDE + "    location_id: 4233\n")
+    s = load_config(write(tmp_path, NATIONWIDE + "    location_id: 4233\n    radius_km: 20\n"),
+                    ENV).searches[0]
+    assert s.location is None and s.location_id == 4233 and s.radius_km == 20
+
+
+def test_location_without_radius_is_an_error(tmp_path: Path):
+    assert "radius_km" in bad(tmp_path, BASE.replace("    radius_km: 10\n", ""))
 
 
 def test_missing_name_is_reported(tmp_path: Path):
@@ -155,6 +190,16 @@ def test_city_resolves_to_top_suggestion_and_is_logged(
     assert s.location_id == 4233 and s.location_label == "Leipzig - Sachsen"
     assert "Leipzig → 4233 (Leipzig - Sachsen)" in caplog.text
     assert "query=Leipzig" in str(w.ka_requests[0].url)
+
+
+def test_nationwide_search_makes_no_lookup_request(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    w = World()
+    caplog.set_level(logging.INFO)
+    cfg = resolve_locations(cfg_for(tmp_path, NATIONWIDE), KaClient(w.client, lambda s: None))
+    assert w.ka_requests == [] and cfg.searches[0].location_id is None
+    assert "x: no location, searching all of Germany" in caplog.text
 
 
 def test_explicit_location_id_bypasses_lookup(tmp_path: Path):

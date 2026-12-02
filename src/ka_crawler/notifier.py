@@ -533,10 +533,13 @@ class Notifier:
             log.warning("could not download %s; photo update retried next cycle", photo_url)
             return None
 
-    def _edit_media(self, row: SentMessage, photo_url: str, caption: str | None) -> bool:
+    def _edit_media(
+        self, row: SentMessage, photo_url: str, caption: str | None, body: bytes | None = None
+    ) -> bool:
         """Replace the photo of a message (multipart attach://). Slot 0 passes its caption along,
-        because editMessageMedia would otherwise drop it."""
-        body = self._fetch_photo(photo_url)
+        because editMessageMedia would otherwise drop it. `body` is the photo when the caller
+        has downloaded it already."""
+        body = body if body is not None else self._fetch_photo(photo_url)
         if body is None:
             return False
         media: dict[str, str] = {"type": "photo", "media": "attach://photo.jpg"}
@@ -592,6 +595,19 @@ class Notifier:
         if self._try_delete(row.chat_id, row.message_id) == "undeletable" and stale_text is not None:
             self._neutralise(row, stale_text)
         self._store.delete_message(row.chat_id, row.message_id)
+
+    def _delete_keeping_map(self, row: SentMessage) -> bool:
+        """Delete one mapped message; False (nothing touched, row stays in the map) when Telegram
+        refuses for good. A message that is already gone counts as deleted. Its forward is only
+        deleted once the message itself is gone."""
+        if self._try_delete(row.chat_id, row.message_id) == "undeletable":
+            return False
+        forward = self._store.get_forward(row.chat_id, row.message_id)
+        if forward is not None:
+            self._try_delete(*forward)
+            self._store.delete_forward(row.chat_id, row.message_id)
+        self._store.delete_message(row.chat_id, row.message_id)
+        return True
 
     def delete_listing(self, search_name: str, ad_id: str) -> None:
         """Delete every message of a listing's post (it no longer matches). Raises
@@ -701,6 +717,9 @@ class Notifier:
         # 3. extra photos (those that do not fit the album), after the description
         old = [] if resend else extras
         want = photos[keep:]
+        if len(want) > len(old) and old[(len(old) // ALBUM_LIMIT) * ALBUM_LIMIT:]:
+            self._merge_extras(search_name, ad_id, kind, target, rows, old, want)
+            return
         for row, photo_url in zip(old, want, strict=False):
             if row.photo_url != photo_url:
                 self._edit_media(row, photo_url, None)
@@ -708,7 +727,49 @@ class Notifier:
             self._delete(row)
         new = want[len(old):]
         if new:
-            self._send_extras(search_name, ad_id, kind, target, rows, new, base=len(old))
+            bodies = self._fetch_all(new)
+            if bodies is not None:
+                dest, reply_to = self._destination(kind, target, rows, reply_in_chat=True)
+                self._send_extras(search_name, ad_id, dest, reply_to, new, bodies, base=len(old))
+
+    def _merge_extras(
+        self, search_name: str, ad_id: str, kind: str, target: CommentTarget | None,
+        rows: list[SentMessage], old: list[SentMessage], want: list[str],
+    ) -> None:
+        """New photos arrived and the last group of extras is not full. Telegram cannot add to an
+        album, so that group is deleted and sent again together with the new photos (one post).
+        Full groups are never touched. A message that cannot be deleted (48 h limit) stays, with
+        everything before it, and only what follows it is sent as one album."""
+        start = (len(old) // ALBUM_LIMIT) * ALBUM_LIMIT
+        for row, photo_url in zip(old[:start], want[:start], strict=True):
+            if row.photo_url != photo_url:
+                self._edit_media(row, photo_url, None)
+        tail = old[start:]
+        bodies = self._fetch_all(want[start:])
+        if bodies is None:  # delete nothing; retried next cycle
+            for row, photo_url in zip(tail, want[start:], strict=False):
+                if row.photo_url != photo_url:
+                    self._edit_media(row, photo_url, None)
+            return
+        dest, reply_to = self._destination(kind, target, rows, reply_in_chat=True)
+        survivors = len(tail)
+        for i in range(len(tail) - 1, -1, -1):
+            if not self._delete_keeping_map(tail[i]):
+                survivors = i + 1
+                break
+            survivors = i
+        for i in range(survivors):
+            if tail[i].photo_url != want[start + i]:
+                self._edit_media(tail[i], want[start + i], None, bodies[i])
+        self._send_extras(
+            search_name, ad_id, dest, reply_to, want[start + survivors:], bodies[survivors:],
+            base=start + survivors,
+        )
+
+    def _fetch_all(self, urls: list[str]) -> list[bytes] | None:
+        """Download every photo; None when one fails (skipping it would shift the slots)."""
+        bodies = [self._fetch_photo(u) for u in urls]
+        return None if any(b is None for b in bodies) else [b for b in bodies if b is not None]
 
     def _destination(
         self, kind: str, target: CommentTarget | None, rows: list[SentMessage], *, reply_in_chat: bool
@@ -722,17 +783,12 @@ class Notifier:
         return chat, (post[0].message_id if post and reply_in_chat else None)
 
     def _send_extras(
-        self, search_name: str, ad_id: str, kind: str, target: CommentTarget | None,
-        rows: list[SentMessage], urls: list[str], base: int,
+        self, search_name: str, ad_id: str, dest: int | str, reply_to: int | None,
+        urls: list[str], bodies: list[bytes], base: int,
     ) -> None:
-        bodies = [self._fetch_photo(u) for u in urls]
-        if any(b is None for b in bodies):
-            return  # retried next cycle; skipping one would shift the slots
-        dest, reply_to = self._destination(kind, target, rows, reply_in_chat=True)
         for start in range(0, len(urls), ALBUM_LIMIT):
-            group = [(u, b) for u, b in zip(urls[start:start + ALBUM_LIMIT],
-                                            bodies[start:start + ALBUM_LIMIT], strict=True)
-                     if b is not None]
+            group = list(zip(urls[start:start + ALBUM_LIMIT],
+                             bodies[start:start + ALBUM_LIMIT], strict=True))
             data = {"chat_id": str(dest)}
             if reply_to is not None:
                 data["reply_parameters"] = json.dumps({"message_id": reply_to})

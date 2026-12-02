@@ -257,14 +257,44 @@ def test_all_chat_problems_are_reported_together(run: Run) -> None:
     assert len(lines) == 2
 
 
-def test_once_makes_no_telegram_calls(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def once(run: Run) -> int:
+    return main(["--once", "-c", str(write_config(run.tmp_path)), "--db", str(run.db)],
+                transport=run.w.client._transport)
+
+
+def test_once_with_valid_token_checks_telegram_and_sends_nothing(
+    run: Run, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
-    monkeypatch.setattr("time.sleep", lambda s: None)
-    w = World()
-    w.search_override = fixture_text("search_empty.html")
-    w.webhook_url = "https://example.org/hook"
-    rc = main(["--once", "-c", str(write_config(tmp_path)), "--db", str(tmp_path / "x.db")],
-              transport=w.client._transport)
-    assert rc == 0 and w.tg_calls == 0
+    assert once(run) == 0
+    assert [q.method for q in run.w.queries][:2] == ["getMe", "getWebhookInfo"]
+    assert run.w.sent == [] and not run.db.exists()
+    assert run.w.ka_requests  # the dry run went on
+
+
+def test_once_with_bad_token_exits_2_before_any_kleinanzeigen_request(
+    run: Run, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "999:WRONGSECRET")
+    assert once(run) == 2
+    err = capsys.readouterr().err
+    assert "startup error" in err and "WRONGSECRET" not in err
+    assert run.w.ka_requests == [] and not run.db.exists()
+
+
+def test_once_with_bad_chat_exits_2_before_any_kleinanzeigen_request(
+    run: Run, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run.w.chat_errors[1] = (400, "Bad Request: chat not found")
+    assert once(run) == 2
+    err = capsys.readouterr().err
+    assert "startup error" in err and "chat 1" in err and TOKEN not in err
+    assert run.w.ka_requests == [] and run.w.sent == []
+
+
+def test_once_without_token_warns_and_makes_no_telegram_calls(
+    run: Run, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN")
+    assert once(run) == 0
+    assert "Telegram setup not checked" in caplog.text
+    assert run.w.tg_calls == 0 and run.w.ka_requests and not run.db.exists()

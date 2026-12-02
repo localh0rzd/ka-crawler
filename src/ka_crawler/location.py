@@ -19,7 +19,10 @@ def resolve_locations(config: Config, client: KaClient) -> Config:
         if search.location_id is not None:
             resolved.append(search)
             continue
-        assert search.location is not None
+        if search.location is None:
+            log.info("%s: no location, searching all of Germany", search.name)
+            resolved.append(search)
+            continue
         try:
             data = client.get_json(
                 f"{BASE_URL}/s-ort-empfehlungen.json?query={quote(search.location)}"

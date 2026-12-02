@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import re
 from pathlib import Path
 
 import httpx
@@ -10,7 +11,7 @@ import pytest
 
 from ka_crawler.client import KaClient
 from ka_crawler.config import Config
-from ka_crawler.cycle import RuntimeState, SearchReport, run_cycle
+from ka_crawler.cycle import RuntimeState, SearchReport, _hash, run_cycle
 from ka_crawler.notifier import ChatLookupError, Notifier
 from ka_crawler.runner import run_forever
 from ka_crawler.store import Store
@@ -830,7 +831,8 @@ def test_cookies_set_by_the_site_are_not_replayed(store: Store, clock: FakeClock
     client = httpx.Client(transport=httpx.MockTransport(handler))
     seeded(store)
     run_cycle(make_config(make_search()), store, client, clock=clock, sleep=clock.sleep)
-    assert len(seen_cookie) == 2 and not any(seen_cookie)
+    # search page 1, its (empty) page 2 because the new listing was not known, the listing
+    assert len(seen_cookie) == 3 and not any(seen_cookie)
 
 
 # ---- review fixes ---------------------------------------------------------------------
@@ -1400,3 +1402,223 @@ def test_admin_warnings_stay_plain_messages_with_comments_mode(store: Store, clo
     assert warnings and all(r.method == "sendMessage" for r in warnings)
     assert all("reply_parameters" not in json_of(r) for r in warnings)
     assert not w.waits()
+
+
+def _paths(w: World) -> list[str]:
+    return [r.url.path for r in w.ka_requests if not r.url.path.startswith("/s-anzeige/")]
+
+
+def test_nationwide_search_polls_the_country_wide_url_and_notifies(
+    store: Store, clock: FakeClock
+):
+    w = one_listing_world()
+    seeded(store)
+    cycle(w, clock, store, make_config(make_search(location=None, location_id=None,
+                                                   radius_km=None, term="Rennrad Damen")))
+    # page 2 is read too: the one listing is new, so the page does not end in a known one
+    assert _paths(w) == ["/s-rennrad-damen/k0", "/s-seite:2/rennrad-damen/k0"]
+    assert [r.method for r in w.sent] == ["sendMessage"]
+
+
+def test_search_with_only_a_location_id_polls_without_a_city_slug(
+    store: Store, clock: FakeClock
+):
+    w = one_listing_world()
+    cycle(w, clock, store, make_config(make_search(location=None)))  # first run: seeds pages
+    assert _paths(w)[:2] == ["/s-rennrad/k0l4233r10", "/s-seite:2/rennrad/k0l4233r10"]
+    assert not any(p.startswith("/s-anzeigen/") for p in _paths(w))
+    assert w.sent == []
+
+
+@pytest.mark.parametrize(("kw", "page", "path"), [
+    ({"location": None, "location_id": None, "radius_km": None}, 1, "/s-rennrad/k0"),
+    ({"location": None, "location_id": None, "radius_km": None}, 2, "/s-seite:2/rennrad/k0"),
+    ({"location": None, "location_id": None, "radius_km": None, "term": "Rennrad  Damen"}, 1,
+     "/s-rennrad-damen/k0"),
+    ({"location": None}, 1, "/s-rennrad/k0l4233r10"),
+    ({"location": None}, 2, "/s-seite:2/rennrad/k0l4233r10"),
+    ({"location": None, "term": "rennrad damen"}, 2, "/s-seite:2/rennrad-damen/k0l4233r10"),
+    ({}, 1, "/s-leipzig/rennrad/k0l4233r10"),
+    ({}, 2, "/s-leipzig/seite:2/rennrad/k0l4233r10"),
+    ({"location": None, "location_label": "Köln - NRW"}, 1, "/s-koeln-nrw/rennrad/k0l4233r10"),
+    ({"location": "!!!"}, 1, "/s-rennrad/k0l4233r10"),  # slugs to nothing: segment omitted
+])
+def test_search_url_forms(kw: dict, page: int, path: str):
+    from ka_crawler.client import search_url
+
+    assert search_url(make_search(**kw), page) == (
+        f"https://www.kleinanzeigen.de{path}?sortingField=SORTING_DATE"
+    )
+
+
+# ---- paging down to known listings ------------------------------------------------------
+def ads(*ids: int, top: bool = False) -> list[Item]:
+    return [Item(str(i), f"title {i}", f"teaser {i}", top) for i in ids]
+
+
+def paged_world(*pages: list[Item]) -> World:
+    w = World()
+    for n, items in enumerate(pages, 1):
+        w.set_search(*items, page=n)
+        for it in items:
+            w.listings[it.ad_id] = listing_html("no_photos")
+    return w
+
+
+def know(store: Store, *ids: int) -> None:
+    seeded(store)
+    for i in ids:
+        store.save("rad", str(i), teaser_hash=_hash(f"title {i}", f"teaser {i}"),
+                   desc_hash=None, matched=False, notified=False)
+
+
+def pages_read(w: World) -> list[int]:
+    return [int(m.group(1)) if (m := re.search(r"seite:(\d+)/", r.url.path)) else 1
+            for r in w.ka_requests if not r.url.path.startswith("/s-anzeige/")]
+
+
+def opened(w: World) -> list[int]:
+    return [int(r.url.path.rsplit("/", 1)[1].split("-")[0])
+            for r in w.ka_requests if r.url.path.startswith("/s-anzeige/")]
+
+
+def poll(w: World | httpx.Client, clock: FakeClock, store: Store, **kw) -> list[SearchReport]:
+    client = w if isinstance(w, httpx.Client) else w.client
+    return run_cycle(make_config(make_search()), store, client, clock=clock, sleep=clock.sleep,
+                     rng=random.Random(1), out=lambda s: None, **kw)
+
+
+def failing_pages(w: World, status: int, page: int = 2) -> httpx.Client:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if f"/seite:{page}/" in req.url.path:
+            w.ka_requests.append(req)
+            return httpx.Response(status, text="no")
+        return w._handle(req)
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_one_page_is_enough_when_its_last_listing_is_known(store: Store, clock: FakeClock):
+    w = paged_world(ads(1, 2, 3), ads(4, 5))
+    know(store, 3)
+    poll(w, clock, store)
+    assert pages_read(w) == [1] and opened(w) == [1, 2]  # one page: page order
+
+
+def test_next_page_is_read_when_the_last_listing_is_unknown_and_new_ones_there_are_sent(
+    store: Store, clock: FakeClock
+):
+    w = paged_world(ads(1, 2), ads(3, 4))
+    know(store, 4)
+    poll(w, clock, store)
+    assert pages_read(w) == [1, 2]
+    assert opened(w) == [3, 2, 1]  # oldest first
+    assert len(w.sent) == 3
+
+
+def test_a_known_bumped_listing_high_on_the_page_does_not_stop_paging(
+    store: Store, clock: FakeClock
+):
+    w = paged_world(ads(9, 1, 2), ads(3, 4))
+    know(store, 9, 4)
+    poll(w, clock, store)
+    assert pages_read(w) == [1, 2] and opened(w) == [3, 2, 1]
+
+
+def test_a_trailing_top_listing_is_ignored_by_the_stop_rule(store: Store, clock: FakeClock):
+    w = paged_world(ads(1, 2) + ads(7, top=True), ads(3))
+    know(store, 2)  # the last organic listing is known; the TOP ad after it is not
+    poll(w, clock, store)
+    assert pages_read(w) == [1] and opened(w) == [1, 7]
+
+
+def test_a_page_of_only_top_listings_stops_paging(store: Store, clock: FakeClock):
+    w = paged_world(ads(1, 2, top=True), ads(3))
+    seeded(store)
+    poll(w, clock, store)
+    assert pages_read(w) == [1]
+
+
+def test_paging_stops_at_five_pages_with_a_warning(
+    store: Store, clock: FakeClock, caplog: pytest.LogCaptureFixture
+):
+    w = paged_world(*(ads(10 * n + 1, 10 * n + 2) for n in range(7)))
+    seeded(store)
+    reports = poll(w, clock, store)
+    assert pages_read(w) == [1, 2, 3, 4, 5]
+    assert reports[0].seen == 10 and len(opened(w)) == 10
+    assert caplog.text.count("listings may have been missed") == 1
+
+
+def test_a_repeated_last_page_stops_paging(store: Store, clock: FakeClock):
+    w = paged_world(ads(1), ads(2), ads(2))
+    seeded(store)
+    reports = poll(w, clock, store)
+    assert pages_read(w) == [1, 2, 3] and opened(w) == [2, 1] and reports[0].seen == 2
+
+
+def test_an_empty_further_page_is_no_layout_problem(store: Store, clock: FakeClock):
+    w = paged_world(ads(1))
+    seeded(store)
+    poll(w, clock, store)
+    assert pages_read(w) == [1, 2] and opened(w) == [1]
+    assert w.sent_to_admin() == []
+
+
+def test_failed_second_page_still_handles_the_first(store: Store, clock: FakeClock):
+    w = paged_world(ads(1, 2), ads(3))
+    seeded(store)
+    reports = poll(failing_pages(w, 500), clock, store)
+    assert opened(w) == [1, 2] and len(w.sent) == 2  # one page only: today's order
+    assert any("seite:2" in e for e in reports[0].errors)
+
+
+def test_blocked_second_page_handles_nothing_and_the_next_poll_catches_up(
+    store: Store, clock: FakeClock
+):
+    w = paged_world(ads(1, 2), ads(3))
+    seeded(store)
+    poll(failing_pages(w, 429), clock, store)
+    assert opened(w) == [] and [r for r in w.sent if r.chat_id == CHAT] == []
+    assert store.get("rad", "1") is None
+    poll(w, clock, store, state=RuntimeState())
+    assert sorted(opened(w)) == [1, 2, 3]
+    assert len([r for r in w.sent if r.chat_id == CHAT]) == 3
+
+
+def test_interrupted_multi_page_cycle_is_completed_without_gaps_or_repeats(
+    store: Store, clock: FakeClock
+):
+    w = paged_world(ads(1, 2), ads(3, 4))
+    know(store, 4)
+    poll(w, clock, store, should_stop=lambda: len(opened(w)) >= 1)
+    assert opened(w) == [3] and len(w.sent) == 1  # the oldest unknown one first
+    poll(w, clock, store, state=RuntimeState())
+    assert sorted(opened(w)) == [1, 2, 3] and len(w.sent) == 3
+    assert len({r.text for r in w.sent}) == 3  # each listing exactly once
+
+
+def test_telegram_failure_midway_is_completed_next_cycle(store: Store, clock: FakeClock):
+    w = paged_world(ads(1, 2), ads(3, 4))
+    know(store, 4)
+    sends = []
+
+    def script(r: object, n: int) -> httpx.Response | None:
+        if getattr(r, "method") == "sendMessage":
+            sends.append(1)
+            return httpx.Response(400) if len(sends) >= 2 else None
+        return None
+
+    w.tg_script = script
+    poll(w, clock, store)
+    assert len(w.sent) == 1  # listing 3 went out, listing 2 failed
+    w.tg_script = lambda r, n: None
+    poll(w, clock, store, state=RuntimeState())
+    assert len(w.sent) == 3
+    assert store.get("rad", "1") is not None and store.get("rad", "3").notified  # type: ignore[union-attr]
+
+
+def test_dry_run_reads_page_one_only(store: Store, clock: FakeClock):
+    w = paged_world(ads(1, 2), ads(3, 4))
+    poll(w, clock, store, dry_run=True)
+    assert pages_read(w) == [1]

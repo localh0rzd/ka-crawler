@@ -15,7 +15,7 @@ There are two ways to run it:
 Both need the same two preparation steps first.
 
 Just want to see it work? Use a [throwaway Docker container](#quick-try-throwaway-docker-container);
-its dry run needs no preparation.
+its dry run needs no preparation (without a token, Telegram is not checked).
 
 ## 1. Create a Telegram bot and find your chat id
 
@@ -51,7 +51,10 @@ searches:
     term: rennrad
     location: Leipzig          # resolved at startup; check the log line "Leipzig → 4233 (...)"
     # location_id: 4233        # optional: force a specific location if the name is ambiguous
-    radius_km: 10              # one of 5/10/20/30/50/100/150/200
+    radius_km: 10              # one of 5/10/20/30/50/100/150/200; required with a location
+    # Without location and location_id the search covers all of Germany; radius_km must then
+    # be left out too (it is an error otherwise). A broad term can bring many new listings:
+    # each poll reads up to 5 result pages (25 listings each) until it reaches one it knows.
     private_only: false        # true: skip commercial sellers
     backfill: false            # true: on the first run, also notify about matches already online
     match:                     # every part optional; case-insensitive; title + full description
@@ -84,9 +87,12 @@ reachable, a webhook set for the bot, or a chat where the bot cannot post (not a
 private chat that never pressed Start or blocked the bot, a channel without the Post messages
 right, a muted or restricted group, a discussion group where the bot is neither an
 administrator nor allowed to read all messages). All chat problems are listed together. No test
-message is sent. Then it asks Telegram about every target chat and logs what it found, for example `chat -100... is a channel; descriptions go to its comment
-thread in -100...`. A channel without a linked discussion group works too; the description then
-follows as ordinary posts in the channel. `--once` makes no Telegram calls, needs no token and skips this validation.
+message is sent. Then it asks Telegram about every target chat and logs what it found, for
+example `chat -100... is a channel; descriptions go to its comment thread in -100...`. A
+channel without a linked discussion group works too; the description then follows as ordinary
+posts in the channel. `--once` (dry run) sends nothing and needs no token: with
+`TELEGRAM_BOT_TOKEN` set it runs the same validation first, without it it logs a warning that
+the Telegram setup was not checked.
 
 See `config.example.yaml` for all options. Invalid values (unknown city, bad radius, broken
 regex, missing fields or token) stop the program at startup with a clear error. Config changes
@@ -99,8 +105,8 @@ not flooded. You only get messages for listings that appear afterwards, unless t
 ## Quick try: throwaway Docker container
 
 Only Docker is needed, and nothing is kept: `--rm` deletes the container and its state on exit.
-Run from the repository root. The dry run needs neither a bot nor a chat id, so you can skip
-steps 1 and 2.
+Run from the repository root. The dry run needs neither a bot nor a chat id as long as no
+token is set, so you can skip steps 1 and 2.
 
 Build the image and write a small working config:
 
@@ -109,7 +115,7 @@ docker build -t ka-crawler:throwaway .
 
 cat > /tmp/ka-try.yaml <<'EOF'
 telegram:
-  default_chat_id: 123456789      # placeholder is fine for the dry run
+  default_chat_id: 123456789      # placeholder is fine for a dry run without a token
   admin_chat_id: 123456789
 
 searches:
@@ -125,12 +131,18 @@ EOF
 chmod 644 /tmp/ka-try.yaml        # the container's non-root user must be able to read it
 ```
 
-Dry run: one cycle against the live site, matches are printed, no Telegram calls. It takes a
+Dry run: one cycle against the live site, matches are printed, nothing is sent. It takes a
 minute or two because listings are opened with a pause in between:
 
 ```sh
-docker run --rm -it -v /tmp/ka-try.yaml:/config/config.yaml:ro ka-crawler:throwaway --once
+docker run --rm -it -e TELEGRAM_BOT_TOKEN -v /tmp/ka-try.yaml:/config/config.yaml:ro \
+  ka-crawler:throwaway --once
 ```
+
+`-e TELEGRAM_BOT_TOKEN` passes the variable on only if it is set in your shell. Without a token
+Telegram is not checked (a warning says so) and the placeholder chat id is fine. With a token
+exported, the Telegram setup is validated first, so the chat ids must be real, otherwise the
+dry run exits with an error.
 
 To get real Telegram messages, put your chat id (step 1) into both `telegram` fields of
 `/tmp/ka-try.yaml`, then run it without `--once` and stop it with Ctrl+C:
@@ -167,7 +179,8 @@ chmod 600 .env.ka-crawler
 automatically (`restart: unless-stopped`), including after a reboot.
 
 Try your filters first with a dry run. It runs one cycle against the live site and prints the
-matches instead of sending them (no Telegram calls, no state written):
+matches instead of sending them (nothing sent, no state written). The token from
+`.env.ka-crawler` is set in the container, so this dry run checks the Telegram setup too:
 
 ```sh
 docker compose run --rm --build ka-crawler --once
@@ -204,7 +217,7 @@ python3 -m venv .venv
 .venv/bin/pip install .
 export TELEGRAM_BOT_TOKEN='123456789:AA...'
 
-# dry run: one cycle, prints matches, no Telegram calls, writes no state
+# dry run: one cycle, prints matches, sends nothing, writes no state
 .venv/bin/ka-crawler --once -c config.yaml
 
 # run in the foreground until Ctrl+C
@@ -250,7 +263,11 @@ To update: copy the new `pyproject.toml` and `src` to `/opt/ka-crawler/`, run
 ## How it behaves
 
 - Each search is polled about every 5 minutes (±30% jitter), fetching page 1 sorted newest
-  first; new listings are opened with a 2–5 s pause between requests.
+  first; new listings are opened with a 2–5 s pause between requests. If the last listing of
+  a page (ignoring sponsored ones) is not known yet, the next page is read too, up to 5 pages
+  per poll, so a burst of new listings is not missed. If 5 pages are read without reaching a
+  known listing (a very broad term, e.g. with no location) a warning is logged and the
+  listings beyond that are missed. The dry run (`--once`) reads page 1 only.
 - You are notified at most once per listing per search, also across restarts.
 - A matching listing arrives as an album of up to 10 photos (caption: title, price, location,
   link) followed by the full description. Listings without photos arrive as text.
@@ -266,7 +283,8 @@ To update: copy the new `pyproject.toml` and `src` to `/opt/ka-crawler/`, run
 - **Keeping posts up to date:** react with a heart to a listing's post and the crawler
   re-fetches that listing every cycle (also when it has left the first results page). It edits
   the posted messages when the title, price, description or photos change (a changed photo is
-  replaced in place; additional photos arrive after the description and are tracked too). If
+  replaced in place; additional photos arrive after the description and are tracked too; photos
+  added later are merged into the same post, see Known limitations). If
   the listing is deleted on Kleinanzeigen the post gets the prefix "❌ Nicht mehr verfügbar" and
   tracking stops. If it no longer matches the search its messages are deleted; it stays
   watched and is posted again when it matches again. Remove the heart to stop watching (in a group the listing stays watched until every user has
@@ -306,6 +324,12 @@ derived from a real page with its gallery removed; see the comments in the test 
   `editMessageMedia`; photos beyond the album arrive after the description. If the description
   later grows, those extra photos are deleted and sent again after the new parts, so they stay
   last.
+- Telegram cannot add a photo to an existing album. When new photos appear after the post, the
+  last group of extra photos (fewer than 10) is deleted and sent again together with the new
+  ones, so they stay one post; groups of 10 are never touched. If Telegram will not delete part
+  of that group (48 h limit), the older messages stay as they are and only the newer photos are
+  sent as one album, so very old separate photos are merged as far as possible. Old separate
+  photos are not merged while no new photo arrives.
 
 - Kleinanzeigen A/B-tests a different listing-page layout, served after a cookie is set.
   The client therefore never replays cookies. If the old layout disappears the parser will

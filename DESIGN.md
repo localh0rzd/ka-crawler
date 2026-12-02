@@ -10,7 +10,9 @@ Status: design agreed 2026-12-02, not yet implemented.
 - Python 3.12, `httpx` (HTTP), `selectolax` (HTML parsing), SQLite (state).
 - Telegram via plain Bot API calls over `httpx` — no bot framework (we only send).
 - Single **long-running process**, deployed as a systemd service with `Restart=always`
-  on an always-on home machine (home server / Pi). Home IPs are far less likely to be
+  on an always-on home machine (home server / Pi). Alternatively a Docker image with an
+  example docker compose file (config bind mount, state volume, token via env file,
+  `restart: unless-stopped`). Home IPs are far less likely to be
   blocked than VPS/datacenter IPs.
 - Bot token from env var (`TELEGRAM_BOT_TOKEN`), never in the config file.
 - Config changes require a restart (no hot reload).

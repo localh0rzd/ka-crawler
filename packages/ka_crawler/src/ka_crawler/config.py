@@ -5,7 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from watchconfig import ConfigError, check_keys, mapping, parse_chat_id
+from watchconfig import (
+    ConfigError,
+    PriceRange,
+    check_keys,
+    flag,
+    mapping,
+    parse_chat_id,
+    parse_include_exclude,
+    parse_price_range,
+)
 from watchconfig import MatchRule as TextRule
 from watchconfig import parse_match as parse_text_match
 
@@ -13,14 +22,8 @@ VALID_RADII = (5, 10, 20, 30, 50, 100, 150, 200)
 
 
 @dataclass(frozen=True)
-class PriceRange:
-    min: float | None = None
-    max: float | None = None
-
-
-@dataclass(frozen=True)
 class MatchRule(TextRule):
-    """The shared text rule plus Kleinanzeigen's price range."""
+    """The shared text rule plus an optional price range (a missing price is not excluded)."""
 
     price: PriceRange | None = None
 
@@ -70,18 +73,6 @@ class Config:
     default_chat_id: int | str | None = None
 
 
-def _number(where: str, value: Any) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        raise ConfigError(f"{where}: expected a number")
-    return float(value)
-
-
-def _bool(where: str, value: Any) -> bool:
-    if not isinstance(value, bool):
-        raise ConfigError(f"{where}: expected true or false")
-    return value
-
-
 def _category_ids(where: str, value: Any) -> tuple[int, ...]:
     if value is None:
         return ()
@@ -96,36 +87,21 @@ def _category_ids(where: str, value: Any) -> tuple[int, ...]:
 
 
 def _parse_categories(where: str, raw: Any) -> Categories:
-    if raw is None:
-        return Categories()
-    data = mapping(where, raw)
-    check_keys(where, data, {"include", "exclude"})
-    include = _category_ids(f"{where}.include", data.get("include"))
-    exclude = _category_ids(f"{where}.exclude", data.get("exclude"))
-    both = sorted(set(include) & set(exclude))
-    if both:
-        raise ConfigError(
-            f"{where}: category id(s) {', '.join(map(str, both))} in both include and exclude"
-        )
+    include, exclude = parse_include_exclude(
+        where, raw, _category_ids,
+        describe=lambda both: f"category id(s) {', '.join(map(str, sorted(both)))}",
+    )
     return Categories(include=include, exclude=exclude)
 
 
 def parse_match(where: str, raw: Any) -> MatchRule:
-    """The shared text rule plus `price`, which only Kleinanzeigen has."""
+    """The shared text rule plus `price` (mydealz takes `price` as a Watch field instead)."""
     if raw is None:
         return MatchRule()
     data = mapping(where, raw)
     check_keys(where, data, {"all", "any", "none", "regex", "price"})
     text = parse_text_match(where, {k: v for k, v in data.items() if k != "price"})
-    price: PriceRange | None = None
-    if data.get("price") is not None:
-        p = mapping(f"{where}.price", data["price"])
-        check_keys(f"{where}.price", p, {"min", "max"})
-        lo = _number(f"{where}.price.min", p["min"]) if p.get("min") is not None else None
-        hi = _number(f"{where}.price.max", p["max"]) if p.get("max") is not None else None
-        if lo is not None and hi is not None and lo > hi:
-            raise ConfigError(f"{where}.price: min is larger than max")
-        price = PriceRange(lo, hi)
+    price = parse_price_range(f"{where}.price", data["price"]) if data.get("price") is not None else None
     return MatchRule(all=text.all, any=text.any, none=text.none, regex=text.regex, price=price)
 
 
@@ -196,8 +172,8 @@ def parse_kleinanzeigen(
                 chat_id=chat,
                 location=location,
                 location_id=location_id,
-                private_only=_bool(f"{where}.private_only", s.get("private_only", False)),
-                backfill=_bool(f"{where}.backfill", s.get("backfill", False)),
+                private_only=flag(f"{where}.private_only", s.get("private_only", False)),
+                backfill=flag(f"{where}.backfill", s.get("backfill", False)),
                 match=parse_match(f"{where}.match", s.get("match")),
                 categories=_parse_categories(f"{where}.categories", s.get("categories")),
             )

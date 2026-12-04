@@ -5,16 +5,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import logging
 import re
 
 import httpx
 import pytest
-from watchconfig import MatchRule
+from watchconfig import IncludeExclude, MatchRule, PriceRange
 from tgpost import Poster
 from tgpost.testing import FakeTelegram
 
 from md_crawler.config import Config, Watch
-from md_crawler.cycle import run_cycle
+from md_crawler.cycle import GROUP_CHECK_MIN_THREADS, run_cycle
 from md_crawler.store import Store
 
 from md_crawler.testing import CHAT, FakeMydealz, thread_json
@@ -255,7 +256,32 @@ def test_discussions_are_skipped_by_default_and_watch_filters_pick_the_rest(
         thread_json(4, "Ohne Preis", price=None, type="Voucher"),
     ]
     cycle(site, store, poster,
-          watch("cheap", backfill=True, rules={"price_max": 10}),
+          watch("cheap", backfill=True, rules={"price": PriceRange(max=10)}),
           watch("talk", backfill=True, rules={"types": frozenset({"discussion"})}))
     sent = sorted(r.media[0]["caption"].splitlines()[0] if r.media else r.text for r in tg.sent)
     assert sent == ["Billig", "Frage", "Ohne Preis"]
+
+
+def test_unknown_group_names_are_warned_about_once_after_enough_threads_were_seen(
+    site: FakeMydealz, store: Store, poster: Poster, caplog: pytest.LogCaptureFixture
+):
+    groups = IncludeExclude(include=("Elektronik", "elektornik"), exclude=("gaming",))
+    w = watch("g", rules={"groups": groups})
+    site.threads = [thread_json(i, mainGroup={"threadGroupName": "E",
+                                              "threadGroupUrlName": "elektronik"})
+                    for i in range(GROUP_CHECK_MIN_THREADS, 0, -1)]
+    with caplog.at_level(logging.WARNING, logger="md_crawler.cycle"):
+        cycle(site, store, poster, w)
+        cycle(site, store, poster, w)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 2  # once each for 'elektornik' and 'gaming'; 'Elektronik' is known
+    assert any("'elektornik'" in m for m in warnings) and any("'gaming'" in m for m in warnings)
+
+
+def test_group_names_are_not_checked_on_a_fresh_install(
+    site: FakeMydealz, store: Store, poster: Poster, caplog: pytest.LogCaptureFixture
+):
+    site.threads = [thread_json(i) for i in range(GROUP_CHECK_MIN_THREADS - 1, 0, -1)]
+    with caplog.at_level(logging.WARNING, logger="md_crawler.cycle"):
+        cycle(site, store, poster, watch("g", rules={"groups": IncludeExclude(include=("typo",))}))
+    assert caplog.records == []

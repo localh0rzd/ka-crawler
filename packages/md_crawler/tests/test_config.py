@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from watchconfig import ConfigError
+from watchconfig import ConfigError, PriceRange
 
 from md_crawler.config import DEFAULT_INTERVAL, parse_mydealz
 
@@ -86,7 +86,7 @@ def one(**fields: object):
 
 def test_an_empty_watch_has_no_filters_and_the_default_types():
     w = one()
-    assert w.price_min is None and w.price_max is None and w.min_temperature is None
+    assert w.price == PriceRange() and w.min_temperature is None
     assert w.groups.include == () and w.groups.exclude == ()
     assert w.merchants.include == () and w.merchants.exclude == ()
     assert w.types == frozenset({"deal", "voucher"})
@@ -96,18 +96,18 @@ def test_an_empty_watch_has_no_filters_and_the_default_types():
 def test_price_min_max_temperature_free_only_and_exclude_local_are_read():
     w = one(price={"min": 5, "max": 20.5}, min_temperature=100, free_only=True,
             exclude_local=True)
-    assert (w.price_min, w.price_max, w.min_temperature) == (5.0, 20.5, 100.0)
+    assert (w.price, w.min_temperature) == (PriceRange(5.0, 20.5), 100.0)
     assert w.free_only is True and w.exclude_local is True
 
 
 def test_price_may_have_only_one_bound_and_equal_bounds_are_fine():
-    assert (one(price={"max": 9}).price_min, one(price={"max": 9}).price_max) == (None, 9.0)
-    assert one(price={"min": 9}).price_max is None
-    assert one(price={"min": 9, "max": 9}).price_min == 9.0
+    assert one(price={"max": 9}).price == PriceRange(None, 9.0)
+    assert one(price={"min": 9}).price == PriceRange(9.0, None)
+    assert one(price={"min": 9, "max": 9}).price == PriceRange(9.0, 9.0)
 
 
 def test_price_min_above_max_is_rejected():
-    with pytest.raises(ConfigError, match="watch 'a'.price: min .* above max"):
+    with pytest.raises(ConfigError, match="watch 'a'.price: min is larger than max"):
         one(price={"min": 10, "max": 5})
 
 
@@ -132,7 +132,7 @@ def test_groups_and_merchants_take_include_and_exclude_lists():
 
 @pytest.mark.parametrize("field", ["groups", "merchants"])
 def test_the_same_value_in_include_and_exclude_is_rejected_case_insensitively(field: str):
-    with pytest.raises(ConfigError, match=f"watch 'a'.{field}: 'Food' is in both include and exclude"):
+    with pytest.raises(ConfigError, match=f"watch 'a'.{field}: 'Food' in both include and exclude"):
         one(**{field: {"include": ["Food"], "exclude": ["food"]}})
 
 
@@ -168,7 +168,8 @@ def test_a_watch_describes_its_rules_for_the_startup_log():
         "free_only": True, "groups": {"include": ["food"]}, "merchants": {"exclude": ["Ebay"]},
         "exclude_local": True, "match": {"any": ["sony"]}}]}).watches[0]
     text = w.describe()
-    for part in ("types=deal", "price<=20", "temperature>=50", "free_only", "groups+food",
-                 "merchants-Ebay", "exclude_local", "any=sony"):
+    for part in ("types=deal", "price<=20", "temperature>=50", "free_only",
+                 "groups include=food", "merchants exclude=Ebay", "exclude_local",
+                 "match any=sony"):
         assert part in text
     assert "types=deal,voucher" in parse({"watches": [{"name": "e"}]}).watches[0].describe()

@@ -19,6 +19,10 @@ from .store import Store
 
 log = logging.getLogger(__name__)
 
+# Group names in a Watch are only checked against the site's once this many Threads were seen,
+# so a fresh install does not warn about names it just has not met yet.
+GROUP_CHECK_MIN_THREADS = 200
+
 
 @dataclass
 class CycleReport:
@@ -69,8 +73,27 @@ def run_cycle(
             _decide(watch, thread, store, poster, watch.name in quiet, dry_run, out, report)
     for watch in config.watches:
         store.mark_seeded(watch.name)
+    if not dry_run:
+        _warn_unknown_groups(config, store)
     log.info(report.line())
     return report
+
+
+def _warn_unknown_groups(config: Config, store: Store) -> None:
+    """Warn once per (Watch, name) per process about a configured group name that no stored
+    Thread has had (most likely a typo)."""
+    configured = [(w.name, name) for w in config.watches
+                  for name in (*w.groups.include, *w.groups.exclude)
+                  if (w.name, name) not in store.warned_groups]
+    if not configured or store.thread_count() < GROUP_CHECK_MIN_THREADS:
+        return
+    seen = store.seen_group_names()
+    for watch_name, name in configured:
+        if name.casefold() not in seen:
+            store.warned_groups.add((watch_name, name))
+            log.warning("watch %s: group '%s' was not seen on any of the %d Threads read so far; "
+                        "check the spelling (group url name, e.g. 'elektronik')",
+                        watch_name, name, store.thread_count())
 
 
 def _decide(

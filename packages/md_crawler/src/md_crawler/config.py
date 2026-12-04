@@ -7,34 +7,24 @@ from typing import Any
 
 from watchconfig import (
     ConfigError,
+    IncludeExclude,
     MatchRule,
+    PriceRange,
     check_keys,
+    flag,
     mapping,
+    number,
     parse_chat_id,
     parse_match,
-    terms,
+    parse_names,
+    parse_price_range,
 )
+
+from .models import ThreadType
 
 DEFAULT_INTERVAL = 120.0  # seconds between polls of /alles (each wait is jittered by +-20 %)
 MIN_INTERVAL = 30.0
-THREAD_TYPES = ("deal", "voucher", "discussion")  # Thread.type, lower-cased
-DEFAULT_TYPES = frozenset({"deal", "voucher"})  # Discussions only when asked for
-
-
-@dataclass(frozen=True)
-class IncludeExclude:
-    """`include` (when given, the value must be one of them) and `exclude` (must not be one of
-    them); compared case-insensitively. A Thread without a value fails `include` and passes
-    `exclude`."""
-
-    include: tuple[str, ...] = ()
-    exclude: tuple[str, ...] = ()
-
-    def allows(self, value: str | None) -> bool:
-        folded = value.casefold() if value else None
-        if self.include and (folded is None or folded not in {v.casefold() for v in self.include}):
-            return False
-        return folded is None or folded not in {v.casefold() for v in self.exclude}
+DEFAULT_TYPES = frozenset({ThreadType.DEAL, ThreadType.VOUCHER})  # Discussions only when asked for
 
 
 @dataclass(frozen=True)
@@ -43,40 +33,33 @@ class Watch:
     chat_id: int | str
     match: MatchRule = field(default_factory=MatchRule)
     backfill: bool = False
-    price_min: float | None = None  # a Thread without a price is never excluded by these
-    price_max: float | None = None
+    price: PriceRange = field(default_factory=PriceRange)  # a Thread without a price passes
     min_temperature: float | None = None
     groups: IncludeExclude = field(default_factory=IncludeExclude)  # by group url name
     merchants: IncludeExclude = field(default_factory=IncludeExclude)
-    types: frozenset[str] = DEFAULT_TYPES
+    types: frozenset[ThreadType] = DEFAULT_TYPES
     free_only: bool = False
     exclude_local: bool = False
 
     def describe(self) -> str:
         """The rules in one line, for the startup log."""
-        parts = [f"types={','.join(t for t in THREAD_TYPES if t in self.types)}"]
-        if self.price_min is not None:
-            parts.append(f"price>={self.price_min:g}")
-        if self.price_max is not None:
-            parts.append(f"price<={self.price_max:g}")
+        parts = ["types=" + ",".join(t for t in ThreadType if t in self.types)]
+        if self.price.min is not None:
+            parts.append(f"price>={self.price.min:g}")
+        if self.price.max is not None:
+            parts.append(f"price<={self.price.max:g}")
         if self.min_temperature is not None:
             parts.append(f"temperature>={self.min_temperature:g}")
         for label, rule in (("groups", self.groups), ("merchants", self.merchants)):
-            if rule.include:
-                parts.append(f"{label}+{','.join(rule.include)}")
-            if rule.exclude:
-                parts.append(f"{label}-{','.join(rule.exclude)}")
+            if text := rule.describe():
+                parts.append(f"{label} {text}")
         if self.free_only:
             parts.append("free_only")
         if self.exclude_local:
             parts.append("exclude_local")
-        m = self.match
-        for label, values in (("all", m.all), ("any", m.any), ("none", m.none)):
-            if values:
-                parts.append(f"{label}={','.join(values)}")
-        if m.regex is not None:
-            parts.append(f"regex={m.regex.pattern}")
-        return " ".join(parts)
+        if text := self.match.describe():
+            parts.append(f"match {text}")
+        return "; ".join(parts)
 
 
 @dataclass(frozen=True)
@@ -100,62 +83,17 @@ def _match(where: str, raw: Any) -> MatchRule:
     return parse_match(where, raw)
 
 
-def _number(where: str, value: Any, *, minimum: float | None = None) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        raise ConfigError(f"{where}: expected a number")
-    if minimum is not None and value < minimum:
-        raise ConfigError(f"{where}: must not be below {minimum:g}")
-    return float(value)
-
-
-def _price(where: str, raw: Any) -> tuple[float | None, float | None]:
-    if raw is None:
-        return None, None
-    data = mapping(where, raw)
-    check_keys(where, data, {"min", "max"})
-    low = _number(f"{where}.min", data["min"], minimum=0) if data.get("min") is not None else None
-    high = _number(f"{where}.max", data["max"], minimum=0) if data.get("max") is not None else None
-    if low is not None and high is not None and low > high:
-        raise ConfigError(f"{where}: min {low:g} is above max {high:g}")
-    return low, high
-
-
-def _include_exclude(where: str, raw: Any) -> IncludeExclude:
-    if raw is None:
-        return IncludeExclude()
-    data = mapping(where, raw)
-    check_keys(where, data, {"include", "exclude"})
-    rule = IncludeExclude(
-        terms(f"{where}.include", data.get("include", [])),
-        terms(f"{where}.exclude", data.get("exclude", [])),
-    )
-    excluded = {v.casefold() for v in rule.exclude}
-    for value in rule.include:
-        if value.casefold() in excluded:
-            raise ConfigError(f"{where}: '{value}' is in both include and exclude")
-    return rule
-
-
-def _types(where: str, raw: Any) -> frozenset[str]:
+def _types(where: str, raw: Any) -> frozenset[ThreadType]:
     if raw is None:
         return DEFAULT_TYPES
     if not isinstance(raw, list) or not raw or not all(isinstance(t, str) for t in raw):
-        raise ConfigError(f"{where}: expected a non-empty list of {', '.join(THREAD_TYPES)}")
-    chosen = {t.strip().casefold() for t in raw}
-    unknown = sorted(chosen - set(THREAD_TYPES))
-    if unknown:
-        raise ConfigError(
-            f"{where}: unknown type(s) {', '.join(unknown)} (known: {', '.join(THREAD_TYPES)})"
-        )
-    return frozenset(chosen)
-
-
-def _flag(where: str, raw: Any) -> bool:
-    if raw is None:
-        return False
-    if not isinstance(raw, bool):
-        raise ConfigError(f"{where}: expected true or false")
-    return raw
+        raise ConfigError(f"{where}: expected a non-empty list of {', '.join(ThreadType)}")
+    known = ", ".join(ThreadType)
+    chosen = {ThreadType.from_text(t) for t in raw}
+    if None in chosen:
+        unknown = sorted(t for t in raw if ThreadType.from_text(t) is None)
+        raise ConfigError(f"{where}: unknown type(s) {', '.join(unknown)} (known: {known})")
+    return frozenset(t for t in chosen if t is not None)
 
 
 def parse_mydealz(raw: Any, *, default_chat_id: int | str | None) -> Config:
@@ -187,21 +125,20 @@ def parse_mydealz(raw: Any, *, default_chat_id: int | str | None) -> Config:
         )
         if chat is None:
             raise ConfigError(f"{where}: no 'chat_id' and no telegram.default_chat_id configured")
-        backfill = w.get("backfill", False)
-        if not isinstance(backfill, bool):
-            raise ConfigError(f"{where}.backfill: expected true or false")
-        price_min, price_max = _price(f"{where}.price", w.get("price"))
-        min_temperature = (
-            _number(f"{where}.min_temperature", w["min_temperature"])
-            if w.get("min_temperature") is not None else None
-        )
         watches.append(Watch(
-            name, chat, _match(f"{where}.match", w.get("match")), backfill,
-            price_min, price_max, min_temperature,
-            _include_exclude(f"{where}.groups", w.get("groups")),
-            _include_exclude(f"{where}.merchants", w.get("merchants")),
-            _types(f"{where}.types", w.get("types")),
-            _flag(f"{where}.free_only", w.get("free_only")),
-            _flag(f"{where}.exclude_local", w.get("exclude_local")),
+            name=name,
+            chat_id=chat,
+            match=_match(f"{where}.match", w.get("match")),
+            backfill=flag(f"{where}.backfill", w.get("backfill", False)),
+            price=parse_price_range(f"{where}.price", w.get("price"), minimum=0),
+            min_temperature=(
+                number(f"{where}.min_temperature", w["min_temperature"])
+                if w.get("min_temperature") is not None else None
+            ),
+            groups=parse_names(f"{where}.groups", w.get("groups")),
+            merchants=parse_names(f"{where}.merchants", w.get("merchants")),
+            types=_types(f"{where}.types", w.get("types")),
+            free_only=flag(f"{where}.free_only", w.get("free_only", False)),
+            exclude_local=flag(f"{where}.exclude_local", w.get("exclude_local", False)),
         ))
     return Config(tuple(watches), interval)

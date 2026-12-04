@@ -4,27 +4,31 @@ so the `match` block sees the title only for now)."""
 from __future__ import annotations
 
 from .config import Watch
-from .models import Thread
+from .models import Thread, ThreadType
 
-FREE_PERCENTAGE = 100  # a Voucher worth 100 % off is free
+FREE_PERCENTAGE = 100  # assumption: a Voucher worth 100 % off is free
 
 
 def _is_free(thread: Thread) -> bool:
-    if thread.price is not None:
-        return thread.price == 0
-    return thread.type == "Voucher" and thread.percentage >= FREE_PERCENTAGE
+    """Free by the Thread's own price or voucher value; a Discussion is never free (its `price`
+    is not a price of anything), nor is a Thread of unknown type or without a price."""
+    match thread.kind:
+        case ThreadType.DEAL:
+            return thread.price == 0
+        case ThreadType.VOUCHER:
+            return thread.price == 0 or (thread.price is None
+                                         and thread.percentage >= FREE_PERCENTAGE)
+        case _:
+            return False
 
 
 def matches(watch: Watch, thread: Thread) -> bool:
     """Every rule of the Watch applied to the Thread. A Thread lacking the value a rule looks at
     (price, merchant, group) is excluded only by an `include` list or `free_only`."""
-    if thread.type.casefold() not in watch.types:
+    if thread.kind not in watch.types:
         return False
-    if thread.price is not None:
-        if watch.price_min is not None and thread.price < watch.price_min:
-            return False
-        if watch.price_max is not None and thread.price > watch.price_max:
-            return False
+    if not watch.price.contains(thread.price):
+        return False
     if watch.min_temperature is not None and thread.temperature < watch.min_temperature:
         return False
     if not watch.groups.allows(thread.group_url_name):

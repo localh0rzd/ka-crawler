@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Hashable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 __all__ = [
     "ConfigError",
+    "IncludeExclude",
     "MatchRule",
+    "PriceRange",
+    "number",
+    "flag",
+    "parse_include_exclude",
+    "parse_names",
+    "parse_price_range",
     "check_keys",
     "mapping",
     "parse_chat_id",
@@ -42,6 +49,56 @@ class MatchRule:
         if any(term.casefold() in haystack for term in self.none):
             return False
         return self.regex is None or self.regex.search(text) is not None
+
+    def describe(self) -> str:
+        """The rule's non-empty parts in one line, e.g. `any=sony,bose none=defekt` (for logs)."""
+        parts = [f"{label}={','.join(values)}"
+                 for label, values in (("all", self.all), ("any", self.any), ("none", self.none))
+                 if values]
+        if self.regex is not None:
+            parts.append(f"regex={self.regex.pattern}")
+        return " ".join(parts)
+
+
+@dataclass(frozen=True)
+class PriceRange:
+    """Inclusive price bounds, either may be missing."""
+
+    min: float | None = None
+    max: float | None = None
+
+    def contains(self, price: float | None) -> bool:
+        """A missing price is never outside the range."""
+        if price is None:
+            return True
+        return (self.min is None or price >= self.min) and (self.max is None or price <= self.max)
+
+
+@dataclass(frozen=True)
+class IncludeExclude:
+    """Names a value must be among (`include`, when given) and must not be among (`exclude`),
+    compared case-insensitively. A missing value fails `include` and passes `exclude`."""
+
+    include: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
+    _include: frozenset[str] = field(init=False, repr=False, compare=False, default=frozenset())
+    _exclude: frozenset[str] = field(init=False, repr=False, compare=False, default=frozenset())
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_include", frozenset(v.casefold() for v in self.include))
+        object.__setattr__(self, "_exclude", frozenset(v.casefold() for v in self.exclude))
+
+    def allows(self, value: str | None) -> bool:
+        folded = value.casefold() if value else None
+        if self._include and (folded is None or folded not in self._include):
+            return False
+        return folded is None or folded not in self._exclude
+
+    def describe(self) -> str:
+        parts = [f"{label}={','.join(values)}"
+                 for label, values in (("include", self.include), ("exclude", self.exclude))
+                 if values]
+        return " ".join(parts)
 
 
 def check_keys(where: str, data: Mapping[str, Any], allowed: set[str]) -> None:
@@ -90,3 +147,61 @@ def parse_match(where: str, raw: Any) -> MatchRule:
         none=terms(f"{where}.none", data.get("none", [])),
         regex=regex,
     )
+
+
+def number(where: str, value: Any, *, minimum: float | None = None) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ConfigError(f"{where}: expected a number")
+    if minimum is not None and value < minimum:
+        raise ConfigError(f"{where}: must not be below {minimum:g}")
+    return float(value)
+
+
+def flag(where: str, value: Any) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigError(f"{where}: expected true or false")
+    return value
+
+
+def parse_price_range(where: str, raw: Any, *, minimum: float | None = None) -> PriceRange:
+    """A `{min, max}` block (both optional); None gives the empty range."""
+    if raw is None:
+        return PriceRange()
+    data = mapping(where, raw)
+    check_keys(where, data, {"min", "max"})
+    low = number(f"{where}.min", data["min"], minimum=minimum) if data.get("min") is not None else None
+    high = number(f"{where}.max", data["max"], minimum=minimum) if data.get("max") is not None else None
+    if low is not None and high is not None and low > high:
+        raise ConfigError(f"{where}: min is larger than max")
+    return PriceRange(low, high)
+
+
+def parse_include_exclude[T: Hashable](
+    where: str,
+    raw: Any,
+    parse_values: Callable[[str, Any], tuple[T, ...]],
+    *,
+    describe: Callable[[list[T]], str] = lambda both: ", ".join(map(repr, both)),
+    key: Callable[[T], Hashable] = lambda v: v,
+) -> tuple[tuple[T, ...], tuple[T, ...]]:
+    """The shape shared by every `{include, exclude}` block: only those two keys, each parsed by
+    `parse_values(where, value)` (it receives None when absent), and no value (by `key`) in both."""
+    if raw is None:
+        return (), ()
+    data = mapping(where, raw)
+    check_keys(where, data, {"include", "exclude"})
+    include = parse_values(f"{where}.include", data.get("include"))
+    exclude = parse_values(f"{where}.exclude", data.get("exclude"))
+    excluded = {key(v) for v in exclude}
+    both = [v for v in dict.fromkeys(include) if key(v) in excluded]
+    if both:
+        raise ConfigError(f"{where}: {describe(both)} in both include and exclude")
+    return include, exclude
+
+
+def parse_names(where: str, raw: Any) -> IncludeExclude:
+    """An `{include, exclude}` block of names, compared case-insensitively."""
+    include, exclude = parse_include_exclude(
+        where, raw, lambda w, v: terms(w, [] if v is None else v), key=str.casefold
+    )
+    return IncludeExclude(include, exclude)

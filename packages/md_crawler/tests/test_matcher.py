@@ -7,9 +7,9 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from watchconfig import MatchRule
+from watchconfig import IncludeExclude, MatchRule, PriceRange
 
-from md_crawler.config import IncludeExclude, Watch
+from md_crawler.config import Watch
 from md_crawler.matcher import matches
 from md_crawler.models import Thread
 from md_crawler.parser import parse_threads
@@ -35,14 +35,14 @@ def test_an_empty_watch_matches_a_deal_and_the_title_rule_still_applies(thread: 
 
 
 def test_price_bounds_are_inclusive(thread: Thread):
-    assert matches(watch(price_min=51.99, price_max=51.99), thread)
-    assert not matches(watch(price_max=51.98), thread)
-    assert not matches(watch(price_min=52), thread)
+    assert matches(watch(price=PriceRange(51.99, 51.99)), thread)
+    assert not matches(watch(price=PriceRange(max=51.98)), thread)
+    assert not matches(watch(price=PriceRange(min=52)), thread)
 
 
 def test_a_thread_without_price_is_not_excluded_by_price(thread: Thread):
     free_text = replace(thread, price=None)
-    assert matches(watch(price_min=10, price_max=20), free_text)
+    assert matches(watch(price=PriceRange(10, 20)), free_text)
 
 
 # min_temperature -----------------------------------------------------------------------------
@@ -129,6 +129,16 @@ def test_free_only_takes_price_zero_and_free_vouchers_only(
                 if t.type == "Voucher"]
     assert not any(matches(free_only, t) for t in vouchers)  # 2 EUR off / 18 % off
     assert matches(free_only, replace(vouchers[0], percentage=100))
+    assert matches(free_only, replace(vouchers[0], price=0.0))
+
+
+def test_a_discussion_is_never_free_even_with_price_zero(fixture_text: Callable[[str], str]):
+    """Discussion 2506012 of voucher_discussion.html has `price: 0` on the site."""
+    discussion = next(t for t in parse_threads(fixture_text("voucher_discussion.html"))
+                      if t.thread_id == "2506012")
+    assert discussion.price == 0 and discussion.type == "Discussion"
+    assert not matches(watch(free_only=True, types=frozenset({"discussion"})), discussion)
+    assert matches(watch(types=frozenset({"discussion"})), discussion)
 
 
 # exclude_local -------------------------------------------------------------------------------
@@ -143,6 +153,6 @@ def test_exclude_local_skips_local_threads_unless_national(thread: Thread):
 
 
 def test_filters_combine_with_and(thread: Thread):
-    w = watch(price_max=60, min_temperature=10, groups=IncludeExclude(include=("elektronik",)))
+    w = watch(price=PriceRange(max=60), min_temperature=10, groups=IncludeExclude(include=("elektronik",)))
     assert not matches(w, thread)  # 0 degrees
     assert matches(w, replace(thread, temperature=10))

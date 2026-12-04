@@ -13,7 +13,8 @@
 
 ## Comments
 
-Review notes (2026-12-04):
-- Story 17's "validated against names seen on the site where possible" is not done: a misspelled group name is accepted silently. Deferred; not covered by any later ticket.
-- `free_only` treats a priceless Voucher as free when `percentage >= 100`. The spec doesn't define "free voucher"; this is an assumption not yet seen in real data.
-- Standards: `_number`, `_flag`, the price range and include/exclude parsing duplicate ka_crawler helpers instead of living in `watchconfig` (ADR 0001).
+Review notes (2026-12-04), all addressed in a follow-up:
+- Story 17 group-name validation done: after each cycle, once at least 200 Threads are stored (`GROUP_CHECK_MIN_THREADS`), a configured group name no stored Thread had is warned about once per (Watch, name) per run. Tested at the cycle seam; documented in the README.
+- `free_only` keeps the 100 % voucher assumption (documented in the README as an assumption, not yet seen in real data) but now applies by Thread type: a Discussion is never free (test with live Discussion 2506012, price 0).
+- Shared helpers moved to `watchconfig` and used by both Sources: `number`, `flag`, `PriceRange` (+ `parse_price_range`, `contains`), `IncludeExclude` (+ `parse_names`), `parse_include_exclude`, `MatchRule.describe()`. ka_crawler's `_parse_categories` shares only the parsing shape (`parse_include_exclude`: keys, parser per list, overlap error); `Categories` stays in ka_crawler because its values are ids with resolve-at-startup allowed/denied semantics. ka messages unchanged.
+- Thread types are a `ThreadType` enum (`Thread.kind`) used by config, matcher and `_is_free`; `Watch` is built with keyword arguments; `IncludeExclude` precomputes casefolded sets; the stale "only Kleinanzeigen has price" comment is fixed; startup log labels read `groups include=... exclude=...`.

@@ -20,6 +20,7 @@ def _now() -> str:
 
 class Store:
     def __init__(self, path: Path | str) -> None:
+        self.warned_groups: set[tuple[str, str]] = set()  # (watch, group name) already warned about
         self._db = sqlite3.connect(str(path), timeout=30.0)
         self._db.execute("PRAGMA journal_mode=WAL")  # no-op for :memory:
         self._db.executescript(
@@ -44,6 +45,16 @@ class Store:
             """
         )
         self._db.commit()
+
+    def thread_count(self) -> int:
+        return int(self._db.execute("SELECT COUNT(*) FROM md_threads").fetchone()[0])
+
+    def seen_group_names(self) -> set[str]:
+        """The group url names (lower-cased) of every Thread stored so far."""
+        rows = self._db.execute(
+            "SELECT DISTINCT json_extract(data, '$.group_url_name') FROM md_threads"
+        ).fetchall()
+        return {str(r[0]).casefold() for r in rows if r[0]}
 
     def close(self) -> None:
         self._db.close()

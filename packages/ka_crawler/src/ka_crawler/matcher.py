@@ -15,9 +15,6 @@ def matches(search: Search, listing: Listing, *, check_category: bool = True) ->
     rule = search.match
     if not rule.matches(f"{listing.title}\n{listing.description}"):
         return False
-    if rule.price is not None and listing.price_amount is not None:
-        if rule.price.min is not None and listing.price_amount < rule.price.min:
-            return False
-        if rule.price.max is not None and listing.price_amount > rule.price.max:
-            return False
+    if rule.price is not None and not rule.price.contains(listing.price_amount):
+        return False
     return True

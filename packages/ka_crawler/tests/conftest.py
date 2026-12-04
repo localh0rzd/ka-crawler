@@ -248,7 +248,7 @@ def make_search(**kw: Any) -> Search:
 
 
 def make_rule(**kw: Any) -> MatchRule:
-    from ka_crawler.config import PriceRange
+    from watchconfig import PriceRange
 
     if isinstance(kw.get("regex"), str):
         kw["regex"] = re.compile(kw["regex"], re.IGNORECASE)

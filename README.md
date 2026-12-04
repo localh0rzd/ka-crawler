@@ -116,7 +116,7 @@ run of a Watch records the Threads that are online and posts nothing, so you onl
 The other fields are all optional and combine with AND; a Watch without any posts every new
 Thread of the default types (Deals and Vouchers, no Discussions). A Thread lacking the value a
 rule looks at is only excluded by `include` lists (merchant, group) and `free_only`, never by
-`price`. Config errors: an unknown type, a value in both `include` and `exclude` of one field, a
+`price`. Group names are compared with the group url names of the Threads read so far: once at least 200 Threads are stored, a configured name that none of them had is logged as a warning (once per Watch and name per run), since it is most likely a typo. `free_only` counts a Deal with price 0 and a Voucher with price 0 as free, plus (an assumption, not yet seen in real data) a priceless Voucher worth 100 % off; a Discussion is never free. Config errors: an unknown type, a value in both `include` and `exclude` of one field, a
 `price` with `min` above `max`, an unknown key. Startup logs the rules of every Watch.
 Tune a Watch against the live site with `watcher --once --source mydealz` (prints matches, sends
 nothing, writes no state).

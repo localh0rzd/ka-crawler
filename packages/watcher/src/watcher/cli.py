@@ -17,6 +17,7 @@ from tgpost import ChatLookupError, TelegramConfigError, check_telegram
 from .config import ConfigError, WatcherConfig, load_config
 from .kleinanzeigen import KleinanzeigenSource
 from .logsetup import setup_logging
+from .mydealz import MydealzSource
 from .orchestrator import Orchestrator
 from .source import Source
 
@@ -29,6 +30,8 @@ def build_sources(
     sources: list[Source] = []
     if config.kleinanzeigen is not None:
         sources.append(KleinanzeigenSource(config.kleinanzeigen, transport=transport))
+    if config.mydealz is not None:
+        sources.append(MydealzSource(config.mydealz, transport=transport))
     return sources
 
 
@@ -54,7 +57,7 @@ def main(
     )
     parser.add_argument(
         "--source", metavar="NAME",
-        help="with --once: dry-run only this Source (kleinanzeigen)",
+        help="with --once: dry-run only this Source (kleinanzeigen or mydealz)",
     )
     args = parser.parse_args(argv)
     if args.source is not None and not args.once:

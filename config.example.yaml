@@ -44,3 +44,18 @@ kleinanzeigen:
         none: ["defekt", "bastler"] # reject if any appears
         regex: '\b(52|54) ?cm\b'
         price: {min: 50, max: 300}  # listings without a numeric price ("VB", "Zu verschenken") pass
+
+mydealz:
+  interval: 120                     # seconds between polls of https://www.mydealz.de/alles (default
+                                    # 120; each wait is randomised by +-20 %; minimum 30)
+  watches:
+    - name: kopfhoerer              # used in logs and state; a Thread matching several watches
+                                    # gets one Post per watch
+      # chat_id: 123456789          # optional, defaults to telegram.default_chat_id (may be a channel id)
+      backfill: false               # true: on the first run, also post matches already online
+                                    # (false: the first run records what is there silently)
+      match:                        # every part optional; case-insensitive; the Thread title only
+        all: ["kopfhörer"]          # every term must appear
+        any: ["sony", "bose"]       # at least one must appear
+        none: ["defekt"]            # reject if any appears
+        regex: '\bANC\b'

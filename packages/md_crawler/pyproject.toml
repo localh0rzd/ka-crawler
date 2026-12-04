@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "md-crawler"
+version = "0.1.0"
+description = "mydealz.de watcher: new Threads matched against Watches, as Posts"
+requires-python = ">=3.12"
+dependencies = [
+    "tgpost",
+    "ka-crawler",
+    "httpx>=0.28",
+    "selectolax>=1.0",
+]
+
+[tool.uv.sources]
+tgpost = { workspace = true }
+ka-crawler = { workspace = true }
+
+[tool.setuptools.packages.find]
+where = ["src"]

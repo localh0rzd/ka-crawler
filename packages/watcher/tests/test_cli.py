@@ -47,3 +47,24 @@ def test_the_old_layout_exits_with_the_new_layout_shown(
     p.write_text("searches:\n  - name: rad\n    term: x\n", encoding="utf-8")
     assert main(["-c", str(p)]) == 2
     assert "kleinanzeigen:" in capsys.readouterr().err
+
+
+def test_a_dry_run_of_the_mydealz_source_prints_matches_without_telegram(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+):
+    from md_crawler.testing import FakeMydealz, thread_json
+
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    site = FakeMydealz()
+    site.threads = [thread_json(1, "Sony Kopfhörer"), thread_json(2, "Philips Rasierer")]
+    p = tmp_path / "c.yaml"
+    p.write_text(
+        "telegram:\n  default_chat_id: 1\nmydealz:\n  watches:\n"
+        "    - name: tech\n      match: {any: [sony]}\n",
+        encoding="utf-8",
+    )
+    assert main(["--once", "--source", "mydealz", "-c", str(p)],
+                transport=site.transport) == 0
+    out = capsys.readouterr().out
+    assert "[tech] MATCH Sony Kopfhörer" in out
+    assert "Philips" not in out

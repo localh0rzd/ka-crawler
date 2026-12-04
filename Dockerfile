@@ -15,6 +15,8 @@ COPY packages/tgpost/pyproject.toml packages/tgpost/pyproject.toml
 COPY packages/tgpost/src packages/tgpost/src
 COPY packages/ka_crawler/pyproject.toml packages/ka_crawler/pyproject.toml
 COPY packages/ka_crawler/src packages/ka_crawler/src
+COPY packages/md_crawler/pyproject.toml packages/md_crawler/pyproject.toml
+COPY packages/md_crawler/src packages/md_crawler/src
 COPY packages/watcher/pyproject.toml packages/watcher/pyproject.toml
 COPY packages/watcher/src packages/watcher/src
 RUN uv sync --frozen --no-dev --no-editable --package watcher \

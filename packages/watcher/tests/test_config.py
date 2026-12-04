@@ -75,3 +75,24 @@ def test_load_config_reports_unreadable_and_invalid_files(tmp_path: Path):
     ok = tmp_path / "ok.yaml"
     ok.write_text(yaml.safe_dump(cfg(kleinanzeigen=KA)), encoding="utf-8")
     assert load_config(ok, ENV).kleinanzeigen is not None
+
+
+MD = {"interval": 90, "watches": [{"name": "tech", "match": {"any": ["Sony"]}, "backfill": True}]}
+
+
+def test_a_mydealz_section_is_parsed_and_alone_is_enough():
+    c = parse_config(cfg(mydealz=MD), ENV)
+    assert c.kleinanzeigen is None and c.mydealz is not None
+    assert c.mydealz.interval == 90.0
+    [w] = c.mydealz.watches
+    assert (w.name, w.chat_id, w.backfill) == ("tech", 1, True)  # chat: telegram.default_chat_id
+
+
+def test_both_sources_can_be_configured_together():
+    c = parse_config(cfg(kleinanzeigen=KA, mydealz=MD), ENV)
+    assert c.kleinanzeigen is not None and c.mydealz is not None
+
+
+def test_a_mydealz_error_is_a_configuration_error():
+    with pytest.raises(ConfigError, match="mydealz.watches"):
+        parse_config(cfg(mydealz={"interval": 120}), ENV)

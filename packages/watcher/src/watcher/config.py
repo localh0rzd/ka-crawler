@@ -10,6 +10,8 @@ from typing import Any
 import yaml
 from ka_crawler.config import Config as KaConfig
 from ka_crawler.config import ConfigError, parse_chat_id, parse_kleinanzeigen
+from md_crawler.config import Config as MdConfig
+from md_crawler.config import parse_mydealz
 
 __all__ = ["ConfigError", "TOKEN_ENV", "WatcherConfig", "load_config", "parse_config"]
 
@@ -23,7 +25,13 @@ kleinanzeigen:
   searches:
     - name: rennrad-leipzig
       term: rennrad
-      ..."""
+      ...
+mydealz:
+  interval: 120
+  watches:
+    - name: kopfhoerer
+      match:
+        any: [sony, bose]"""
 
 
 @dataclass(frozen=True)
@@ -35,6 +43,7 @@ class WatcherConfig:
     admin_chat_id: int | str | None
     default_chat_id: int | str | None
     kleinanzeigen: KaConfig | None
+    mydealz: MdConfig | None = None
 
 
 def _section(where: str, value: Any) -> Mapping[str, Any]:
@@ -53,7 +62,7 @@ def parse_config(raw: Any, env: Mapping[str, str], *, require_token: bool = True
             "Kleinanzeigen settings, under a 'kleinanzeigen:' section; the new layout is:\n\n"
             + NEW_LAYOUT
         )
-    unknown = sorted(set(data) - {"telegram", "kleinanzeigen"})
+    unknown = sorted(set(data) - {"telegram", "kleinanzeigen", "mydealz"})
     if unknown:
         raise ConfigError(f"config: unknown key(s) {', '.join(map(str, unknown))}")
     if "telegram" not in data:
@@ -83,12 +92,16 @@ def parse_config(raw: Any, env: Mapping[str, str], *, require_token: bool = True
             data["kleinanzeigen"],
             default_chat_id=default_chat, admin_chat_id=admin_chat, bot_token=token,
         )
-    if ka is None:
+    md: MdConfig | None = None
+    if "mydealz" in data:
+        md = parse_mydealz(data["mydealz"], default_chat_id=default_chat)
+    if ka is None and md is None:
         raise ConfigError(
-            "no Source is configured: add at least one Source section (kleinanzeigen:); "
+            "no Source is configured: add at least one Source section "
+            "(kleinanzeigen: or mydealz:); "
             "the layout is:\n\n" + NEW_LAYOUT
         )
-    return WatcherConfig(token, admin_chat, default_chat, ka)
+    return WatcherConfig(token, admin_chat, default_chat, ka, md)
 
 
 def load_config(path: Path, env: Mapping[str, str], *, require_token: bool = True) -> WatcherConfig:

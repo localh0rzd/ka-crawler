@@ -1,0 +1,67 @@
+"""Threads as tgpost Posts."""
+
+from __future__ import annotations
+
+from tgpost import ChatUse, Post, PostKey
+
+from .config import Config
+from .models import Thread
+from .parser import image_url
+
+SOURCE = "mydealz"  # the Source name in the Post key; a Watch's name is its watch name
+
+
+def post_key(watch_name: str, thread_id: str) -> PostKey:
+    return PostKey(SOURCE, watch_name, thread_id)
+
+
+def _euro(amount: float) -> str:
+    return f"{amount:,.2f}".replace(",", " ").replace(".", ",").replace(" ", ".") + " €"
+
+
+def price_line(thread: Thread) -> str | None:
+    if thread.price is None:
+        return None
+    if thread.price == 0:
+        line = "Gratis"
+    else:
+        line = _euro(thread.price)
+    extras = []
+    if thread.next_best_price is not None:
+        extras.append(f"vorher {_euro(thread.next_best_price)}")
+    if thread.percentage:
+        extras.append(f"-{thread.percentage:g} %")
+    return f"{line} ({', '.join(extras)})" if extras else line
+
+
+def shipping_line(thread: Thread) -> str | None:
+    if thread.shipping_free:
+        return "Versand: kostenlos"
+    if thread.shipping_price:
+        return f"Versand: {_euro(thread.shipping_price)}"
+    return None
+
+
+def build_post(thread: Thread) -> Post:
+    """Main image; caption: title, price, shipping, merchant, temperature, group, voucher code
+    (the link follows)."""
+    details = [
+        price_line(thread),
+        shipping_line(thread),
+        f"Händler: {thread.merchant_name}" if thread.merchant_name else None,
+        f"Temperatur: {thread.temperature:.0f}°",
+        f"Gruppe: {thread.group_name}" if thread.group_name else None,
+        f"Gutscheincode: {thread.voucher_code}" if thread.voucher_code else None,
+    ]
+    image = image_url(thread)
+    return Post(
+        photos=(image,) if image else (),
+        caption="\n".join([thread.title, *(d for d in details if d)]),
+        text="",
+        link=thread.link,
+    )
+
+
+def chat_uses(config: Config) -> list[ChatUse]:
+    """Every chat the config names, for the startup check."""
+    return [ChatUse(w.chat_id, f"chat_id of watch '{w.name}'", True) for w in config.watches]

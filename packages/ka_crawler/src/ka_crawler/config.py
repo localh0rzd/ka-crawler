@@ -140,7 +140,7 @@ def _parse_categories(where: str, raw: Any) -> Categories:
     return Categories(include=include, exclude=exclude)
 
 
-def _parse_match(where: str, raw: Any) -> MatchRule:
+def parse_match(where: str, raw: Any) -> MatchRule:
     if raw is None:
         return MatchRule()
     data = _mapping(where, raw)
@@ -240,7 +240,7 @@ def parse_kleinanzeigen(
                 location_id=location_id,
                 private_only=_bool(f"{where}.private_only", s.get("private_only", False)),
                 backfill=_bool(f"{where}.backfill", s.get("backfill", False)),
-                match=_parse_match(f"{where}.match", s.get("match")),
+                match=parse_match(f"{where}.match", s.get("match")),
                 categories=_parse_categories(f"{where}.categories", s.get("categories")),
             )
         )

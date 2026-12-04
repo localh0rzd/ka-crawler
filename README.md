@@ -1,8 +1,8 @@
 # watcher
 
 `watcher` is one program that runs your deal watchers and sends you a Telegram message (photos,
-full description, link) as soon as something matches your filter. Today it has one Source:
-Kleinanzeigen searches around a city. One bot, one config file, one state file. Design:
+full description, link) as soon as something matches your filter. Today it has two Sources:
+Kleinanzeigen searches around a city and new Threads on mydealz.de. One bot, one config file, one state file. Design:
 `DESIGN.md`.
 
 Run it on an always-on machine at home (home server, Raspberry Pi, NAS). Home IP addresses are
@@ -76,6 +76,33 @@ kleinanzeigen:
         regex: '\b(52|54) ?cm\b'
         price: {min: 50, max: 300}         # listings without a numeric price ("VB", "Zu verschenken") pass
 ```
+
+#### mydealz
+
+Add a `mydealz:` section to watch new Threads on https://www.mydealz.de/alles (page 1, newest
+first). Every `interval` seconds (default 120, randomised by +-20 %) the Source reads the page,
+and every Thread it has not seen is matched against each Watch; a Thread matching several Watches
+gets one Post per Watch. A Post is the main image with a caption (title, price with old price or
+discount, shipping, merchant, temperature, group, voucher code, link), or a text message when
+the Thread has no image.
+
+```yaml
+mydealz:
+  interval: 120                # seconds
+  watches:
+    - name: kopfhoerer         # used in logs and state
+      chat_id: 123456789       # optional, defaults to telegram.default_chat_id
+      backfill: false          # true: also post what is online on the first run
+      match:                   # every part optional; case-insensitive; the Thread title only
+        any: ["sony", "bose"]
+        none: ["defekt"]
+```
+
+`match` takes the same `all` / `any` / `none` / `regex` as Kleinanzeigen, here applied to the
+title only (the description is not read yet) and without `price`. Without `backfill` the first
+run of a Watch records the Threads that are online and posts nothing, so you only get new ones.
+Tune a Watch against the live site with `watcher --once --source mydealz` (prints matches, sends
+nothing, writes no state).
 
 ### Converting an old ka-crawler config
 
@@ -422,7 +449,7 @@ uv run pytest          # Deprecation(Pending)Warnings fail the run (see pyprojec
 uv run mypy            # strict
 ```
 
-The repo is a [uv](https://docs.astral.sh/uv/) workspace with three packages; the root
+The repo is a [uv](https://docs.astral.sh/uv/) workspace with four packages; the root
 `pyproject.toml` holds the shared dev tooling config.
 
 - `packages/watcher/` is the program: the `watcher` command, the config (`telegram:` plus one
@@ -431,6 +458,10 @@ The repo is a [uv](https://docs.astral.sh/uv/) workspace with three packages; th
 - `packages/ka_crawler/` is the Kleinanzeigen Source (a library, no command of its own): search
   and listing parsing, matching, the cycle and the SQLite state of searches and listings. It turns a listing into a
   `Post` (`posting.py`) and hands it to tgpost.
+- `packages/md_crawler/` is the mydealz Source (a library): it reads the Threads embedded in
+  `/alles` (`ThreadMainListItemNormalizer` JSON), keeps its state tables (`md_*`) in the state
+  database and turns a Thread into a `Post`. Tests use pages saved from the live site in
+  `packages/md_crawler/tests/fixtures/`.
 - `packages/tgpost/` holds all Telegram code and knows nothing about Kleinanzeigen: sending
   Posts (albums, text, comments mode), the Message map (which Telegram messages belong to which
   Post), heart reactions, edits, deletes, the per-Post send progress, and the startup check.

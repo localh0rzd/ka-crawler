@@ -10,6 +10,7 @@ resolution-markers = [
 members = [
     "ka-crawler",
     "ka-crawler-workspace",
+    "md-crawler",
     "tgpost",
     "watcher",
 ]
@@ -311,6 +312,25 @@ wheels = [
 ]
 
 [[package]]
+name = "md-crawler"
+version = "0.1.0"
+source = { editable = "packages/md_crawler" }
+dependencies = [
+    { name = "httpx" },
+    { name = "ka-crawler" },
+    { name = "selectolax" },
+    { name = "tgpost" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.28" },
+    { name = "ka-crawler", editable = "packages/ka_crawler" },
+    { name = "selectolax", specifier = ">=1.0" },
+    { name = "tgpost", editable = "packages/tgpost" },
+]
+
+[[package]]
 name = "mypy"
 version = "2.4.1"
 source = { registry = "https://pypi.org/simple" }
@@ -587,6 +607,7 @@ source = { editable = "packages/watcher" }
 dependencies = [
     { name = "httpx" },
     { name = "ka-crawler" },
+    { name = "md-crawler" },
     { name = "pyyaml" },
     { name = "tgpost" },
 ]
@@ -595,6 +616,7 @@ dependencies = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "ka-crawler", editable = "packages/ka_crawler" },
+    { name = "md-crawler", editable = "packages/md_crawler" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "tgpost", editable = "packages/tgpost" },
 ]

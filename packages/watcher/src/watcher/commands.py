@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import shlex
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -19,7 +20,7 @@ from .adminchat import (
     watch_token,
     watch_yaml,
 )
-from .source import Forget, PostCurrent, Reseed
+from .source import Forget, PostCurrent, Rename, Reseed
 from .watchstore import FETCH_KEYS, WATCH_KEYS
 
 EXPORT_FILENAME = "watcher-config.yaml"
@@ -260,6 +261,55 @@ def build_dispatcher() -> Dispatcher:
                   if name in ctx.store.paused_names(source) else "")
         ctx.say(f"Changed '{name}'. {_when(ctx, source)}{paused}\n{what}{_result(lines)}",
                 buttons=[_post_button(source, name)])
+
+    @d.command("rename", "rename a Watch, keeping its state: /rename <old> <new> (quote names with spaces)")
+    def _rename(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
+        try:
+            words = shlex.split(args)
+        except ValueError as exc:
+            ctx.say(f"Not renamed: {exc}. Put names with spaces in double quotes.")
+            return
+        only = words.pop(0) if len(words) == 3 and words[0] in WATCH_KEYS else None
+        if len(words) != 2:
+            ctx.say("Usage: /rename <old> <new>, with names that contain spaces in double quotes "
+                    "(/rename <source> <old> <new> if the name exists in several Sources).")
+            return
+        old_name, new_name = words
+        hits = [(src, w) for src in WATCH_KEYS if only in (None, src)
+                for w in _watches(ctx, src) if w["name"] == old_name]
+        if len(hits) > 1:
+            ctx.say(f"Not renamed: '{old_name}' exists in several Sources; say which: /rename "
+                    f"<source> {shlex.quote(old_name)} {shlex.quote(new_name)} with <source> one "
+                    f"of {', '.join(WATCH_KEYS)}.")
+            return
+        if not hits:
+            ctx.say(f"Not renamed: there is no Watch '{old_name}'. /list shows the Watches.")
+            return
+        source, old = hits[0]
+        title = SOURCE_TITLES.get(source, source)
+        if new_name == old_name:
+            ctx.say("Nothing changed: that is already its name.")
+            return
+        if any(w["name"] == new_name for w in _watches(ctx, source)):
+            ctx.say(f"Not renamed: there is already a Watch '{new_name}' in {title}.")
+            return
+        try:  # the parser decides which names are valid
+            ctx.control.check_section(source, {WATCH_KEYS[source]: [{**old, "name": new_name}]})
+        except ConfigError as exc:
+            ctx.say(f"Not renamed: {exc}")
+            return
+        ctx.control.changed(source, Rename(old_name, new_name))
+        if any(w["name"] == new_name for w in _watches(ctx, source)):
+            ctx.say(f"Renamed '{old_name}' to '{new_name}'. Its state, Posts and place in the "
+                    "list are kept; nothing is posted again.")
+        elif any(w["name"] == old_name for w in _watches(ctx, source)):
+            if ctx.control.is_running(source):
+                ctx.say(f"'{old_name}' is renamed to '{new_name}' after the current cycle of "
+                        f"{title}, between two cycles. Its state, Posts and place in the list "
+                        "are kept.")
+            # otherwise the change failed and was reported already
+        else:
+            ctx.say("That Watch no longer exists.")
 
     @d.callback("postnow")
     def _post_now(ctx: AdminContext, args: Sequence[str]) -> None:

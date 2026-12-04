@@ -4,9 +4,9 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Test: after rename, a heart on an old Post reaches the renamed Watch and its Post is updated; nothing is re-posted
-- [ ] Test: rename onto an existing name is rejected and changes nothing
-- [ ] README: `/rename`
-- [ ] No deprecated libraries or APIs
+- [x] Test: after rename, a heart on an old Post reaches the renamed Watch and its Post is updated; nothing is re-posted
+- [x] Test: rename onto an existing name is rejected and changes nothing
+- [x] README: `/rename`
+- [x] No deprecated libraries or APIs

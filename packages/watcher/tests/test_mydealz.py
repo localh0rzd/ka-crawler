@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
+
+import pytest
 
 from md_crawler.config import Config, Watch
 from md_crawler.testing import FakeMydealz, thread_json
@@ -79,3 +82,12 @@ def test_a_mydealz_poll_failure_does_not_raise(tmp_path: Path):
     session.close()
     source.close()
 
+
+
+def test_startup_logs_the_rules_of_every_watch(tmp_path: Path, caplog: pytest.LogCaptureFixture):
+    site = FakeMydealz()
+    with caplog.at_level(logging.INFO, logger="watcher.mydealz"):
+        source, session, *_ = make(tmp_path, site)
+    assert "mydealz watch w: types=deal,voucher" in caplog.text
+    session.close()
+    source.close()

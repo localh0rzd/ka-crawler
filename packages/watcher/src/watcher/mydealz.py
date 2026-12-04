@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import random
 from dataclasses import dataclass, field
 from collections.abc import Callable, Sequence
@@ -16,6 +17,8 @@ from md_crawler.store import Store
 from tgpost import ChatUse
 
 from .source import Heart, SourceContext, SourceSession
+
+log = logging.getLogger(__name__)
 
 JITTER = 0.2  # each wait is the interval +-20 %
 
@@ -44,6 +47,8 @@ class MydealzSource:
         return httpx.Client(timeout=30.0, follow_redirects=True, transport=self._transport)
 
     def prepare(self, db_path: Path, sleep: Callable[[float], None]) -> None:
+        for watch in self._config.watches:
+            log.info("mydealz watch %s: %s", watch.name, watch.describe())
         self._http = self._client()
         Store(db_path).close()  # create the tables before any thread uses them
 

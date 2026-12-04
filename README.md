@@ -96,11 +96,28 @@ mydealz:
       match:                   # every part optional; case-insensitive; the Thread title only
         any: ["sony", "bose"]
         none: ["defekt"]
+      price: {min: 10, max: 150}     # EUR; a Thread without a price is not excluded
+      min_temperature: 100           # only Threads with at least this many degrees
+      groups:                        # group url names, e.g. from mydealz.de/gruppe/<name>
+        include: ["elektronik", "gaming"]
+        exclude: ["reisen"]
+      merchants:                     # merchant names, case-insensitive
+        include: ["Amazon", "MediaMarkt"]
+        exclude: ["Ebay"]
+      types: [deal, voucher]         # deal, voucher, discussion (default: deal and voucher)
+      free_only: false               # true: price 0 or a 100 % voucher only
+      exclude_local: false           # true: skip local Threads that are not national
 ```
 
 `match` takes the same `all` / `any` / `none` / `regex` as Kleinanzeigen, here applied to the
 title only (the description is not read yet) and without `price`. Without `backfill` the first
 run of a Watch records the Threads that are online and posts nothing, so you only get new ones.
+
+The other fields are all optional and combine with AND; a Watch without any posts every new
+Thread of the default types (Deals and Vouchers, no Discussions). A Thread lacking the value a
+rule looks at is only excluded by `include` lists (merchant, group) and `free_only`, never by
+`price`. Config errors: an unknown type, a value in both `include` and `exclude` of one field, a
+`price` with `min` above `max`, an unknown key. Startup logs the rules of every Watch.
 Tune a Watch against the live site with `watcher --once --source mydealz` (prints matches, sends
 nothing, writes no state).
 

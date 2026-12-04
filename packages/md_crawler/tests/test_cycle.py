@@ -25,8 +25,11 @@ def store(tmp_path: Path) -> Store:
     return Store(tmp_path / "state.db")
 
 
-def watch(name: str = "all", chat: int = CHAT, *, backfill: bool = False, **match: object) -> Watch:
-    return Watch(name, chat, MatchRule(**match), backfill)  # type: ignore[arg-type]
+def watch(
+    name: str = "all", chat: int = CHAT, *, backfill: bool = False, rules: dict | None = None,
+    **match: object,
+) -> Watch:
+    return Watch(name, chat, MatchRule(**match), backfill, **(rules or {}))  # type: ignore[arg-type]
 
 
 def cycle(site: FakeMydealz, store: Store, poster: Poster, *watches: Watch):
@@ -166,7 +169,7 @@ def test_a_thread_without_image_is_posted_as_text_only(
 ):
     site.threads = [thread_json(9, "Frage", mainImage=None, price=None, nextBestPrice=None,
                                 merchant=None, type="Discussion", shipping={"isFree": False, "price": None})]
-    cycle(site, store, poster, watch(backfill=True))
+    cycle(site, store, poster, watch(backfill=True, rules={"types": frozenset({"discussion"})}))
     [req] = tg.sent
     assert req.method == "sendMessage"
     assert req.text == "Frage\nTemperatur: 42°\nGruppe: Elektronik\nhttps://www.mydealz.de/share-deal/9"
@@ -240,3 +243,19 @@ def test_a_failing_post_does_not_skip_seeding_a_new_watch(
     tg.tg_script = lambda rec, n: httpx.Response(400, json={"ok": False, "description": "boom"})
     cycle(site, store, poster, watch("old"), watch("new"))
     assert store.is_seeded("new")
+
+
+def test_discussions_are_skipped_by_default_and_watch_filters_pick_the_rest(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    site.threads = [
+        thread_json(1, "Frage", type="Discussion", price=None),
+        thread_json(2, "Teuer", price=99),
+        thread_json(3, "Billig", price=5),
+        thread_json(4, "Ohne Preis", price=None, type="Voucher"),
+    ]
+    cycle(site, store, poster,
+          watch("cheap", backfill=True, rules={"price_max": 10}),
+          watch("talk", backfill=True, rules={"types": frozenset({"discussion"})}))
+    sent = sorted(r.media[0]["caption"].splitlines()[0] if r.media else r.text for r in tg.sent)
+    assert sent == ["Billig", "Frage", "Ohne Preis"]

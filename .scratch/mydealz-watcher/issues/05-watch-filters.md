@@ -4,9 +4,16 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Unit tests per filter, including Threads without price, merchant or group
-- [ ] Fixture with a Voucher and a Discussion; Discussions skipped by default
-- [ ] README and `config.example.yaml`: every new Watch field with an example
-- [ ] No deprecated libraries or APIs
+- [x] Unit tests per filter, including Threads without price, merchant or group
+- [x] Fixture with a Voucher and a Discussion; Discussions skipped by default
+- [x] README and `config.example.yaml`: every new Watch field with an example
+- [x] No deprecated libraries or APIs
+
+## Comments
+
+Review notes (2026-12-04):
+- Story 17's "validated against names seen on the site where possible" is not done: a misspelled group name is accepted silently. Deferred; not covered by any later ticket.
+- `free_only` treats a priceless Voucher as free when `percentage >= 100`. The spec doesn't define "free voucher"; this is an assumption not yet seen in real data.
+- Standards: `_number`, `_flag`, the price range and include/exclude parsing duplicate ka_crawler helpers instead of living in `watchconfig` (ADR 0001).

@@ -59,3 +59,14 @@ mydealz:
         any: ["sony", "bose"]       # at least one must appear
         none: ["defekt"]            # reject if any appears
         regex: '\bANC\b'
+      price: {min: 10, max: 150}    # EUR; a Thread without a price is not excluded
+      min_temperature: 100          # only Threads with at least this many degrees
+      groups:                       # group url names (mydealz.de/gruppe/<name>), case-insensitive
+        include: ["elektronik", "gaming"]
+        exclude: ["reisen"]         # the same value must not be in both lists
+      merchants:                    # merchant names, case-insensitive
+        include: ["Amazon", "MediaMarkt"]
+        exclude: ["Ebay"]
+      types: [deal, voucher]        # deal | voucher | discussion; default [deal, voucher]
+      free_only: false              # true: only price 0 or a 100 % voucher
+      exclude_local: false          # true: skip Threads that are local and not national

@@ -184,6 +184,78 @@ once per hour for the mydealz Source (without an admin chat it is only logged):
   description in its data (layout change); Threads that need the description are not posted.
 - `mydealz: stopped with <Error>: <message>. Restarting in 60 s.`: the Source thread crashed.
 
+### Full configuration template
+
+Every key the config accepts, with its default. Keys marked *required* must be present (within
+a Source section that you use); everything else may be left out. Unknown keys stop the program
+at startup. The bot token is never in the file: set `TELEGRAM_BOT_TOKEN` in the environment.
+
+```yaml
+telegram:                           # required
+  default_chat_id: 123456789        # optional; number, negative channel id or "@channelname".
+                                    # Needed unless every search / watch sets its own chat_id
+  admin_chat_id: 123456789          # optional; gets block / layout / crash warnings (max hourly
+                                    # per Source). Without it warnings are only logged
+
+kleinanzeigen:                      # optional Source section (at least one Source is required)
+  searches:                         # required, at least one
+    - name: rennrad-leipzig         # required, unique; used in logs and state
+      term: rennrad                 # required; the search term
+      location: Leipzig             # optional; city name, resolved at startup
+      location_id: 4233             # optional; explicit location id, skips the lookup
+      radius_km: 10                 # required with location / location_id, forbidden without;
+                                    # one of 5/10/20/30/50/100/150/200. Without any location the
+                                    # search covers all of Germany
+      chat_id: 123456789            # optional; default telegram.default_chat_id
+      private_only: false           # optional; true: skip commercial sellers
+      backfill: false               # optional; true: on the first run also notify about matches
+                                    # already online (default: record them silently)
+      categories:                   # optional; see "Optional: categories"
+        include: [210]              # optional; a single id may be written without brackets
+        exclude: [280]              # optional; an id must not be in both lists
+      match:                        # optional; every part optional; case-insensitive;
+                                    # applied to title + full description
+        all: ["unbenutzt"]          # every term must appear (a single string is allowed too)
+        any: ["OVP", "originalverpackt"]   # at least one must appear
+        none: ["defekt", "bastler"] # reject if any appears
+        regex: '\b(52|54) ?cm\b'    # must match somewhere (case-insensitive)
+        price: {min: 50, max: 300}  # optional, min and max each optional; listings without a
+                                    # numeric price ("VB", "Zu verschenken") pass
+
+mydealz:                            # optional Source section
+  interval: 120                     # optional; seconds between polls of /alles (default 120,
+                                    # minimum 30, each wait randomised by +-20 %)
+  recheck_interval: 3600            # optional; seconds between re-reads of a hearted Thread
+                                    # (default 3600, minimum 60)
+  expired_watch_days: 30            # optional; stop re-checking a Thread expired this many days
+                                    # (default 30, above 0)
+  watches:                          # required, at least one
+    - name: kopfhoerer              # required, unique; used in logs and state
+      chat_id: 123456789            # optional; default telegram.default_chat_id
+      backfill: false               # optional; true: on the first run also post matches already
+                                    # online (default: record them silently)
+      match:                        # optional; same as Kleinanzeigen but without price;
+                                    # applied to title + full description
+        all: ["kopfhörer"]
+        any: ["sony", "bose"]
+        none: ["defekt"]
+        regex: '\bANC\b'
+      price: {min: 10, max: 150}    # optional; EUR, min and max each optional, not below 0;
+                                    # a Thread without a price passes
+      min_temperature: 100          # optional; minimum degrees. Only when some watch sets it is
+                                    # /hot read each cycle, to catch Threads that get hot later
+      groups:                       # optional; group url names (mydealz.de/gruppe/<name>)
+        include: ["elektronik", "gaming"]
+        exclude: ["reisen"]
+      merchants:                    # optional; merchant names, case-insensitive
+        include: ["Amazon", "MediaMarkt"]
+        exclude: ["Ebay"]
+      types: [deal, voucher]        # optional; any of deal, voucher, discussion
+                                    # (default [deal, voucher])
+      free_only: false              # optional; true: only price 0 or a 100 % voucher
+      exclude_local: false          # optional; true: skip local Threads that are not national
+```
+
 ### Converting an old ka-crawler config
 
 Older versions had a top-level `searches:` list and a `ka-crawler` command. `watcher` rejects

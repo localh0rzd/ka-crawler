@@ -13,3 +13,5 @@ To add, edit and remove Watches from the Admin chat without a restart, Watches a
 - Telegram chat ids stay in the file, so a typo made in the chat can never lock the Admin chat out.
 - A Watch's name is the key of all its state, so renaming is a dedicated operation that moves the state with it.
 - The process runs with zero Sources enabled, and a dedicated listener long-polls `getUpdates` for commands and hearts instead of reading them at the start of each Source cycle.
+
+_The "chat ids stay in the file" consequence is superseded by ADR 0003._

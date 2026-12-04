@@ -18,7 +18,15 @@ A named set of filter rules plus a target chat, belonging to one Source. On Klei
 _Avoid_: search (outside Kleinanzeigen), filter, alert
 
 **Admin chat**:
-The one Telegram chat that receives warnings and from which Watches and Source settings are added, edited, removed, imported and exported. Anyone in it may change them.
+The one Telegram chat that receives warnings and from which Watches and Source settings are added, edited, removed, imported and exported. Anyone in it may change them. It is a private chat with the bot or a group, set by claiming it with a Setup code.
+
+**Setup code**:
+A one-time code the process writes to its log when a chat that is not the Admin chat writes to the bot (or at start while there is no Admin chat). `/claim <code>` in that chat makes it the Admin chat. Bound to that chat, single-use, valid for an hour.
+_Avoid_: token (that is the bot token), password, PIN
+
+**Known chat**:
+A channel or group the bot was added to and reported to the Admin chat, with the result of its rights check (for a channel, including its linked discussion group). Only a Known chat whose check passed can be a Watch's target or the default chat.
+_Avoid_: target, destination
 
 **Orchestrator**:
 The single running process. It runs every configured Source on its own schedule and owns the one Telegram bot: sending Posts, reading hearts, editing Posts.

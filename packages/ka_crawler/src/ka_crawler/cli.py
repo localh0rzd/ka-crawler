@@ -12,17 +12,17 @@ import time
 from pathlib import Path
 
 import httpx
+from tgpost import ChatLookupError, TelegramConfigError, check_telegram
 
 from .categories import resolve_categories
 from .client import KaClient
 from .config import ConfigError, load_config
 from .cycle import run_cycle
 from .location import resolve_locations
-from .notifier import ChatLookupError
 from .logsetup import setup_logging
+from .posting import chat_uses
 from .runner import run_forever
 from .store import Store
-from .telegram_check import TelegramConfigError, check_telegram
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +52,7 @@ def main(
         config = load_config(args.config, os.environ, require_token=not args.once)
         with httpx.Client(timeout=30.0, follow_redirects=True, transport=transport) as client:
             if config.bot_token:  # first thing: before any other request or file
-                check_telegram(config, client, time.sleep)
+                check_telegram(config.bot_token, chat_uses(config), client, time.sleep)
             else:  # only possible with --once
                 log.warning("TELEGRAM_BOT_TOKEN is not set: Telegram setup not checked (dry run)")
             if args.once:

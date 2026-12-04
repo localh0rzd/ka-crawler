@@ -252,7 +252,7 @@ Requirements: Python 3.12 or newer with `venv`
 
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install ./packages/ka_crawler
+.venv/bin/pip install ./packages/tgpost ./packages/ka_crawler
 export TELEGRAM_BOT_TOKEN='123456789:AA...'
 
 # dry run: one cycle, prints matches, sends nothing, writes no state
@@ -272,7 +272,7 @@ Run from the repository root:
 sudo useradd --system --home-dir /opt/ka-crawler --shell /usr/sbin/nologin ka-crawler
 sudo mkdir -p /opt/ka-crawler /etc/ka-crawler
 sudo python3 -m venv /opt/ka-crawler/.venv
-sudo /opt/ka-crawler/.venv/bin/pip install ./packages/ka_crawler
+sudo /opt/ka-crawler/.venv/bin/pip install ./packages/tgpost ./packages/ka_crawler
 
 sudo cp config.yaml /etc/ka-crawler/config.yaml
 echo 'TELEGRAM_BOT_TOKEN=123456789:AA...' | sudo tee /etc/ka-crawler/env > /dev/null
@@ -295,7 +295,7 @@ sudo systemctl stop ka-crawler                    # stop
 ```
 
 pip copies the code into the venv, so the checkout is not needed at runtime. To update: pull
-the new version in the checkout, run `sudo /opt/ka-crawler/.venv/bin/pip install ./packages/ka_crawler`
+the new version in the checkout, run `sudo /opt/ka-crawler/.venv/bin/pip install ./packages/tgpost ./packages/ka_crawler`
 from the repository root again and restart the service.
 
 ## How it behaves
@@ -351,8 +351,18 @@ uv run pytest          # Deprecation(Pending)Warnings fail the run (see pyprojec
 uv run mypy            # strict
 ```
 
-The repo is a [uv](https://docs.astral.sh/uv/) workspace: the code lives in
-`packages/ka_crawler/`, the root `pyproject.toml` holds the shared dev tooling config.
+The repo is a [uv](https://docs.astral.sh/uv/) workspace with two packages; the root
+`pyproject.toml` holds the shared dev tooling config.
+
+- `packages/ka_crawler/` is the Kleinanzeigen watcher: search and listing parsing, matching,
+  the cycle, the SQLite state of searches and listings, and the CLI. It turns a listing into a
+  `Post` (`posting.py`) and hands it to tgpost.
+- `packages/tgpost/` holds all Telegram code and knows nothing about Kleinanzeigen: sending
+  Posts (albums, text, comments mode), the Message map (which Telegram messages belong to which
+  Post), heart reactions, edits, deletes, the per-Post send progress, and the startup check.
+  Its tables (`posts`, `messages`, `heart_users`, `forwards`) share the state database; a
+  heart is reported to the watcher through a callback, which is how ka-crawler marks a listing
+  as watched. `tgpost.testing` has the fake Bot API used by both packages' tests.
 
 Tests drive `run_cycle` through `httpx.MockTransport` with real saved pages in
 `packages/ka_crawler/tests/fixtures/` (`captcha.html` is hand-crafted and `listing_no_photos.derived.html` is

@@ -11,6 +11,8 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
+COPY packages/tgpost/pyproject.toml packages/tgpost/pyproject.toml
+COPY packages/tgpost/src packages/tgpost/src
 COPY packages/ka_crawler/pyproject.toml packages/ka_crawler/pyproject.toml
 COPY packages/ka_crawler/src packages/ka_crawler/src
 RUN uv sync --frozen --no-dev --no-editable --package ka-crawler \

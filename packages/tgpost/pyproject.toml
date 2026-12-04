@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tgpost"
+version = "0.1.0"
+description = "Turns Posts into Telegram messages and keeps Hearted Posts up to date"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

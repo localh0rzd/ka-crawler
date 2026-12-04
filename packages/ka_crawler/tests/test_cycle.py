@@ -12,7 +12,8 @@ import pytest
 from ka_crawler.client import KaClient
 from ka_crawler.config import Config
 from ka_crawler.cycle import RuntimeState, SearchReport, _hash, run_cycle
-from ka_crawler.notifier import ChatLookupError, Notifier
+from ka_crawler.posting import make_poster, post_key
+from tgpost import ChatLookupError, Poster
 from ka_crawler.runner import run_forever
 from ka_crawler.store import Store
 
@@ -859,7 +860,8 @@ def test_partial_send_resumes_with_only_the_description(store: Store, clock: Fak
     cycle(w, clock, store, cfg)
     assert [r.method for r in w.sent] == ["sendMediaGroup"]
     rec = store.get("rad", listing_id("private_vb"))
-    assert rec is not None and not rec.notified and rec.album_sent and rec.chunks_sent == 0
+    prog = store.posts.progress(post_key("rad", listing_id("private_vb")))
+    assert rec is not None and not rec.notified and prog.album_sent and prog.chunks_sent == 0
     w.tg_script = lambda r, n: None
     photo_downloads = len(w.image_requests)
     cycle(w, clock, store, cfg, state=RuntimeState())
@@ -1043,19 +1045,19 @@ LONG_TEXT = "\n".join(f"Zeile {i:04d} " + "x" * 80 for i in range(120))  # sever
 
 
 class Comments:
-    """A long-running notifier (startup discovery done once) driven through run_cycle."""
+    """A long-running poster (startup discovery done once) driven through run_cycle."""
 
     def __init__(self, w: World, clock: FakeClock, store: Store, cfg: Config) -> None:
         w.clock = clock
         self.w, self.clock, self.store, self.cfg = w, clock, store, cfg
         self.ka = KaClient(w.client, clock.sleep, random.Random(1))
-        self.notifier = Notifier(w.client, TOKEN, clock.sleep, self.ka, clock, store)
-        self.notifier.discover([cfg.default_chat_id, *(s.chat_id for s in cfg.searches)])
+        self.poster = make_poster(w.client, TOKEN, clock.sleep, self.ka, clock, store)
+        self.poster.discover([cfg.default_chat_id, *(s.chat_id for s in cfg.searches)])
 
     def cycle(self, **kw) -> list[SearchReport]:
         return run_cycle(
             self.cfg, self.store, self.w.client, clock=self.clock, sleep=self.clock.sleep,
-            rng=random.Random(1), out=lambda s: None, ka=self.ka, notifier=self.notifier,
+            rng=random.Random(1), out=lambda s: None, ka=self.ka, poster=self.poster,
             state=kw.pop("state", RuntimeState()), **kw,
         )
 
@@ -1100,7 +1102,7 @@ def test_comments_mode_posts_album_to_channel_and_description_as_comment(
         "message", "message_reaction", "message_reaction_count"]
     assert updates[0].json["timeout"] == 5
     rec = store.get("rad", listing_id("private_vb"))
-    assert rec is not None and rec.notified and rec.post_ids == tuple(
+    assert rec is not None and rec.notified and store.posts.progress(post_key("rad", listing_id("private_vb"))).post_ids == tuple(
         sorted(m for (_, m) in w.forwards)
     )
 
@@ -1175,9 +1177,9 @@ def test_all_updates_are_confirmed_by_advancing_the_offset(store: Store, clock: 
     c = Comments(w, clock, store, channel_cfg())
     c.w.forward_delay_polls = 0
     c.w._posted(CHANNEL, 1)
-    c.notifier._poll_updates()
+    c.poster._poll_updates()
     assert w.last_offset == 0
-    c.notifier._poll_updates()
+    c.poster._poll_updates()
     assert w.last_offset > 100  # beyond every update id seen
 
 
@@ -1195,8 +1197,9 @@ def test_forward_that_never_arrives_leaves_listing_unnotified_then_recovers_with
     polls = [q for q in w.queries if q.method == "getUpdates"]
     assert 11 <= len(polls) <= 13 and 60 <= clock.now - t0 <= 75  # ~60 s on the injected clock
     rec = store.get("rad", listing_id("private_vb"))
-    assert rec is not None and rec.matched and not rec.notified and rec.album_sent
-    assert rec.post_ids
+    prog = store.posts.progress(post_key("rad", listing_id("private_vb")))
+    assert rec is not None and rec.matched and not rec.notified and prog.album_sent
+    assert prog.post_ids
 
     w.release_forwards()
     c.cycle()
@@ -1241,7 +1244,7 @@ def test_every_forward_seen_is_recorded_not_only_the_awaited_one(store: Store, c
     seeded(store)
     foreign = w._posted(CHANNEL, 1)[0]["message_id"]  # someone else's channel post
     Comments(w, clock, store, channel_cfg()).cycle()
-    assert store.get_forward(CHANNEL, foreign) == (GROUP, w.forwards[(CHANNEL, foreign)])
+    assert store.posts.get_forward(CHANNEL, foreign) == (GROUP, w.forwards[(CHANNEL, foreign)])
 
 
 def test_non_channel_targets_behave_as_before_and_never_poll(store: Store, clock: FakeClock):
@@ -1295,7 +1298,7 @@ def test_getchat_failure_is_a_clear_startup_error(store: Store, clock: FakeClock
     w = World()
     w.chat_errors[CHANNEL] = (403, "Forbidden: bot is not a member of the channel chat")
     ka = KaClient(w.client, clock.sleep, random.Random(1))
-    n = Notifier(w.client, TOKEN, clock.sleep, ka, clock, store)
+    n = make_poster(w.client, TOKEN, clock.sleep, ka, clock, store)
     with pytest.raises(ChatLookupError, match=str(CHANNEL)):
         n.discover([CHANNEL])
 
@@ -1374,7 +1377,7 @@ def test_403_in_discussion_group_logs_how_to_fix_and_does_not_resend_album(
     assert reports[0].errors
     assert "discussion group as an admin" in caplog.text and str(GROUP) in caplog.text
     rec = store.get("rad", listing_id("private_vb"))
-    assert rec is not None and not rec.notified and rec.album_sent
+    assert rec is not None and not rec.notified and store.posts.progress(post_key("rad", listing_id("private_vb"))).album_sent
     w.tg_script = lambda r, n: None
     c.cycle()
     assert [r.method for r in w.sent] == ["sendMediaGroup", "sendMessage"]

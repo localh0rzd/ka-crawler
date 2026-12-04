@@ -1,19 +1,19 @@
 """Startup validation of the Telegram setup: token, webhook, and the bot's rights in every chat.
 
-Runs before anything else (before Kleinanzeigen requests and before the state file is opened)
+Runs before anything else (before any Source request and before the state file is opened)
 and sends no message to any chat.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
-from .config import Config
-from .notifier import API, TelegramError, send_with_retries
+from .telegram import API, TelegramError, send_with_retries
 
 log = logging.getLogger(__name__)
 
@@ -26,20 +26,28 @@ class TelegramConfigError(TelegramError):
     """Startup: the Telegram setup cannot work (bad token, webhook, chat without rights, ...)."""
 
 
+@dataclass(frozen=True)
+class ChatUse:
+    """A chat the bot must be able to use, and what names it in the config (for the error
+    message). `target` chats receive Posts; others only warnings."""
+
+    chat_id: int | str
+    label: str
+    target: bool
+
+
 class _ChatProblem(Exception):
     """One chat is misconfigured; the message says how to fix it."""
 
 
 def check_telegram(
-    config: Config, http: httpx.Client, sleep: Callable[[float], None]
+    token: str, chats: Iterable[ChatUse], http: httpx.Client, sleep: Callable[[float], None]
 ) -> None:
     """Validate the Telegram setup; raises TelegramConfigError listing what is wrong.
 
     Token, reachability and webhook problems abort at once; problems with chats are collected
     and reported together.
     """
-    token = config.bot_token or ""
-
     def call(method: str, **payload: object) -> Any:
         """The `result` of one Bot API call; a TelegramError for a refusal, a
         TelegramConfigError for 'cannot reach Telegram' and for a bad token string."""
@@ -87,9 +95,9 @@ def check_telegram(
             "(curl \"https://api.telegram.org/bot<TOKEN>/deleteWebhook\")"
         )
 
-    chats = _chat_keys(config)
+    by_chat = _chat_keys(chats)
     problems: list[str] = []
-    for chat_id, (keys, is_target) in chats.items():
+    for chat_id, (keys, is_target) in by_chat.items():
         try:
             _check_chat(call, chat_id, bot_id, can_read_all, is_target)
         except _ChatProblem as exc:
@@ -98,7 +106,7 @@ def check_telegram(
         raise TelegramConfigError(
             "Telegram setup problems:\n" + "\n".join(f"  - {p}" for p in problems)
         )
-    log.info("Telegram check ok: bot @%s, %d chat(s)", username, len(chats))
+    log.info("Telegram check ok: bot @%s, %d chat(s)", username, len(by_chat))
 
 
 def _int(value: object) -> int:
@@ -107,23 +115,15 @@ def _int(value: object) -> int:
     return value
 
 
-def _chat_keys(config: Config) -> dict[int | str, tuple[list[str], bool]]:
-    """Every distinct chat -> (config keys naming it, whether the bot posts notifications there
-    as opposed to only sending warnings)."""
+def _chat_keys(chats: Iterable[ChatUse]) -> dict[int | str, tuple[list[str], bool]]:
+    """Every distinct chat -> (config keys naming it, whether the bot posts there as opposed to
+    only sending warnings)."""
     found: dict[str, tuple[int | str, list[str], bool]] = {}
-
-    def add(chat_id: int | str | None, key: str, target: bool) -> None:
-        if chat_id is None:
-            return
-        _, keys, was_target = found.setdefault(str(chat_id), (chat_id, [], False))
-        if key not in keys:
-            keys.append(key)
-        found[str(chat_id)] = (chat_id, keys, was_target or target)
-
-    add(config.default_chat_id, "default_chat_id", True)
-    for search in config.searches:
-        add(search.chat_id, f"chat_id of search '{search.name}'", True)
-    add(config.admin_chat_id, "admin_chat_id", False)
+    for use in chats:
+        _, keys, was_target = found.setdefault(str(use.chat_id), (use.chat_id, [], False))
+        if use.label not in keys:
+            keys.append(use.label)
+        found[str(use.chat_id)] = (use.chat_id, keys, was_target or use.target)
     return {chat_id: (keys, target) for chat_id, keys, target in found.values()}
 
 

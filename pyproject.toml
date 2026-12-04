@@ -16,13 +16,15 @@ dev = [
 package = false
 
 [tool.uv.workspace]
-members = ["packages/ka_crawler"]
+members = ["packages/tgpost", "packages/ka_crawler"]
 
 [tool.uv.sources]
 ka-crawler = { workspace = true }
+tgpost = { workspace = true }
 
 [tool.pytest.ini_options]
-testpaths = ["packages/ka_crawler/tests"]
+testpaths = ["packages/tgpost/tests", "packages/ka_crawler/tests"]
+addopts = "--import-mode=importlib"
 filterwarnings = [
     "error::DeprecationWarning",
     "error::PendingDeprecationWarning",
@@ -30,5 +32,5 @@ filterwarnings = [
 
 [tool.mypy]
 strict = true
-mypy_path = "packages/ka_crawler/src"
-files = ["packages/ka_crawler/src"]
+mypy_path = "packages/tgpost/src:packages/ka_crawler/src"
+files = ["packages/tgpost/src", "packages/ka_crawler/src"]

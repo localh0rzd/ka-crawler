@@ -4,11 +4,15 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `tgpost` has no imports from `ka_crawler` and no Kleinanzeigen wording except what callers pass in (e.g. the ❌ marker texts are parameters)
-- [ ] Send, comments mode, edit, album merge, undeletable-message and heart tests live in `tgpost` and test Posts
-- [ ] Every ka-crawler behaviour test still passes (import path changes only)
-- [ ] An existing state file from the current version migrates in place; a test covers it
-- [ ] README: nothing user-facing changes; only developer notes on where the Telegram code lives, if the README has any
-- [ ] No deprecated libraries or APIs
+- [x] `tgpost` has no imports from `ka_crawler` and no Kleinanzeigen wording except what callers pass in (e.g. the ❌ marker texts are parameters)
+- [x] Send, comments mode, edit, album merge, undeletable-message and heart tests live in `tgpost` and test Posts
+- [x] Every ka-crawler behaviour test still passes (import path changes only)
+- [x] An existing state file from the current version migrates in place; a test covers it
+- [x] README: nothing user-facing changes; only developer notes on where the Telegram code lives, if the README has any
+- [x] No deprecated libraries or APIs
+
+## Comments
+
+The install commands in the README now list `./packages/tgpost` before `./packages/ka_crawler`, because pip cannot resolve uv workspace sources.

@@ -1,4 +1,4 @@
-"""Telegram Bot API notifier (sendMessage / sendMediaGroup over httpx)."""
+"""Sends, edits and deletes the Telegram messages of Posts (Bot API over httpx)."""
 
 from __future__ import annotations
 
@@ -12,174 +12,80 @@ from typing import Any
 
 import httpx
 
-from .client import KaClient
-from .models import Listing
-from .store import SentMessage, Store
+from .post import (
+    ALBUM_LIMIT,
+    MESSAGE_LIMIT,
+    Post,
+    PostKey,
+    SendProgress,
+    SentMessage,
+    album_caption,
+    header_text,
+    marked_caption,
+    split_text,
+)
+from .store import PostStore
+from .telegram import (
+    API,
+    ChatLookupError,
+    DiscussionAccessError,
+    ForwardNotFound,
+    TelegramError,
+    send_with_retries,
+)
 
 log = logging.getLogger(__name__)
 
-API = "https://api.telegram.org"
-CAPTION_LIMIT = 1024
-MESSAGE_LIMIT = 4096
-ALBUM_LIMIT = 10
-MAX_RATE_LIMIT_RETRIES = 3
-SERVER_ERROR_BACKOFF = (1.0, 3.0)
 TELEGRAM_MIN_GAP_S = 2.0  # min pause between the end of one Telegram send and the next start
 FORWARD_POLL_TIMEOUT_S = 5  # long-poll length of one getUpdates call while waiting for a forward
 FORWARD_WAIT_S = 60.0  # give up waiting for the automatic forward of a channel post after this
 # Telegram remembers the allowed_updates of the last getUpdates call, so every call sends the
 # same full list; reactions are only delivered to a bot that is an admin of the chat.
 ALLOWED_UPDATES = ["message", "message_reaction", "message_reaction_count"]
-GONE_PREFIX = "❌ Nicht mehr verfügbar\n"
 HEART = "❤"
-FILTER_MISMATCH_TEXT = "❌ Passt nicht mehr zum Filter"  # replaces what a message that cannot be deleted showed
-SURPLUS_TEXT = "–"  # replaces a description chunk that cannot be deleted
-
-
-class TelegramError(Exception):
-    """A Telegram request ultimately failed."""
-
-    def __init__(
-        self, message: str, status_code: int | None = None, description: str = ""
-    ) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.description = description  # Telegram's own explanation, if it sent one
-
-
-class ChatLookupError(TelegramError):
-    """Startup: getChat for a target chat failed (bot not a member, unknown chat, ...)."""
-
-
-class ForwardNotFound(TelegramError):
-    """The automatic forward of a channel post did not show up in the discussion group."""
-
-
-class DiscussionAccessError(TelegramError):
-    """The bot may not write into the channel's discussion group."""
 
 
 @dataclass(frozen=True)
 class CommentTarget:
-    """A channel whose posts get their description as comments in the linked discussion group."""
+    """A channel whose posts get their body as comments in the linked discussion group."""
 
     channel_id: int
     discussion_id: int
 
 
-@dataclass(frozen=True)
-class SendProgress:
-    """What of one listing's notification Telegram has already confirmed."""
+class Poster:
+    """The one owner of the bot: sends Posts, reads reactions, edits and deletes Posts.
 
-    album_sent: bool = False
-    chunks_sent: int = 0
-    post_ids: tuple[int, ...] = ()  # channel message ids of the album / header post (comments mode)
-    sent: tuple[SentMessage, ...] = ()  # the messages confirmed so far (the message map)
+    `download` fetches the bytes of a Post photo URL. `on_hearted(key, hearted)` is called for
+    every reaction on a mapped message, with whether the Post is hearted now (any of its
+    messages is); it runs before the update is confirmed, so an error in it (e.g. a storage
+    error) leaves the update to be redelivered.
+    """
 
-
-def split_text(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
-    """Split text into chunks of at most `limit` chars; joining them gives the text back."""
-    chunks: list[str] = []
-    rest = text
-    while len(rest) > limit:
-        cut = max(rest.rfind("\n", 0, limit), rest.rfind(" ", 0, limit))
-        cut = cut + 1 if cut > limit // 2 else limit
-        chunks.append(rest[:cut])
-        rest = rest[cut:]
-    if rest:
-        chunks.append(rest)
-    return chunks
-
-
-def _header_lines(listing: Listing, url: str) -> list[str]:
-    price = listing.price_text or "kein Preis"
-    return [price, listing.location, url]
-
-
-def _fit_caption(title: str, tail: str, prefix: str = "") -> str:
-    """`prefix + title + tail` within the caption limit; the title is trimmed first so the
-    link in `tail` survives."""
-    room = CAPTION_LIMIT - len(prefix) - len(tail)
-    if len(title) > room:
-        title = title[: max(room - 1, 0)] + "…"
-    return (prefix + title + tail)[:CAPTION_LIMIT]
-
-
-def build_caption(listing: Listing, url: str) -> str:
-    """Title, price, location, link; the title is trimmed first so the link survives."""
-    return _fit_caption(listing.title, "\n" + "\n".join(_header_lines(listing, url)))
-
-
-def gone_caption(caption: str) -> str:
-    """A posted caption (see `build_caption`) marked as no longer available."""
-    parts = caption.rsplit("\n", 3)
-    if len(parts) != 4:
-        return (GONE_PREFIX + caption)[:CAPTION_LIMIT]
-    return _fit_caption(parts[0], "\n" + "\n".join(parts[1:]), GONE_PREFIX)
-
-
-def build_text_header(listing: Listing, url: str) -> str:
-    return "\n".join([listing.title, *_header_lines(listing, url)])
-
-
-def send_with_retries(
-    send: Callable[[], httpx.Response], method: str, sleep: Callable[[float], None]
-) -> httpx.Response:
-    """Run one Bot API request, retrying 429 (after `retry_after`) and network / 5xx errors
-    (with backoff); returns the 200 response, else raises TelegramError."""
-    rate_limit_retries = 0
-    server_retries = 0
-    while True:
-        try:
-            resp = send()
-        except httpx.HTTPError as exc:
-            if server_retries < len(SERVER_ERROR_BACKOFF):
-                sleep(SERVER_ERROR_BACKOFF[server_retries])
-                server_retries += 1
-                continue
-            raise TelegramError(f"{method}: {type(exc).__name__}") from exc
-        if resp.status_code == 200:
-            return resp
-        if resp.status_code == 429 and rate_limit_retries < MAX_RATE_LIMIT_RETRIES:
-            retry_after = 1.0
-            try:
-                retry_after = float(resp.json()["parameters"]["retry_after"])
-            except (ValueError, KeyError, TypeError):
-                pass
-            rate_limit_retries += 1
-            sleep(retry_after)
-            continue
-        if resp.status_code >= 500 and server_retries < len(SERVER_ERROR_BACKOFF):
-            sleep(SERVER_ERROR_BACKOFF[server_retries])
-            server_retries += 1
-            continue
-        description = ""
-        try:
-            description = str(resp.json().get("description", ""))
-        except (ValueError, AttributeError):
-            pass
-        raise TelegramError(f"{method}: HTTP {resp.status_code}", resp.status_code, description)
-
-
-class Notifier:
     def __init__(
         self,
         http: httpx.Client,
         token: str,
         sleep: Callable[[float], None],
-        ka: KaClient,
         clock: Callable[[], float],
-        store: Store,
+        store: PostStore,
+        download: Callable[[str], bytes],
+        on_hearted: Callable[[PostKey, bool], None] = lambda key, hearted: None,
     ) -> None:
         self._http = http
         self._token = token
         self._sleep = sleep
-        self._ka = ka
         self._clock = clock
         self._store = store
+        self._download = download
+        self._on_hearted = on_hearted
         self._last_send_end: float | None = None
         self._comments: dict[int | str, CommentTarget] = {}
         self._offset = 0  # getUpdates offset: every update below it is confirmed
+
+    @property
+    def store(self) -> PostStore:
+        return self._store
 
     def _pace(self) -> None:
         """Sleep only the remainder of TELEGRAM_MIN_GAP_S since the previous send finished."""
@@ -235,7 +141,7 @@ class Notifier:
             payload["reply_parameters"] = {"message_id": reply_to}
         return self._call("sendMessage", payload=payload)
 
-    # ---- channel posts with the description as comments ----------------------------------
+    # ---- channel posts with the body as comments -----------------------------------------
     def discover(self, chat_ids: Iterable[int | str]) -> None:
         """Startup: ask Telegram what each target chat is (one getChat per distinct id).
 
@@ -251,7 +157,7 @@ class Notifier:
             except (TelegramError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 raise ChatLookupError(
                     f"cannot look up Telegram chat {chat_id} ({exc}). Is the bot a member of it "
-                    "(for a channel: an admin)? Check default_chat_id / chat_id."
+                    "(for a channel: an admin)? Check the configured chat ids."
                 ) from exc
             if kind != "channel":
                 continue
@@ -309,7 +215,8 @@ class Notifier:
         return confirmed
 
     def poll_reactions(self) -> None:
-        """Drain every pending update without waiting: forwards and heart reactions are recorded."""
+        """Drain every pending update without waiting: forwards and heart reactions are recorded
+        (and reported through `on_hearted`)."""
         while self._poll_updates(0):
             pass
 
@@ -329,7 +236,8 @@ class Notifier:
                 _is_heart(r.get("type")) and int(r.get("total_count", 0)) > 0
                 for r in count.get("reactions", [])
             )
-            self._store.set_hearted(int(count["chat"]["id"]), int(count["message_id"]), hearted)
+            self._report(self._store.set_hearted(
+                int(count["chat"]["id"]), int(count["message_id"]), hearted))
             return
         change = update.get("message_reaction")
         if change:  # groups / private chats: one user's change
@@ -337,9 +245,13 @@ class Notifier:
             before = any(_is_heart(r) for r in change.get("old_reaction", []))
             if now or before:
                 who = change.get("user") or change.get("actor_chat") or {}
-                self._store.set_user_heart(
+                self._report(self._store.set_user_heart(
                     int(change["chat"]["id"]), int(change["message_id"]), int(who.get("id", 0)), now
-                )
+                ))
+
+    def _report(self, result: tuple[PostKey, bool] | None) -> None:
+        if result is not None:
+            self._on_hearted(*result)
 
     def _find_forward(self, target: CommentTarget, post_ids: tuple[int, ...]) -> int:
         """Message id, in the discussion group, of the forward of this post (the first album
@@ -373,7 +285,7 @@ class Notifier:
     @staticmethod
     def _sent_messages(resp: httpx.Response, fallback: int | str) -> list[tuple[int, int]]:
         """(chat id, message id) of every message in a send response; empty if unreadable
-        (the listing is then simply not tracked)."""
+        (the Post is then simply not tracked)."""
         try:
             result = resp.json()["result"]
             messages = result if isinstance(result, list) else [result]
@@ -383,7 +295,7 @@ class Notifier:
                 out.append((int(chat), int(m["message_id"])))
             return out
         except (ValueError, KeyError, TypeError, AttributeError):
-            log.warning("cannot read message ids from the response; listing is not tracked")
+            log.warning("cannot read message ids from the response; post is not tracked")
             return []
 
     def send_text(self, chat_id: int | str, text: str) -> None:
@@ -393,12 +305,11 @@ class Notifier:
     def send_warning(self, chat_id: int | str, text: str) -> None:
         self.send_text(chat_id, text)
 
-    def _download_photos(self, listing: Listing, tmp: str) -> list[tuple[str, bytes, str]]:
+    def _download_photos(self, post: Post, tmp: str) -> list[tuple[str, bytes, str]]:
         photos: list[tuple[str, bytes, str]] = []
-        for i, photo_url in enumerate(listing.photo_urls[:ALBUM_LIMIT]):
-            src = photo_url.replace(".AUTO", ".JPG")
+        for i, photo_url in enumerate(post.photos[:ALBUM_LIMIT]):
             try:
-                content = self._ka.download(src)
+                content = self._download(photo_url)
             except Exception:  # noqa: BLE001 - a missing photo must not block the alert
                 continue
             path = Path(tmp) / f"photo{i}.jpg"
@@ -406,34 +317,42 @@ class Notifier:
             photos.append((path.name, path.read_bytes(), photo_url))
         return photos
 
-    def send_listing(
+    def send_post(
         self,
         chat_id: int | str,
-        listing: Listing,
-        url: str,
-        progress: SendProgress = SendProgress(),  # noqa: B008 - frozen, safe as default
+        key: PostKey,
+        post: Post,
         on_progress: Callable[[SendProgress], None] = lambda p: None,
     ) -> None:
-        """Send album (if any) and description; resume after `progress`.
+        """Send album (if any) and body; resume after the progress stored for `key`.
 
         For a channel with a linked discussion group (see `discover`) the album, or a
-        text-only header, is the channel post and the description goes into the discussion
+        text-only header, is the channel post and the body goes into the discussion
         group as replies to the post's automatic forward, i.e. into its comment thread.
 
-        `on_progress` is called after every request Telegram confirmed, so the caller can
-        persist it. Raises TelegramError; whatever was confirmed before stays confirmed.
+        After every request Telegram confirmed, the progress and the new messages are stored
+        (PostStore.save_progress) and `on_progress` is called. Raises TelegramError; whatever
+        was confirmed before stays confirmed.
         """
         target = self._comments.get(chat_id)
-        with tempfile.TemporaryDirectory(prefix="ka-crawler-") as tmp:
+        progress = self._store.progress(key)
+
+        def confirmed(new: SendProgress) -> SendProgress:
+            self._store.save_progress(key, new)
+            on_progress(new)
+            return replace(new, sent=())
+
+        with tempfile.TemporaryDirectory(prefix="tgpost-") as tmp:
             # Once anything was sent, the delivery mode (album vs text-only) is fixed.
             fresh = not progress.album_sent and progress.chunks_sent == 0
-            photos = self._download_photos(listing, tmp) if fresh else []
+            photos = self._download_photos(post, tmp) if fresh else []
             if photos:
+                caption = album_caption(post)
                 media = [
                     {
                         "type": "photo",
                         "media": f"attach://{name}",
-                        **({"caption": build_caption(listing, url)} if i == 0 else {}),
+                        **({"caption": caption} if i == 0 else {}),
                     }
                     for i, (name, _, _) in enumerate(photos)
                 ]
@@ -444,32 +363,30 @@ class Notifier:
                 )
                 post_ids = self._message_ids(resp) if target is not None else ()
                 sent = tuple(
-                    SentMessage(c, m, "album", i, photos[i][2], build_caption(listing, url) if i == 0 else None)
+                    SentMessage(c, m, "album", i, photos[i][2], caption if i == 0 else None)
                     for i, (c, m) in enumerate(self._sent_messages(resp, chat_id)[: len(photos)])
                 )
-                progress = replace(
-                    progress, album_sent=True, post_ids=post_ids, sent=progress.sent + sent
-                )
-                on_progress(progress)
+                progress = confirmed(replace(
+                    progress, album_sent=True, post_ids=post_ids, sent=sent
+                ))
         if target is not None and fresh and not progress.album_sent:
             # comments mode without photos: the header alone is the channel post
-            header = build_text_header(listing, url)
+            header = header_text(post)
             resp = self._send_chunk(chat_id, header)
             sent = tuple(
                 SentMessage(c, m, "header", 0, None, header)
                 for c, m in self._sent_messages(resp, chat_id)
             )
-            progress = replace(
+            progress = confirmed(replace(
                 progress, album_sent=True, post_ids=self._message_ids(resp),
-                sent=progress.sent + sent,
-            )
-            on_progress(progress)
+                sent=sent,
+            ))
         if progress.album_sent:
-            text = listing.description
+            text = post.text
         else:
-            text = build_text_header(listing, url)
-            if listing.description:
-                text += "\n\n" + listing.description
+            text = header_text(post)
+            if post.text:
+                text += "\n\n" + post.text
         chunks = split_text(text)
         pending = range(progress.chunks_sent, len(chunks))
         dest, reply_to = chat_id, None
@@ -490,10 +407,9 @@ class Notifier:
                 SentMessage(c, m, role, pos, None, chunks[i])
                 for c, m in self._sent_messages(resp, dest)
             )
-            progress = replace(progress, chunks_sent=i + 1, sent=progress.sent + sent)
-            on_progress(progress)
+            progress = confirmed(replace(progress, chunks_sent=i + 1, sent=sent))
 
-    # ---- keeping posted listings up to date ----------------------------------------------
+    # ---- keeping posts up to date --------------------------------------------------------
     def _edit(self, row: SentMessage, method: str, **kw: Any) -> bool:
         """One edit call. "message is not modified" counts as success; a message that no longer
         exists is dropped from the map (False). Any other failure raises TelegramError."""
@@ -528,7 +444,7 @@ class Notifier:
 
     def _fetch_photo(self, photo_url: str) -> bytes | None:
         try:
-            return self._ka.download(photo_url.replace(".AUTO", ".JPG"))
+            return self._download(photo_url)
         except Exception:  # noqa: BLE001 - retried next cycle
             log.warning("could not download %s; photo update retried next cycle", photo_url)
             return None
@@ -609,65 +525,64 @@ class Notifier:
         self._store.delete_message(row.chat_id, row.message_id)
         return True
 
-    def delete_listing(self, search_name: str, ad_id: str) -> None:
-        """Delete every message of a listing's post (it no longer matches). Raises
-        TelegramError on a failure; messages deleted before it are gone from the map. Messages
-        that cannot be deleted are edited to say so and dropped from the map."""
-        for row in reversed(self._store.messages(search_name, ad_id)):
-            self._delete(row, FILTER_MISMATCH_TEXT)
+    def delete_post(self, key: PostKey, stale_text: str) -> None:
+        """Delete every message of the Post. Raises TelegramError on a failure; messages deleted
+        before it are gone from the map. Messages that cannot be deleted are edited to
+        `stale_text` and dropped from the map."""
+        for row in reversed(self._store.messages(key)):
+            self._delete(row, stale_text)
 
-    def mark_gone(self, search_name: str, ad_id: str) -> None:
-        """Prefix the post's caption / header with GONE_PREFIX, then stop tracking its messages."""
-        rows = self._store.messages(search_name, ad_id)
-        post = next((r for r in rows if r.role == "album" and r.pos == 0), None)
-        post = post or next((r for r in rows if r.role == "header"), None)
-        if post is not None and not (post.text or "").startswith(GONE_PREFIX):
-            if post.role == "album":
-                self._edit_caption(post, gone_caption(post.text or ""))
+    def mark_gone(self, key: PostKey, marker: str) -> None:
+        """Put `marker` in front of the Post's caption / header, then stop tracking its messages."""
+        rows = self._store.messages(key)
+        first = next((r for r in rows if r.role == "album" and r.pos == 0), None)
+        first = first or next((r for r in rows if r.role == "header"), None)
+        if first is not None and not (first.text or "").startswith(marker):
+            if first.role == "album":
+                self._edit_caption(first, marked_caption(first.text or "", marker))
             else:
-                self._edit_text(post, (GONE_PREFIX + (post.text or ""))[:MESSAGE_LIMIT])
-        self._store.delete_messages(search_name, ad_id)
+                self._edit_text(first, (marker + (first.text or ""))[:MESSAGE_LIMIT])
+        self._store.delete_messages(key)
 
-    def _planned_texts(
-        self, kind: str, listing: Listing, url: str
-    ) -> list[tuple[str, int, str]]:
+    def _planned_texts(self, kind: str, post: Post) -> list[tuple[str, int, str]]:
         """(role, pos, text) of every text message the post should consist of."""
         if kind == "album":
-            return [("desc", i, c) for i, c in enumerate(split_text(listing.description))]
+            return [("desc", i, c) for i, c in enumerate(split_text(post.text))]
         if kind == "header_post":
-            header = [("header", 0, build_text_header(listing, url))]
-            return header + [("desc", i, c) for i, c in enumerate(split_text(listing.description))]
-        text = build_text_header(listing, url)
-        if listing.description:
-            text += "\n\n" + listing.description
+            header = [("header", 0, header_text(post))]
+            return header + [("desc", i, c) for i, c in enumerate(split_text(post.text))]
+        text = header_text(post)
+        if post.text:
+            text += "\n\n" + post.text
         chunks = split_text(text)
         return [("header", 0, chunks[0])] + [("desc", i - 1, c) for i, c in enumerate(chunks) if i]
 
-    def update_listing(
-        self, search_name: str, ad_id: str, chat_id: int | str, listing: Listing, url: str
+    def update_post(
+        self, key: PostKey, chat_id: int | str, post: Post, surplus_text: str
     ) -> None:
-        """Bring the messages of an already posted listing in line with `listing`.
+        """Bring the messages of an already sent Post in line with `post`.
 
-        Edits caption / header, description chunks and photos in place, sends or deletes
-        messages for added or removed chunks / photos (photos that do not fit the album go
-        after the description). The map is updated after every confirmed request, so a failure
-        (TelegramError) leaves exactly the unconfirmed part for the next cycle.
+        Edits caption / header, body chunks and photos in place, sends or deletes messages for
+        added or removed chunks / photos (photos that do not fit the album go after the body).
+        A body chunk that cannot be deleted is edited to `surplus_text`. The map is updated
+        after every confirmed request, so a failure (TelegramError) leaves exactly the
+        unconfirmed part for the next call.
         """
         store = self._store
-        rows = store.messages(search_name, ad_id)
+        rows = store.messages(key)
         if not rows:
             return
         target = self._comments.get(chat_id)
         album = [r for r in rows if r.role == "album"]
         kind = "album" if album else ("header_post" if target is not None else "text")
-        photos = listing.photo_urls
+        photos = post.photos
 
         # 1. album photos and the caption on slot 0
         keep = 0
         if album:
             desired = photos[:ALBUM_LIMIT]
             keep = min(len(album), max(len(desired), 1))
-            caption = build_caption(listing, url)
+            caption = album_caption(post)
             for i, row in enumerate(album[:keep]):
                 media_done = False
                 if i < len(desired) and row.photo_url != desired[i]:
@@ -677,17 +592,17 @@ class Notifier:
             for row in album[keep:]:
                 self._delete(row)
 
-        # 2. header and description chunks
-        planned = self._planned_texts(kind, listing, url)
+        # 2. header and body chunks
+        planned = self._planned_texts(kind, post)
         existing = {(r.role, r.pos): r for r in rows if r.role in ("header", "desc")}
         for role, pos, text in planned:
             current = existing.get((role, pos))
             if current is not None and current.text != text:
                 self._edit_text(current, text)
         wanted = {(role, pos) for role, pos, _ in planned}
-        for key, stale in existing.items():
-            if key not in wanted:
-                self._delete(stale, SURPLUS_TEXT if stale.role == "desc" else None)
+        for slot, stale in existing.items():
+            if slot not in wanted:
+                self._delete(stale, surplus_text if stale.role == "desc" else None)
         new_chunks = [(pos, text) for role, pos, text in planned
                       if role == "desc" and ("desc", pos) not in existing]
         extras = [r for r in rows if r.role == "extra"]
@@ -709,16 +624,16 @@ class Notifier:
                             exc.status_code,
                         ) from exc
                     raise
-                store.add_messages(search_name, ad_id, [
+                store.add_messages(key, [
                     SentMessage(c, m, "desc", pos, None, text)
                     for c, m in self._sent_messages(resp, dest)
                 ])
 
-        # 3. extra photos (those that do not fit the album), after the description
+        # 3. extra photos (those that do not fit the album), after the body
         old = [] if resend else extras
         want = photos[keep:]
         if len(want) > len(old) and old[(len(old) // ALBUM_LIMIT) * ALBUM_LIMIT:]:
-            self._merge_extras(search_name, ad_id, kind, target, rows, old, want)
+            self._merge_extras(key, kind, target, rows, old, want)
             return
         for row, photo_url in zip(old, want, strict=False):
             if row.photo_url != photo_url:
@@ -730,11 +645,11 @@ class Notifier:
             bodies = self._fetch_all(new)
             if bodies is not None:
                 dest, reply_to = self._destination(kind, target, rows, reply_in_chat=True)
-                self._send_extras(search_name, ad_id, dest, reply_to, new, bodies, base=len(old))
+                self._send_extras(key, dest, reply_to, new, bodies, base=len(old))
 
     def _merge_extras(
-        self, search_name: str, ad_id: str, kind: str, target: CommentTarget | None,
-        rows: list[SentMessage], old: list[SentMessage], want: list[str],
+        self, key: PostKey, kind: str, target: CommentTarget | None,
+        rows: list[SentMessage], old: list[SentMessage], want: tuple[str, ...],
     ) -> None:
         """New photos arrived and the last group of extras is not full. Telegram cannot add to an
         album, so that group is deleted and sent again together with the new photos (one post).
@@ -762,11 +677,11 @@ class Notifier:
             if tail[i].photo_url != want[start + i]:
                 self._edit_media(tail[i], want[start + i], None, bodies[i])
         self._send_extras(
-            search_name, ad_id, dest, reply_to, want[start + survivors:], bodies[survivors:],
+            key, dest, reply_to, want[start + survivors:], bodies[survivors:],
             base=start + survivors,
         )
 
-    def _fetch_all(self, urls: list[str]) -> list[bytes] | None:
+    def _fetch_all(self, urls: Iterable[str]) -> list[bytes] | None:
         """Download every photo; None when one fails (skipping it would shift the slots)."""
         bodies = [self._fetch_photo(u) for u in urls]
         return None if any(b is None for b in bodies) else [b for b in bodies if b is not None]
@@ -783,8 +698,8 @@ class Notifier:
         return chat, (post[0].message_id if post and reply_in_chat else None)
 
     def _send_extras(
-        self, search_name: str, ad_id: str, dest: int | str, reply_to: int | None,
-        urls: list[str], bodies: list[bytes], base: int,
+        self, key: PostKey, dest: int | str, reply_to: int | None,
+        urls: tuple[str, ...], bodies: list[bytes], base: int,
     ) -> None:
         for start in range(0, len(urls), ALBUM_LIMIT):
             group = list(zip(urls[start:start + ALBUM_LIMIT],
@@ -804,7 +719,7 @@ class Notifier:
                     for i, (_, body) in enumerate(group)
                 })
             sent = self._sent_messages(resp, dest)
-            self._store.add_messages(search_name, ad_id, [
+            self._store.add_messages(key, [
                 SentMessage(c, m, "extra", base + start + i, group[i][0], None)
                 for i, (c, m) in enumerate(sent[: len(group)])
             ])

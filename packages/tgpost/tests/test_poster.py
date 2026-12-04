@@ -1,0 +1,207 @@
+"""Posts sent, updated and removed through the fake Bot API (no listings anywhere)."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx
+import pytest
+
+from tgpost import ChatLookupError, Post, PostKey, Poster, PostStore, SendProgress, TelegramError
+from tgpost.testing import FakeClock, FakeTelegram
+
+from .conftest import SOURCE
+
+CHAT = 111
+CHANNEL, GROUP = -1001, -1002
+KEY = PostKey(SOURCE, "w", "1")
+GONE = "GONE\n"
+STALE = "STALE"
+SURPLUS = "-"
+
+
+def photos(n: int) -> tuple[str, ...]:
+    return tuple(f"https://img.example/p{i}" for i in range(n))
+
+
+def post(n: int = 3, *, caption: str = "Title\nDetail", text: str = "body", link: str = "https://x/1") -> Post:
+    return Post(photos(n), caption, text, link)
+
+
+def methods(tg: FakeTelegram) -> list[str]:
+    return [r.method for r in tg.sent]
+
+
+def body(req: Any) -> dict[str, Any]:
+    assert req.json is not None
+    return dict(req.json)
+
+
+def test_a_post_is_sent_as_album_then_body_and_mapped(poster: Poster, tg: FakeTelegram, store: PostStore):
+    poster.send_post(CHAT, KEY, post(3))
+    assert methods(tg) == ["sendMediaGroup", "sendMessage"]
+    media = tg.sent[0].media
+    assert len(media) == 3 and media[0]["caption"].startswith("Title")
+    assert "https://x/1" in media[0]["caption"]
+    rows = store.messages(KEY)
+    assert [r.role for r in rows] == ["album", "album", "album", "desc"]
+    assert rows[0].photo_url == photos(3)[0]
+    assert store.progress(KEY).album_sent and store.progress(KEY).chunks_sent == 1
+
+
+def test_a_post_without_photos_is_a_text_header(poster: Poster, tg: FakeTelegram, store: PostStore):
+    poster.send_post(CHAT, KEY, post(0, text=""))
+    assert methods(tg) == ["sendMessage"]
+    assert [r.role for r in store.messages(KEY)] == ["header"]
+    assert "https://x/1" in body(tg.sent[0])["text"]
+
+
+def test_a_long_body_is_split_into_chunks(poster: Poster, tg: FakeTelegram, store: PostStore):
+    poster.send_post(CHAT, KEY, post(2, text="word " * 2000))
+    assert methods(tg).count("sendMessage") >= 3
+    assert [r.pos for r in store.messages(KEY) if r.role == "desc"] == list(range(methods(tg).count("sendMessage")))
+
+
+def test_progress_is_saved_after_each_confirmed_request_and_resumed(
+    poster: Poster, tg: FakeTelegram, store: PostStore
+):
+    seen: list[SendProgress] = []
+    tg.tg_script = lambda r, n: httpx.Response(400, json={"ok": False, "description": "boom"}) if r.method == "sendMessage" else None
+    with pytest.raises(TelegramError):
+        poster.send_post(CHAT, KEY, post(3, text="body"), on_progress=seen.append)
+    assert seen and seen[-1].album_sent
+    assert store.progress(KEY).album_sent and store.progress(KEY).chunks_sent == 0
+    tg.tg_script = lambda r, n: None
+    n = len(tg.sent)
+    poster.send_post(CHAT, KEY, post(3, text="body"))
+    assert methods(tg)[n:] == ["sendMessage"]  # the album is not sent again
+    assert [r.role for r in store.messages(KEY)].count("album") == 3
+
+
+def test_comments_mode_posts_to_the_channel_and_the_body_goes_to_the_group(
+    poster: Poster, tg: FakeTelegram, clock: FakeClock, store: PostStore
+):
+    tg.add_channel(CHANNEL, GROUP)
+    poster.discover([CHANNEL])
+    poster.send_post(CHANNEL, KEY, post(3, text="body"))
+    sent = [(str(r.chat_id), r.method) for r in tg.sent]
+    assert sent[0] == (str(CHANNEL), "sendMediaGroup")
+    assert (str(GROUP), "sendMessage") in sent
+    assert store.get_forward(CHANNEL, store.progress(KEY).post_ids[0]) is not None
+
+
+def test_discover_fails_on_an_unknown_chat(poster: Poster, tg: FakeTelegram):
+    tg.chat_errors[5] = (400, "Bad Request: chat not found")
+    with pytest.raises(ChatLookupError):
+        poster.discover([5])
+
+
+def test_hearts_are_reported_with_the_post_key(poster: Poster, tg: FakeTelegram, store: PostStore, hearted_log: list):
+    poster.send_post(CHAT, KEY, post(3))
+    first = store.messages(KEY)[0]
+    tg.heart(first.chat_id, first.message_id)
+    poster.poll_reactions()
+    assert hearted_log == [(KEY, True)] and store.is_hearted(KEY)
+    tg.heart(first.chat_id, first.message_id, on=False)
+    poster.poll_reactions()
+    assert hearted_log[-1] == (KEY, False) and not store.is_hearted(KEY)
+
+
+def test_a_post_stays_hearted_while_any_user_keeps_a_heart(poster: Poster, tg: FakeTelegram, store: PostStore, hearted_log: list):
+    poster.send_post(CHAT, KEY, post(1, text=""))
+    m = store.messages(KEY)[0]
+    tg.heart(m.chat_id, m.message_id, user=1)
+    tg.heart(m.chat_id, m.message_id, user=2)
+    tg.heart(m.chat_id, m.message_id, user=1, on=False)
+    poster.poll_reactions()
+    assert store.is_hearted(KEY) and hearted_log[-1] == (KEY, True)
+    tg.heart(m.chat_id, m.message_id, user=2, on=False)
+    poster.poll_reactions()
+    assert not store.is_hearted(KEY)
+
+
+def test_channel_reaction_totals_count_as_hearts(poster: Poster, tg: FakeTelegram, store: PostStore):
+    tg.add_channel(CHANNEL, GROUP)
+    poster.discover([CHANNEL])
+    poster.send_post(CHANNEL, KEY, post(2, text=""))
+    m = store.messages(KEY)[0]
+    tg.heart_count(m.chat_id, m.message_id, 2)
+    poster.poll_reactions()
+    assert store.is_hearted(KEY)
+    tg.heart_count(m.chat_id, m.message_id, 0)
+    poster.poll_reactions()
+    assert not store.is_hearted(KEY)
+
+
+def test_unchanged_post_updates_nothing(poster: Poster, tg: FakeTelegram):
+    poster.send_post(CHAT, KEY, post(3))
+    n = len(tg.sent)
+    poster.update_post(KEY, CHAT, post(3), SURPLUS)
+    assert len(tg.sent) == n
+
+
+def test_a_changed_caption_and_body_are_edited_in_place(poster: Poster, tg: FakeTelegram, store: PostStore):
+    poster.send_post(CHAT, KEY, post(3))
+    before = [m.message_id for m in store.messages(KEY)]
+    n = len(tg.sent)
+    poster.update_post(KEY, CHAT, post(3, caption="New\nDetail", text="new body"), SURPLUS)
+    assert sorted(methods(tg)[n:]) == ["editMessageCaption", "editMessageText"]
+    assert [m.message_id for m in store.messages(KEY)] == before
+    assert "New" in body(tg.sent[n])["caption" if tg.sent[n].method == "editMessageCaption" else "text"]
+
+
+def test_a_changed_photo_is_replaced_by_editMessageMedia(poster: Poster, tg: FakeTelegram):
+    poster.send_post(CHAT, KEY, post(3))
+    n = len(tg.sent)
+    poster.update_post(KEY, CHAT, Post(("https://img.example/NEW",) + photos(3)[1:], "Title\nDetail", "body", "https://x/1"), SURPLUS)
+    assert "editMessageMedia" in methods(tg)[n:]
+
+
+def test_extra_photos_are_sent_after_the_post_and_a_removed_one_is_neutralised(
+    poster: Poster, tg: FakeTelegram, store: PostStore
+):
+    poster.send_post(CHAT, KEY, post(3))
+    n = len(tg.sent)
+    poster.update_post(KEY, CHAT, post(4), SURPLUS)
+    assert methods(tg)[n:] == ["sendPhoto"]
+    assert [m.role for m in store.messages(KEY)].count("extra") == 1
+    n = len(tg.sent)
+    poster.update_post(KEY, CHAT, post(3), SURPLUS)
+    assert methods(tg)[n:] == ["deleteMessage"]
+    assert [m for m in store.messages(KEY) if m.role == "extra"] == []
+
+
+def test_an_undeletable_message_is_edited_to_the_stale_text_and_unmapped(
+    poster: Poster, tg: FakeTelegram, store: PostStore
+):
+    poster.send_post(CHAT, KEY, post(3))
+    tg.tg_script = lambda r, n: httpx.Response(400, json={"ok": False, "description": "Bad Request: message can't be deleted for everyone"}) if r.method == "deleteMessage" else None
+    poster.delete_post(KEY, STALE)
+    assert store.messages(KEY) == []  # dropped from the map like a deleted one
+    edited = [r for r in tg.sent if r.method.startswith("editMessage")]
+    assert edited and all(STALE in json.dumps(body(r)) for r in edited)
+
+
+def test_delete_post_removes_every_message_and_the_map(poster: Poster, tg: FakeTelegram, store: PostStore):
+    poster.send_post(CHAT, KEY, post(3))
+    ids = {m.message_id for m in store.messages(KEY)}
+    n = len(tg.sent)
+    poster.delete_post(KEY, STALE)
+    assert {body(r)["message_id"] for r in tg.sent[n:]} == ids
+    assert store.messages(KEY) == []
+
+
+def test_mark_gone_prefixes_the_caption_and_stops_tracking(poster: Poster, tg: FakeTelegram, store: PostStore):
+    poster.send_post(CHAT, KEY, post(3))
+    n = len(tg.sent)
+    poster.mark_gone(KEY, GONE)
+    edits = tg.sent[n:]
+    assert methods(tg)[n:] == ["editMessageCaption"] and body(edits[0])["caption"].startswith(GONE)
+    assert store.messages(KEY) == []
+
+
+def test_warnings_and_texts_are_plain_messages(poster: Poster, tg: FakeTelegram):
+    poster.send_warning(CHAT, "careful")
+    poster.send_text(CHAT, "hello")
+    assert [body(r)["text"] for r in tg.sent] == ["careful", "hello"]

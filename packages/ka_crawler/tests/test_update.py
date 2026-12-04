@@ -13,8 +13,10 @@ import pytest
 
 from ka_crawler.client import Blocked, KaClient, ListingGone
 from ka_crawler.cycle import RuntimeState
-from ka_crawler.notifier import ALLOWED_UPDATES, CAPTION_LIMIT, GONE_PREFIX, Notifier
-from ka_crawler.store import SentMessage, Store
+from ka_crawler.posting import GONE_PREFIX, make_poster, post_key
+from tgpost import ALLOWED_UPDATES, CAPTION_LIMIT, Poster
+from ka_crawler.store import Store
+from tgpost import SentMessage
 
 from .conftest import (
     fixture_text, CHAT, TOKEN, FakeClock, World, item, listing_html, listing_id, make_config, make_search,
@@ -71,7 +73,7 @@ class Scene:
             cycle(self.w, self.clock, self.store, self.cfg, state=RuntimeState())
 
     def rows(self, role: str | None = None) -> list[SentMessage]:
-        return [m for m in self.store.messages("rad", self.ad) if role in (None, m.role)]
+        return [m for m in self.store.posts.messages(post_key("rad", self.ad)) if role in (None, m.role)]
 
     def first(self) -> SentMessage:
         return self.rows("album")[0] if self.rows("album") else self.rows("header")[0]
@@ -236,7 +238,7 @@ def test_cycle_start_drain_records_forwards(store: Store, clock: FakeClock):
     s = Scene(store, clock, comments=True)
     foreign = s.w._posted(CHANNEL, 1)[0]["message_id"]
     s.cycle()
-    assert store.get_forward(CHANNEL, foreign) is not None
+    assert store.posts.get_forward(CHANNEL, foreign) is not None
 
 
 def test_reactions_seen_while_waiting_for_a_forward_are_recorded(store: Store, clock: FakeClock):
@@ -701,7 +703,8 @@ def test_listing_that_stops_matching_has_every_message_deleted_but_stays_watched
     assert {json_of(r)["message_id"] for r in sent} == ids
     rec = s.rec()
     assert rec.watched and not rec.notified and rec.matched is False
-    assert s.rows() == [] and rec.album_sent is False and rec.chunks_sent == 0
+    prog = s.store.posts.progress(post_key("rad", s.ad))
+    assert s.rows() == [] and prog.album_sent is False and prog.chunks_sent == 0
     count = len(s.w.sent)
     s.cycle()
     assert len(s.w.sent) == count  # still not matching: nothing happens
@@ -751,6 +754,13 @@ def test_failed_delete_is_retried_and_does_not_forget_the_post(store: Store, clo
     assert not s.rec().notified and s.rows() == []
 
 
+def heart(store: Store, chat: int, msg: int, user: int, on: bool) -> None:
+    """What a Poster does on a heart: record it, tell the listing store."""
+    change = store.posts.set_user_heart(chat, msg, user, on)
+    if change is not None:
+        store.on_hearted(*change)
+
+
 # ---- migration --------------------------------------------------------------------------
 def test_old_database_is_migrated_in_place(tmp_path: Path):
     path = tmp_path / "old.db"
@@ -777,21 +787,21 @@ def test_old_database_is_migrated_in_place(tmp_path: Path):
     db.close()
     store = Store(path)
     rec = store.get("rad", "42")
-    assert rec is not None and rec.notified and rec.chunks_sent == 2 and rec.post_ids == (5, 6)
+    assert rec is not None and rec.notified and store.posts.progress(post_key("rad", "42")).chunks_sent == 2 and store.posts.progress(post_key("rad", "42")).post_ids == (5, 6)
     assert rec.url is None and rec.watched is False
-    assert store.messages("rad", "42") == []
-    assert store.get_forward(1, 2) == (3, 4) and store.is_seeded("rad")
-    store.add_messages("rad", "42", [SentMessage(1, 7, "album", 0, "u", "t")])
-    store.set_user_heart(1, 7, 100, True)  # table heart_users is created in place
-    store.set_user_heart(1, 7, 200, True)
-    store.set_user_heart(1, 7, 100, False)
+    assert store.posts.messages(post_key("rad", "42")) == []
+    assert store.posts.get_forward(1, 2) == (3, 4) and store.is_seeded("rad")
+    store.posts.add_messages(post_key("rad", "42"), [SentMessage(1, 7, "album", 0, "u", "t")])
+    heart(store, 1, 7, 100, True)  # table heart_users is created in place
+    heart(store, 1, 7, 200, True)
+    heart(store, 1, 7, 100, False)
     assert store.watched("rad")[0].ad_id == "42"
-    store.set_user_heart(1, 7, 200, False)
+    heart(store, 1, 7, 200, False)
     assert store.watched("rad") == []
-    store.set_user_heart(1, 7, 100, True)
+    heart(store, 1, 7, 100, True)
     store.close()
     again = Store(path)  # opening twice is a no-op
-    assert again.messages("rad", "42")[0].photo_url == "u"
+    assert again.posts.messages(post_key("rad", "42"))[0].photo_url == "u"
     again.close()
 
 
@@ -841,7 +851,8 @@ def test_undeletable_messages_are_neutralised_and_dropped_when_the_listing_stops
     assert json_of(texts[0])["text"] == STALE
     rec = s.rec()
     assert s.rows() == [] and not rec.notified and rec.matched is False
-    assert rec.album_sent is False and rec.chunks_sent == 0 and rec.watched
+    prog = s.store.posts.progress(post_key("rad", s.ad))
+    assert prog.album_sent is False and prog.chunks_sent == 0 and rec.watched
 
 
 def test_undeletable_surplus_chunk_is_edited_to_a_dash_and_the_update_carries_on(
@@ -906,7 +917,7 @@ def test_followed_redirect_to_a_normal_page_is_still_gone():
 # 3. notified, but nothing mapped
 def test_notified_listing_without_mapped_messages_is_posted_fresh_when_it_matches(scene: Scene):
     scene.watch()
-    scene.store.delete_messages("rad", scene.ad)  # e.g. the user deleted the post by hand
+    scene.store.posts.delete_messages(post_key("rad", scene.ad))  # e.g. the user deleted the post by hand
     n = len(scene.w.sent)
     scene.cycle()
     assert methods(scene.since(n)) == ["sendMediaGroup", "sendMessage"]
@@ -919,13 +930,14 @@ def test_notified_listing_without_mapped_messages_is_reset_when_it_stops_matchin
     s = Scene(store, clock, match={"none": ["defekt"]})
     s.cycle()
     s.watch()
-    store.delete_messages("rad", s.ad)
+    store.posts.delete_messages(post_key("rad", s.ad))
     s.set(desc="defekt")
     n = len(s.w.sent)
     s.cycle()
     rec = s.rec()
     assert s.since(n) == [] and not rec.notified and rec.matched is False
-    assert rec.album_sent is False and rec.chunks_sent == 0 and rec.watched
+    prog = s.store.posts.progress(post_key("rad", s.ad))
+    assert prog.album_sent is False and prog.chunks_sent == 0 and rec.watched
     s.set(desc="Wieder gut")
     s.cycle()
     assert len(s.rows()) == 4 and s.rec().notified
@@ -984,17 +996,17 @@ def _forward_update(channel_msg: int, group_msg: int) -> dict[str, Any]:
     }}
 
 
-def _notifier(scene: Scene) -> Notifier:
+def _poster(scene: Scene) -> Poster:
     ka = KaClient(scene.w.client, scene.clock.sleep, random.Random(1))
-    return Notifier(scene.w.client, TOKEN, scene.clock.sleep, ka, scene.clock, scene.store)
+    return make_poster(scene.w.client, TOKEN, scene.clock.sleep, ka, scene.clock, scene.store)
 
 
 def test_an_update_is_confirmed_only_after_it_was_recorded(
     scene: Scene, monkeypatch: pytest.MonkeyPatch
 ):
     scene.w.queue_update(_forward_update(7, 70))
-    notifier = _notifier(scene)
-    real = scene.store.save_forward
+    poster = _poster(scene)
+    real = scene.store.posts.save_forward
     calls: list[int] = []
 
     def flaky(*args: int) -> None:
@@ -1003,22 +1015,22 @@ def test_an_update_is_confirmed_only_after_it_was_recorded(
             raise sqlite3.OperationalError("database is locked")
         real(*args)
 
-    monkeypatch.setattr(scene.store, "save_forward", flaky)
+    monkeypatch.setattr(scene.store.posts, "save_forward", flaky)
     with pytest.raises(sqlite3.OperationalError):
-        notifier.poll_reactions()
-    assert scene.store.get_forward(CHANNEL, 7) is None
-    notifier.poll_reactions()  # Telegram redelivers it: the offset did not move past it
-    assert scene.store.get_forward(CHANNEL, 7) == (GROUP, 70)
-    notifier.poll_reactions()
+        poster.poll_reactions()
+    assert scene.store.posts.get_forward(CHANNEL, 7) is None
+    poster.poll_reactions()  # Telegram redelivers it: the offset did not move past it
+    assert scene.store.posts.get_forward(CHANNEL, 7) == (GROUP, 70)
+    poster.poll_reactions()
     assert scene.w.last_offset > 100 and scene.w._updates == []
 
 
 def test_a_malformed_update_is_skipped_and_cannot_block_the_queue(scene: Scene):
     scene.w.queue_update({"message_reaction": {"message_id": 5, "new_reaction": []}})  # no chat
     scene.w.queue_update(_forward_update(8, 80))
-    notifier = _notifier(scene)
-    notifier.poll_reactions()
-    assert scene.store.get_forward(CHANNEL, 8) == (GROUP, 80)
+    poster = _poster(scene)
+    poster.poll_reactions()
+    assert scene.store.posts.get_forward(CHANNEL, 8) == (GROUP, 80)
     assert scene.w._updates == []  # both confirmed on the final empty poll
 
 
@@ -1045,7 +1057,7 @@ def test_deleting_a_channel_post_also_deletes_its_forward_in_the_discussion_grou
         | {(GROUP, m.message_id) for m in desc}
     )
     assert s.rows() == []
-    assert all(store.get_forward(CHANNEL, m.message_id) is None for m in album)
+    assert all(store.posts.get_forward(CHANNEL, m.message_id) is None for m in album)
 
 
 def test_shrinking_the_album_deletes_the_forwards_of_the_removed_slots(
@@ -1102,7 +1114,8 @@ def test_partial_send_of_a_listing_that_stops_matching_is_deleted(store: Store, 
     assert {json_of(r)["message_id"] for r in sent} == ids
     rec = s.rec()
     assert s.rows() == [] and rec.matched is False and not rec.notified
-    assert rec.album_sent is False and rec.chunks_sent == 0
+    prog = s.store.posts.progress(post_key("rad", s.ad))
+    assert prog.album_sent is False and prog.chunks_sent == 0
 
 
 # 9. extra photos stay behind the description

@@ -9,13 +9,21 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 import httpx
+from tgpost import DiscussionAccessError, Poster, TelegramError
 
 from .client import Blocked, FetchError, KaClient, ListingGone, search_url
 from .config import Config, Search
 from .matcher import matches
 from .models import Listing, ListingStub
-from .notifier import DiscussionAccessError, Notifier, SendProgress, TelegramError
 from .parser import ParseError, category_of_url, parse_listing_page, parse_search_page
+from .posting import (
+    FILTER_MISMATCH_TEXT,
+    GONE_PREFIX,
+    SURPLUS_TEXT,
+    build_post,
+    make_poster,
+    post_key,
+)
 from .store import Record, Store
 
 log = logging.getLogger(__name__)
@@ -86,24 +94,24 @@ def run_cycle(
     out: Callable[[str], None] = print,
     ka: KaClient | None = None,
     should_stop: Callable[[], bool] = lambda: False,
-    notifier: Notifier | None = None,
+    poster: Poster | None = None,
 ) -> list[SearchReport]:
     """Run every search that is due once. Never raises for per-search problems.
 
     `ka` lets the caller share one politeness state (request pacing) across cycles and
-    startup; `notifier` the long-lived Telegram client of a long-running process (it knows
+    startup; `poster` the long-lived Telegram client of a long-running process (it knows
     which chats are channels with comments); `should_stop` is checked between searches and between listings, never mid-send.
     """
     state = state if state is not None else RuntimeState()
     rng = rng or random.Random()
     ka = ka if ka is not None else KaClient(client, sleep, rng)
     if dry_run:
-        notifier = None
-    elif notifier is None:
-        notifier = Notifier(client, config.bot_token or "", sleep, ka, clock, store)
-    runner = _Runner(config, store, ka, notifier, clock, state, dry_run, out, should_stop)
+        poster = None
+    elif poster is None:
+        poster = make_poster(client, config.bot_token or "", sleep, ka, clock, store)
+    runner = _Runner(config, store, ka, poster, clock, state, dry_run, out, should_stop)
     reports: list[SearchReport] = []
-    if notifier is not None and any(
+    if poster is not None and any(
         clock() >= state.for_search(s.name).next_due for s in config.searches
     ):
         runner.poll_reactions()  # hearts set since the last cycle decide what is rechecked
@@ -144,7 +152,7 @@ class _Runner:
         config: Config,
         store: Store,
         ka: KaClient,
-        notifier: Notifier | None,
+        poster: Poster | None,
         clock: Callable[[], float],
         state: RuntimeState,
         dry_run: bool,
@@ -154,7 +162,7 @@ class _Runner:
         self.config = config
         self.store = store
         self.ka = ka
-        self.notifier = notifier
+        self.poster = poster
         self.clock = clock
         self.state = state
         self.dry_run = dry_run
@@ -170,12 +178,12 @@ class _Runner:
             self.state.last_warning[kind] = now
             self.out(f"WARNING: {text}")
             return
-        if self.notifier is None or self.config.admin_chat_id is None:
+        if self.poster is None or self.config.admin_chat_id is None:
             self.state.last_warning[kind] = now
             log.warning("no admin chat configured; warning not sent: %s", text)
             return
         try:
-            self.notifier.send_warning(self.config.admin_chat_id, text)
+            self.poster.send_warning(self.config.admin_chat_id, text)
         except TelegramError as exc:
             # not recorded: a failed send must not silence the warning for an hour
             log.error("could not send admin warning: %s", exc)
@@ -183,9 +191,9 @@ class _Runner:
         self.state.last_warning[kind] = now
 
     def poll_reactions(self) -> None:
-        assert self.notifier is not None
+        assert self.poster is not None
         try:
-            self.notifier.poll_reactions()
+            self.poster.poll_reactions()
         except TelegramError as exc:
             log.warning("could not read reactions: %s", exc)
 
@@ -357,17 +365,12 @@ class _Runner:
 
     def _save(
         self, search: Search, ad_id: str, teaser_hash: str, desc_hash: str | None,
-        matched: bool, notified: bool, progress: SendProgress | None = None,
-        url: str | None = None,
+        matched: bool, notified: bool, url: str | None = None,
     ) -> None:
         self.store.save(
             search.name, ad_id,
             teaser_hash=teaser_hash, desc_hash=desc_hash, matched=matched, notified=notified,
-            album_sent=progress.album_sent if progress else None,
-            chunks_sent=progress.chunks_sent if progress else None,
-            post_ids=progress.post_ids if progress else None,
             url=url,
-            messages=progress.sent if progress else (),
         )
 
     def _post(
@@ -375,16 +378,15 @@ class _Runner:
         listing: Listing, rec: Record | None, report: SearchReport,
     ) -> bool:
         """Send a matching listing (resuming a partial send). False: stop the search."""
-        assert self.notifier is not None
+        assert self.poster is not None
 
-        def save(matched: bool, notified: bool, progress: SendProgress | None = None) -> None:
-            self._save(search, ad_id, teaser_hash, desc_hash, matched, notified, progress, url)
+        def save(matched: bool, notified: bool) -> None:
+            self._save(search, ad_id, teaser_hash, desc_hash, matched, notified, url)
 
-        resume = SendProgress(rec.album_sent, rec.chunks_sent, rec.post_ids) if rec is not None else SendProgress()
-        try:
-            self.notifier.send_listing(
-                search.chat_id, listing, url, resume,
-                lambda p: save(True, False, p),
+        try:  # tgpost resumes from the progress it stored for this Post
+            self.poster.send_post(
+                search.chat_id, post_key(search.name, ad_id), build_post(listing, url),
+                lambda _: save(True, False),
             )
         except DiscussionAccessError as exc:
             save(True, False)
@@ -412,7 +414,7 @@ class _Runner:
         watched). Matching -> edited in place, or posted again if it had been deleted.
         Telegram failures are logged and retried next cycle; they never stop the search.
         """
-        assert self.notifier is not None
+        assert self.poster is not None
         ad_id = rec.ad_id
         try:
             listing = self._fetch(url)
@@ -422,7 +424,8 @@ class _Runner:
         report.opened += 1
         desc_hash = _hash(listing.title, listing.description, listing.price_text)
         is_match = matches(search, listing, check_category=False)  # hearted: the category rule is waived
-        mapped = self.store.messages(search.name, ad_id)
+        key = post_key(search.name, ad_id)
+        mapped = self.store.posts.messages(key)
         if rec.notified and not mapped:
             # Marked as sent, but no message is mapped any more (deleted by hand, or a crash
             # between the deletes and clear_post): the old send progress is meaningless.
@@ -433,15 +436,16 @@ class _Runner:
         posted = rec.notified and bool(mapped)
         try:
             if mapped and not is_match:  # a full post or a partial send: nothing may stay behind
-                self.notifier.delete_listing(search.name, ad_id)
+                self.poster.delete_post(key, FILTER_MISMATCH_TEXT)
                 self.store.clear_post(search.name, ad_id)
                 log.info("search %s: %s no longer matches; post deleted", search.name, ad_id)
             elif posted and not is_match:
-                self.notifier.delete_listing(search.name, ad_id)
+                self.poster.delete_post(key, FILTER_MISMATCH_TEXT)
                 self.store.clear_post(search.name, ad_id)
                 log.info("search %s: %s no longer matches; post deleted", search.name, ad_id)
             elif posted:
-                self.notifier.update_listing(search.name, ad_id, search.chat_id, listing, url)
+                self.poster.update_post(
+                    key, search.chat_id, build_post(listing, url), SURPLUS_TEXT)
             elif is_match:
                 report.matches += 1
                 self._post(search, ad_id, url, teaser_hash, desc_hash, listing, rec, report)
@@ -456,14 +460,14 @@ class _Runner:
             self._save(search, ad_id, teaser_hash, desc_hash, False, False, url=url)
 
     def _gone(self, search: Search, rec: Record) -> None:
-        assert self.notifier is not None
+        assert self.poster is not None
         try:
             if rec.notified:
-                self.notifier.mark_gone(search.name, rec.ad_id)
+                self.poster.mark_gone(post_key(search.name, rec.ad_id), GONE_PREFIX)
         except TelegramError as exc:
             log.error("search %s: marking %s as gone failed: %s", search.name, rec.ad_id, exc)
             return  # still watched: retried next cycle
-        self.store.delete_messages(search.name, rec.ad_id)
+        self.store.posts.delete_messages(post_key(search.name, rec.ad_id))
         self.store.set_watched(search.name, rec.ad_id, False)
         log.info("search %s: %s is gone; no longer tracked", search.name, rec.ad_id)
 

@@ -12,7 +12,7 @@ import httpx
 from .client import KaClient
 from .config import Config
 from .cycle import RuntimeState, run_cycle
-from .notifier import Notifier
+from .posting import make_poster
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -41,13 +41,13 @@ def run_forever(
     state = RuntimeState()
     rng = rng or random.Random()
     ka = ka if ka is not None else KaClient(client, sleep, rng)
-    notifier = Notifier(client, config.bot_token or "", sleep, ka, clock, store)
+    poster = make_poster(client, config.bot_token or "", sleep, ka, clock, store)
     targets = [config.default_chat_id, *(s.chat_id for s in config.searches)]
-    notifier.discover(c for c in targets if c is not None)
+    poster.discover(c for c in targets if c is not None)
     while not should_stop():
         try:
             run_cycle(config, store, client, clock=clock, sleep=sleep, state=state, rng=rng,
-                      ka=ka, should_stop=should_stop, notifier=notifier)
+                      ka=ka, should_stop=should_stop, poster=poster)
         except Exception:  # noqa: BLE001 - the loop must survive anything
             log.exception("poll cycle crashed; continuing")
         sleep(IDLE_TICK)

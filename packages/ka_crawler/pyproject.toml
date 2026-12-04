@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "Kleinanzeigen search watcher with Telegram notifications"
 requires-python = ">=3.12"
 dependencies = [
+    "tgpost",
     "httpx>=0.28",
     "selectolax>=1.0",
     "PyYAML>=6.0",
@@ -15,6 +16,9 @@ dependencies = [
 
 [project.scripts]
 ka-crawler = "ka_crawler.cli:main"
+
+[tool.uv.sources]
+tgpost = { workspace = true }
 
 [tool.setuptools.packages.find]
 where = ["src"]

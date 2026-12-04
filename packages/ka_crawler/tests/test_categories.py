@@ -14,6 +14,7 @@ from ka_crawler.client import KaClient, search_url
 from ka_crawler.config import Categories, Config, ConfigError, parse_config
 from ka_crawler.cycle import SearchReport, run_cycle
 from ka_crawler.parser import ParseError, category_of_url, parse_category_tree
+from ka_crawler.posting import post_key
 from ka_crawler.store import Store
 
 from .conftest import (
@@ -363,8 +364,8 @@ def test_a_notified_listing_is_left_alone_when_its_category_becomes_disallowed(
 
 def test_a_partly_sent_listing_is_not_skipped_by_the_category_rule(store: Store, clock: FakeClock) -> None:
     w = world_with_three()
-    store.save("rad", BIKE_AD, teaser_hash="old", desc_hash="d", matched=True, notified=False,
-               album_sent=True, post_ids=(7,))
+    store.save("rad", BIKE_AD, teaser_hash="old", desc_hash="d", matched=True, notified=False)
+    store.posts.set_progress(post_key("rad", BIKE_AD), True, 0, (7,))
     run(w, clock, store, Categories(exclude=(BIKE,)))
     assert opened_ads(w)[:1] == [BIKE_AD]  # handled by the normal path, as with any filter
 

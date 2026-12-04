@@ -13,7 +13,7 @@ from typing import Any
 
 from selectolax.lexbor import LexborHTMLParser
 
-from .models import BASE_URL, ImageRef, Thread
+from .models import ImageRef, Thread, thread_page_url
 
 log = logging.getLogger(__name__)
 
@@ -90,7 +90,7 @@ def _thread(raw: dict[str, Any]) -> Thread:
             is_local=bool(raw.get("isLocal")),
             is_national=bool(_mapping(raw.get("selectedLocations")).get("isNational")),
             description=str(raw.get("listCardDescription") or ""),
-            link=str(raw.get("shareableLink") or f"{BASE_URL}/share-deal/{raw['threadId']}"),
+            link=thread_page_url(str(raw["threadId"]), str(raw.get("titleSlug") or "")),
         )
     except KeyError as exc:
         raise ParseError(f"Thread JSON without {exc}") from exc

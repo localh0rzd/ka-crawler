@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 import httpx
 
-from .models import BASE_URL
+from .models import BASE_URL, thread_page_url
 
 log = logging.getLogger(__name__)
 
@@ -27,19 +27,6 @@ DELAY_RANGE = (2.0, 5.0)  # seconds before a Thread page request, as Kleinanzeig
 def alles_page_url(page: int) -> str:
     """`/alles` page `page` (1-based; page 1 has no query)."""
     return ALLES_URL if page == 1 else f"{ALLES_URL}?page={page}"
-
-
-# The site ignores a wrong slug (301 to the canonical address) but answers 410, as if the Thread
-# were deleted, for `/deals/<id>` without a slug, even for a live Thread. So the slug must never be
-# empty: a Thread with no known slug is asked for with this placeholder.
-PLACEHOLDER_SLUG = "x"
-
-
-def thread_page_url(thread_id: str, slug: str | None = None) -> str:
-    """The Thread page address `/deals/<slug>-<id>`, requested directly (the `/share-deal/<id>`
-    link redirects through a third-party tracker). A wrong or placeholder slug is redirected by
-    the site to the canonical one; an empty slug is replaced, see `PLACEHOLDER_SLUG`."""
-    return f"{BASE_URL}/deals/{slug or PLACEHOLDER_SLUG}-{thread_id}"
 
 
 class FetchError(Exception):

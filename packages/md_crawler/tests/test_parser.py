@@ -6,6 +6,8 @@ from collections.abc import Callable
 
 import pytest
 
+from md_crawler.models import PLACEHOLDER_SLUG
+from md_crawler.testing import alles_page, thread_json
 from md_crawler.parser import (
     ParseError,
     html_to_text,
@@ -42,7 +44,10 @@ def test_a_deal_has_every_field_of_the_facts_table(fixture_text: Callable[[str],
     assert t.voucher_code == "JD10OFF"
     assert t.is_local is False and t.is_national is False
     assert t.description.startswith("Moin allerseits.")  # the list teaser only
-    assert t.link == "https://www.mydealz.de/share-deal/2888968"
+    assert t.link == (
+        "https://www.mydealz.de/deals/joybuy-technik-deals-zu-weihnachten-zb-xiaomi-redmi-watch-6-"
+        "lite-5199eur-codes-mit-7-ab-69-eur-19-ab-159-eur-30-ab-199eur-2888968"
+    )
     assert t.main_image is not None
     assert (t.main_image.path, t.main_image.name) == ("threads/raw/phA5p", "2888968_1")
 
@@ -67,6 +72,11 @@ def test_a_thread_without_image_has_no_main_image(fixture_text: Callable[[str], 
     assert t.main_image is None
     assert t.price is None and t.merchant_name is None
     assert image_url(t) is None
+
+
+def test_a_thread_without_a_title_slug_links_with_the_placeholder_slug():
+    [t] = parse_threads(alles_page(thread_json(5, titleSlug="")))
+    assert t.link == f"https://www.mydealz.de/deals/{PLACEHOLDER_SLUG}-5"
 
 
 def test_a_page_without_threads_yields_an_empty_list():
@@ -140,7 +150,7 @@ def test_a_thread_page_gives_the_fresh_thread_and_its_description(
     assert t.thread_id == "2889135" and t.title.startswith("Der Spurenfinder")
     assert t.price == 4.09 and not t.is_expired and not t.is_gone
     assert description.startswith("Für 4,09 €")
-    assert t.main_image is not None and t.link.endswith("/share-deal/2889135")
+    assert t.main_image is not None and t.link == "https://www.mydealz.de/deals/der-spurenfinder-buch-2889135"
 
 
 def test_an_expired_thread_page_says_so(fixture_text: Callable[[str], str]):

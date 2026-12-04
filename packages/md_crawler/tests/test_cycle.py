@@ -49,7 +49,7 @@ def test_a_first_start_records_silently_and_a_later_thread_is_posted(
     site.threads = [thread_json(3), *site.threads]
     cycle(site, store, poster)
     [only] = tg.sent  # only the new Thread
-    assert only.media[0]["caption"].endswith("/share-deal/3")
+    assert only.media[0]["caption"].endswith("/deals/deal-3-3")
 
 
 def test_backfill_posts_the_current_matches_on_first_start_oldest_first(
@@ -151,7 +151,7 @@ def test_a_post_has_the_main_image_and_the_caption_details(
         "Temperatur: 142°\n"
         "Gruppe: Elektronik\n"
         "Gutscheincode: SPAR10\n"
-        "https://www.mydealz.de/share-deal/7"
+        "https://www.mydealz.de/deals/deal-7-7"
     )
 
 
@@ -164,7 +164,7 @@ def test_a_free_deal_without_old_price_or_voucher_has_a_lean_caption(
     )]
     cycle(site, store, poster, watch(backfill=True))
     assert tg.sent[0].media[0]["caption"] == (
-        "Gratis\nGratis\nVersand: kostenlos\nTemperatur: -3°\nhttps://www.mydealz.de/share-deal/8"
+        "Gratis\nGratis\nVersand: kostenlos\nTemperatur: -3°\nhttps://www.mydealz.de/deals/deal-8-8"
     )
 
 
@@ -176,7 +176,7 @@ def test_a_thread_without_image_is_posted_as_text_only(
     cycle(site, store, poster, watch(backfill=True, rules={"types": frozenset({"discussion"})}))
     [req] = tg.sent
     assert req.method == "sendMessage"
-    assert req.text == "Frage\nTemperatur: 42°\nGruppe: Elektronik\nhttps://www.mydealz.de/share-deal/9"
+    assert req.text == "Frage\nTemperatur: 42°\nGruppe: Elektronik\nhttps://www.mydealz.de/deals/deal-9-9"
     assert tg.image_requests == []
 
 
@@ -239,7 +239,7 @@ def test_one_failing_post_does_not_block_the_others_in_the_cycle(
     site.threads = [thread_json(4), thread_json(3), thread_json(2), *site.threads]
     tg.tg_script = lambda rec, n: (
         httpx.Response(400, json={"ok": False, "description": "boom"})
-        if rec.method == "sendMediaGroup" and "/share-deal/3" in rec.media[0]["caption"]
+        if rec.method == "sendMediaGroup" and "/deals/deal-3-3" in rec.media[0]["caption"]
         else None
     )
     report = cycle(site, store, poster, watch())
@@ -599,7 +599,7 @@ def page_numbers(site: FakeMydealz) -> list[str]:
 
 
 def posted_ids(tg: FakeTelegram) -> list[str]:
-    return [r.media[0]["caption"].rsplit("/", 1)[1] for r in tg.sent if r.media]
+    return [r.media[0]["caption"].rsplit("-", 1)[1] for r in tg.sent if r.media]
 
 
 def test_a_thread_below_min_temperature_is_posted_once_when_it_is_hot_later(

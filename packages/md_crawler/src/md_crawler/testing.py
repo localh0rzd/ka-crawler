@@ -23,7 +23,6 @@ def thread_json(thread_id: int, title: str = "Ein Deal", **over: Any) -> dict[st
         "mainImage": {"path": "threads/raw/abc12", "name": f"{thread_id}_1", "ext": "raw"},
         "voucherCode": "", "isLocal": False, "selectedLocations": {"isNational": True},
         "listCardDescription": "Teaser",
-        "shareableLink": f"https://www.mydealz.de/share-deal/{thread_id}",
     }
     return {**base, **over}
 

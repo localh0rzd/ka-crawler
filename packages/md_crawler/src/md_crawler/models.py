@@ -7,6 +7,19 @@ from enum import StrEnum
 
 BASE_URL = "https://www.mydealz.de"
 
+# The site ignores a wrong slug (301 to the canonical address) but answers 410, as if the Thread
+# were deleted, for `/deals/<id>` without a slug, even for a live Thread. So the slug must never be
+# empty: a Thread with no known slug is asked for with this placeholder.
+PLACEHOLDER_SLUG = "x"
+
+
+def thread_page_url(thread_id: str, slug: str | None = None) -> str:
+    """The Thread's address `/deals/<slug>-<id>`: the page requested directly and the link posted
+    to Telegram (the `/share-deal/<id>` link redirects through a third-party tracker). A wrong
+    or placeholder slug is redirected by the site to the canonical one; an empty slug is
+    replaced, see `PLACEHOLDER_SLUG`."""
+    return f"{BASE_URL}/deals/{slug or PLACEHOLDER_SLUG}-{thread_id}"
+
 
 class ThreadType(StrEnum):
     """What kind of Thread it is; the value is the name used in a Watch's `types`."""

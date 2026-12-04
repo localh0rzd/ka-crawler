@@ -4,8 +4,8 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Round-trip test: export → parse with the config parser → equal Watches and settings
-- [ ] README: `/export` as the backup
-- [ ] No deprecated libraries or APIs
+- [x] Round-trip test: export → parse with the config parser → equal Watches and settings
+- [x] README: `/export` as the backup
+- [x] No deprecated libraries or APIs

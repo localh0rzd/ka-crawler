@@ -89,7 +89,7 @@ unescaped) as a follow-up message, or in the comment thread in comments mode, ex
 Kleinanzeigen.
 
 **Downtime and Threads that get hot later.** Besides page 1 of `/alles` the Source reads `/hot`
-page 1 every cycle, and it stores every Thread it sees with the fresh data from the page. A
+page 1 every cycle (only if some Watch has `min_temperature`; otherwise it is skipped), and it stores every Thread it sees with the fresh data from the page. A
 Thread is judged against each Watch again whenever it is seen and that Watch has not posted it
 (or recorded it silently, or turned it down on the `match` rule), so a Thread that was at 10 degrees
 when it appeared and is later at 200 on `/hot` is posted then, once, if the Watch has

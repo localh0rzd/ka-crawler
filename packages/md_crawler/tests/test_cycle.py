@@ -214,11 +214,21 @@ def test_one_cycle_reads_alles_page_1_and_hot_once(
     site: FakeMydealz, store: Store, poster: Poster
 ):
     site.threads = [thread_json(1)]
-    cycle(site, store, poster)  # first start: silent, so no Thread page either
-    # plus /hot, which is read every cycle (the redirect to /trending is followed)
+    cycle(site, store, poster, watch(**HOT))  # first start: silent, so no Thread page either
+    # plus /hot, read because a Watch has min_temperature (the redirect to /trending is followed)
     assert [str(r.url) for r in site.list_requests] == [
         "https://www.mydealz.de/alles", "https://www.mydealz.de/hot"]
     assert "Mozilla" in site.requests[0].headers["user-agent"]
+
+
+def test_hot_is_not_requested_when_no_watch_has_min_temperature(
+    site: FakeMydealz, store: Store, poster: Poster
+):
+    site.threads = [thread_json(1)]
+    clock = FakeClock()
+    cycle(site, store, poster, watch(), clock=clock)
+    assert [str(r.url) for r in site.list_requests] == ["https://www.mydealz.de/alles"]
+    assert clock.sleeps == []  # no polite pause for a /hot read that does not happen
 
 
 def test_one_failing_post_does_not_block_the_others_in_the_cycle(
@@ -297,8 +307,9 @@ def test_group_names_are_not_checked_on_a_fresh_install(
 ADMIN = 99
 
 
-def failing_cycle(site: FakeMydealz, store: Store, poster: Poster, state: MdState, clock: FakeClock):
-    return run_cycle(Config((watch(),), admin_chat_id=ADMIN), store, site.client, poster=poster,
+def failing_cycle(site: FakeMydealz, store: Store, poster: Poster, state: MdState, clock: FakeClock,
+                  w: Watch | None = None):
+    return run_cycle(Config((w or watch(),), admin_chat_id=ADMIN), store, site.client, poster=poster,
                      state=state, clock=clock, sleep=clock.sleep)
 
 
@@ -514,8 +525,11 @@ def test_thread_page_requests_are_preceded_by_a_polite_delay(
     site.threads = [thread_json(1), thread_json(2), thread_json(3), thread_json(100)]
     clock = FakeClock()
     cycle(site, store, poster, clock=clock)
-    # three Thread pages and /hot
-    assert len(clock.sleeps) == 4 and all(2.0 <= s <= 5.0 for s in clock.sleeps)
+    assert len(clock.sleeps) == 3  # three Thread pages, no /hot (no Watch has min_temperature)
+    clock.sleeps.clear()
+    site.threads = [thread_json(4), thread_json(5), thread_json(100)]
+    cycle(site, store, poster, watch(**WARM), clock=clock)
+    assert len(clock.sleeps) == 3  # two Thread pages and /hot and all(2.0 <= s <= 5.0 for s in clock.sleeps)
 
 
 def test_a_blocked_thread_page_is_retried_next_cycle_stops_the_cycle_and_backs_off(
@@ -576,6 +590,7 @@ def test_a_thread_page_without_a_description_is_a_layout_change_and_warns_the_ad
 # --- paging after downtime, and late temperature via /hot ---
 
 HOT = {"rules": {"min_temperature": 100}}
+WARM = {"rules": {"min_temperature": -1000}}  # a min_temperature every Thread passes
 
 
 def page_numbers(site: FakeMydealz) -> list[str]:
@@ -678,7 +693,7 @@ def test_a_backfill_watch_that_never_ran_posts_hot_threads_too(
 ):
     site.threads = [thread_json(1)]
     site.hot_threads = [thread_json(2, temperature=500)]
-    cycle(site, store, poster, watch(backfill=True))
+    cycle(site, store, poster, watch(backfill=True, **WARM))
     assert sorted(posted_ids(tg)) == ["1", "2"]
 
 
@@ -781,10 +796,11 @@ def test_a_block_on_an_older_page_backs_off_but_still_handles_what_was_read(
 def test_a_failing_hot_page_is_reported_and_the_rest_of_the_cycle_goes_on(
     site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
 ):
-    seed(site, store, poster)
+    w = watch(**WARM)
+    seed(site, store, poster, w)
     site.threads = [thread_json(1), thread_json(100)]
     site.hot_status = 500
-    report = cycle(site, store, poster)
+    report = cycle(site, store, poster, w)
     assert report.errors and report.retry_after is None
     assert posted_ids(tg) == ["1"]
 
@@ -792,10 +808,11 @@ def test_a_failing_hot_page_is_reported_and_the_rest_of_the_cycle_goes_on(
 def test_a_persistent_block_on_hot_backs_off_exponentially(
     site: FakeMydealz, store: Store, poster: Poster
 ):
-    seed(site, store, poster)
+    w = watch(**HOT)
+    seed(site, store, poster, w)
     site.hot_status = 429
     state, clock = MdState(), FakeClock()
-    delays = [failing_cycle(site, store, poster, state, clock).retry_after for _ in range(4)]
+    delays = [failing_cycle(site, store, poster, state, clock, w).retry_after for _ in range(4)]
     assert delays == [backoff_delay(n) for n in (1, 2, 3, 4)]
 
 
@@ -815,16 +832,17 @@ def test_a_persistent_block_on_an_older_alles_page_backs_off_exponentially(
 def test_a_block_on_hot_followed_by_a_clean_cycle_starts_over(
     site: FakeMydealz, store: Store, poster: Poster
 ):
-    seed(site, store, poster)
+    w = watch(**HOT)
+    seed(site, store, poster, w)
     state, clock = MdState(), FakeClock()
     site.hot_status = 429
-    failing_cycle(site, store, poster, state, clock)
-    failing_cycle(site, store, poster, state, clock)
+    failing_cycle(site, store, poster, state, clock, w)
+    failing_cycle(site, store, poster, state, clock, w)
     site.hot_status = 200
-    assert failing_cycle(site, store, poster, state, clock).retry_after is None
+    assert failing_cycle(site, store, poster, state, clock, w).retry_after is None
     assert state.failures == 0
     site.hot_status = 429
-    assert failing_cycle(site, store, poster, state, clock).retry_after == backoff_delay(1)
+    assert failing_cycle(site, store, poster, state, clock, w).retry_after == backoff_delay(1)
 
 
 def test_an_expired_thread_that_gets_hot_later_is_not_posted(

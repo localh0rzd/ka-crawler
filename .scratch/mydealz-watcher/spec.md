@@ -66,7 +66,7 @@ To verify during implementation: page 2 URL of `/alles`, the image URL built fro
 
 24. As a user, I want `/alles` page 1 polled every `mydealz.interval` (default 2 min, ±20 % jitter).
 25. As a user, I want the poll to page further (at most 5 pages, with polite delays) when page 1 contains no Thread already known, so that nothing is missed after downtime; hitting the limit logs a warning.
-26. As a user, I want `/hot` page 1 read each cycle too, and every Thread seen on any page read re-evaluated with its fresh list data while it has not been posted for that Watch, so that a Deal that gets hot later still reaches me through `min_temperature`.
+26. As a user, I want `/hot` page 1 read each cycle too (later narrowed: only while some Watch has `min_temperature`), and every Thread seen on any page read re-evaluated with its fresh list data while it has not been posted for that Watch, so that a Deal that gets hot later still reaches me through `min_temperature`.
 27. As a user, I want the Thread page fetched only for Threads that pass every rule that does not need the description, and only once per Thread per cycle, so that requests stay low.
 28. As a user, I want a page that loads but yields 0 Threads treated as a layout change, and HTTP 403/429 or a real challenge page treated as a block with exponential backoff.
 

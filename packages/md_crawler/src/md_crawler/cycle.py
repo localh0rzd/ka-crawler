@@ -98,7 +98,7 @@ def run_cycle(
 
     When page 1 holds no Thread that is already stored (downtime), further `/alles` pages are read
     until one does, at most `MAX_PAGES` (reaching the limit logs a warning); nothing is paged on
-    an empty store, where there is nothing to catch up. `/hot` page 1 is read every cycle too.
+    an empty store, where there is nothing to catch up. `/hot` page 1 is read too, but only when some Watch has `min_temperature`.
     Every Thread seen on any of these pages is stored with its fresh list data and judged again
     for every Watch that has not made a final decision about it (posted, recorded silently, or
     turned it down on `match`), so a Thread that gets hot later is posted then. Oldest first.
@@ -153,7 +153,13 @@ def run_cycle(
     if store.thread_count() and not any(store.knows_thread(t.thread_id) for t in threads):
         more, blocked = _page_down(client, store, report, state, warner, failures_before)
         batches += more
-    hot, hot_blocked = (None, True) if blocked else _read_hot(client, report, state, warner, failures_before)
+    wants_hot = any(w.min_temperature is not None for w in config.watches)
+    if blocked:
+        hot, hot_blocked = None, True
+    elif wants_hot:
+        hot, hot_blocked = _read_hot(client, report, state, warner, failures_before)
+    else:
+        hot, hot_blocked = None, False
     blocked = blocked or hot_blocked
     ordered: list[Thread] = []  # oldest first, so a chat reads chronologically
     seen_ids: set[str] = set()

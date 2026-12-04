@@ -83,6 +83,11 @@ class TelegramHub:
         with self._exclusive():
             self._poster.send_document(chat_id, filename, content, caption)
 
+    def download_file(self, file_id: str) -> bytes:
+        """A file a user sent to the bot (two quick requests, with the lock held)."""
+        with self._exclusive():
+            return self._poster.download_file(file_id)
+
     def answer_callback(self, query_id: str, text: str | None = None) -> None:
         with self._exclusive():
             self._poster.answer_callback(query_id, text)

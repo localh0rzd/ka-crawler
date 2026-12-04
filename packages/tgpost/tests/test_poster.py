@@ -329,3 +329,19 @@ def test_the_poster_sends_messages_with_buttons_documents_and_answers_callbacks(
     assert doc.fields["caption"] == "cap" and doc.chat_id == str(CHAT)
     assert ans.method == "answerCallbackQuery" and body(ans) == {
         "callback_query_id": "q9", "text": "done"}
+
+
+def test_a_file_sent_to_the_bot_is_downloaded(poster: Poster, tg: FakeTelegram):
+    file_id = tg.send_file("f1", "w.yaml", b"name: x\n")
+    assert poster.download_file(file_id) == b"name: x\n"
+
+
+def test_a_file_over_the_limit_is_refused_before_it_is_fetched(poster: Poster, tg: FakeTelegram):
+    file_id = tg.send_file("f2", "big.yaml", b"x" * 100)
+    with pytest.raises(TelegramError, match="too large"):
+        poster.download_file(file_id, max_bytes=10)
+
+
+def test_a_file_telegram_does_not_know_is_a_telegram_error(poster: Poster, tg: FakeTelegram):
+    with pytest.raises(TelegramError):
+        poster.download_file("nope")

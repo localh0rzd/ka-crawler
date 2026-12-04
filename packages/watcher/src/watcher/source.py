@@ -73,6 +73,15 @@ class SourceControl(Protocol):
         `ConfigError`."""
         ...
 
+    def check_watch(self, source: str, section: Mapping[str, Any], name: str) -> list[str]:
+        """Everything startup checks about the Watch `name` of `section` (a section that holds
+        it, validated or not): the parser, then the network checks that apply (places and
+        categories through the Source's own client, the bot's rights in a chat not in use yet).
+        Runs in the caller's thread, holds the Telegram lock only for a moment. Raises
+        `ConfigError` with a message for the user; returns what to tell them about the result
+        (e.g. `Leipzig → 4233 (Leipzig - Sachsen)`, `chat -100123 OK`)."""
+        ...
+
 
 class SourceSession(Protocol):
     """One run of a Source inside its thread (a restart after a crash opens a new one)."""
@@ -129,6 +138,16 @@ class Source(Protocol):
         resolve places). Raises `ConfigError` for a problem the user must fix. Runs before the
         Orchestrator opens the Telegram tables, so a state file from before them can be
         migrated first."""
+        ...
+
+    def check_watch(
+        self, section: Mapping[str, Any], name: str, sleep: Callable[[float], None]
+    ) -> list[str]:
+        """The Source's own checks of one Watch of `section`: parse it, resolve what needs the
+        site. Called from the Admin chat's thread, on the running Source when there is one
+        (then the check shares its client and its back-off: a Source the site blocks refuses),
+        else on a Source built for the purpose (then closed). Raises `ConfigError`; returns the
+        result lines."""
         ...
 
     def open(self, ctx: SourceContext) -> SourceSession:

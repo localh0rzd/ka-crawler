@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import math
 import random
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -19,8 +21,9 @@ from ka_crawler.location import resolve_locations
 from ka_crawler.posting import SOURCE, chat_uses, photo_download_url
 from ka_crawler.store import Store
 from tgpost import ChatUse
+from watchconfig import ConfigError
 
-from .source import Change, Heart, SourceContext, SourceSession
+from .source import Change, Heart, Reseed, SourceContext, SourceSession
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +42,7 @@ class KleinanzeigenSource:
         self._transport = transport
         self._http: httpx.Client | None = None
         self._ka: KaClient | None = None
+        self._client_lock = threading.Lock()  # `prepare` and an Admin chat check may race
         self._state = RuntimeState()  # survives a restart: back-off and next-due times
         self._rng = random.Random()
 
@@ -62,9 +66,44 @@ class KleinanzeigenSource:
         self._config = self._resolve(self._ka, self._parse(section))
         return self._config
 
+    def _ensure_client(self, sleep: Callable[[float], None]) -> KaClient:
+        with self._client_lock:
+            if self._ka is None:
+                self._http = self._client()
+                self._ka = KaClient(self._http, sleep)  # one politeness state for the whole run
+            return self._ka
+
+    def check_watch(
+        self, section: Mapping[str, Any], name: str, sleep: Callable[[float], None]
+    ) -> list[str]:
+        if self._parse is None:
+            raise RuntimeError("this Source was built without a parser and cannot check Watches")
+        parsed = self._parse(section)
+        search = next((s for s in parsed.searches if s.name == name), None)
+        if search is None:
+            raise ConfigError(f"search '{name}' is not in the section")
+        # The Source thread owns the back-off: while it backs off after a block, the site is not
+        # asked for anything more, and neither does a check.
+        if any(st.failures for st in list(self._state.searches.values())):
+            raise ConfigError(
+                "Kleinanzeigen is blocking requests at the moment and the Source is backing "
+                "off; the location and category checks would only make that worse. Try again "
+                "later.")
+        resolved = self._resolve(
+            self._ensure_client(sleep), dataclasses.replace(parsed, searches=(search,))
+        ).searches[0]
+        lines = []
+        if search.location is not None and search.location_id is None:
+            lines.append(f"{search.location} → {resolved.location_id} ({resolved.location_label})")
+        elif search.location_id is not None:
+            lines.append(f"location id {search.location_id}")
+        if search.categories.include or search.categories.exclude:
+            lines.append("category ids OK")
+        return lines
+
     def prepare(self, db_path: Path, sleep: Callable[[float], None]) -> None:
-        self._http = self._client()
-        self._ka = KaClient(self._http, sleep)  # one politeness state for the whole run
+        self._ensure_client(sleep)
+        assert self._ka is not None
         self._config = self._resolve(self._ka)
         Store(db_path).close()  # create / migrate the tables before any thread uses them
 
@@ -105,7 +144,23 @@ class _Session:
     def apply_changes(self, section: Mapping[str, Any], changes: Sequence[Change]) -> None:
         self._config = self._source.reload(section)
         for change in changes:
-            log.warning("kleinanzeigen: %r is not supported yet", change)
+            if isinstance(change, Reseed):
+                self._reseed(change.watch)
+            else:
+                log.warning("kleinanzeigen: %r is not supported yet", change)
+
+    def _reseed(self, name: str) -> None:
+        """Seed the search silently again at its next scan, like a first run."""
+        self._store.reseed(name)
+        self._state.quiet.add(name)
+        self._wake(name)
+
+    def _wake(self, name: str) -> None:
+        """Scan the search at the next turn instead of at its schedule (not while the site
+        blocks it: the back-off stands)."""
+        st = self._state.for_search(name)
+        if st.failures == 0:
+            st.next_due = 0.0
 
     def apply_hearts(self, hearts: Sequence[Heart]) -> None:
         for heart in hearts:

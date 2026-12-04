@@ -54,6 +54,7 @@ class RuntimeState:
 
     searches: dict[str, SearchState] = field(default_factory=dict)
     last_warning: dict[str, float] = field(default_factory=dict)
+    quiet: set[str] = field(default_factory=set)  # seed these searches silently, `backfill` or not
 
     def for_search(self, name: str) -> SearchState:
         return self.searches.setdefault(name, SearchState())
@@ -214,6 +215,7 @@ class _Runner:
         if not page.stubs:
             if page.no_results:
                 self.store.mark_seeded(search.name)
+                self.state.quiet.discard(search.name)
                 return True
             self.warn(
                 "layout",
@@ -236,14 +238,16 @@ class _Runner:
             self._read_until_known(search, page.stubs, stubs, report)
         report.seen = len(stubs)
 
-        if seeding and not search.backfill:
+        if seeding and (not search.backfill or search.name in self.state.quiet):
             for stub in stubs:
-                self.store.save(
-                    search.name, stub.ad_id,
-                    teaser_hash=_hash(stub.title, stub.teaser),
-                    desc_hash=None, matched=None, notified=False,
-                )
+                if self.store.get(search.name, stub.ad_id) is None:  # a Hearted listing keeps its record
+                    self.store.save(
+                        search.name, stub.ad_id,
+                        teaser_hash=_hash(stub.title, stub.teaser),
+                        desc_hash=None, matched=None, notified=False,
+                    )
             self.store.mark_seeded(search.name)
+            self.state.quiet.discard(search.name)
             log.info("search %s: seeded %d listings silently", search.name, len(stubs))
             return True
 
@@ -260,6 +264,7 @@ class _Runner:
                 log.warning("search %s: %s", search.name, exc)
         if seeding:
             self.store.mark_seeded(search.name)
+            self.state.quiet.discard(search.name)
         return ok
 
     def _tail_is_known(self, search: Search, page_stubs: Sequence[ListingStub]) -> bool:

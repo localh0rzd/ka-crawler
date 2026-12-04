@@ -860,3 +860,22 @@ def test_an_expired_thread_that_gets_hot_later_is_not_posted(
     site.hot_threads = [thread_json(1, temperature=300)]  # reactivated: it counts again
     cycle(site, store, poster, w)
     assert posted_ids(tg) == ["1"]
+
+
+def test_a_reseeded_watch_records_what_is_online_silently_and_never_reposts(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    site.threads = [thread_json(1)]
+    cycle(site, store, poster, watch(backfill=True))
+    assert len(tg.sent) == 1
+    site.threads = [thread_json(2), thread_json(1)]
+    store.reseed("all")
+    state = MdState()
+    state.quiet.add("all")
+    run_cycle(Config((watch(backfill=True),)), store, site.client, poster=poster,
+              sleep=FakeClock().sleep, state=state)
+    assert len(tg.sent) == 1 and not state.quiet  # no backfill after a reseed, and Thread 1 stays posted once
+    site.threads = [thread_json(3), *site.threads]
+    cycle(site, store, poster, watch(backfill=True))
+    [_, new] = tg.sent  # only what appears afterwards
+    assert new.media[0]["caption"].endswith("/deals/deal-3-3")

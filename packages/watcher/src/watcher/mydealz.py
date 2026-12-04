@@ -17,8 +17,9 @@ from md_crawler.cycle import MdState, run_cycle, run_recheck
 from md_crawler.posting import SOURCE, chat_uses
 from md_crawler.store import Store
 from tgpost import ChatUse
+from watchconfig import ConfigError
 
-from .source import Change, Heart, SourceContext, SourceSession
+from .source import Change, Heart, Reseed, SourceContext, SourceSession
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +68,18 @@ class MydealzSource:
         if self._http is not None:
             self._http.close()
 
+    def check_watch(
+        self, section: Mapping[str, Any], name: str, sleep: Callable[[float], None]
+    ) -> list[str]:
+        """Nothing here needs the site: the parser is the whole check (chats are the
+        Orchestrator's)."""
+        if self._parse is None:
+            raise RuntimeError("this Source was built without a parser and cannot check Watches")
+        parsed = self._parse(section)
+        if not any(w.name == name for w in parsed.watches):
+            raise ConfigError(f"watch '{name}' is not in the section")
+        return []
+
     def reload(self, section: Mapping[str, Any]) -> Config:
         """The configuration of a changed section; from now on also what new sessions start
         with. Raises `ConfigError` and leaves the old one when the section is invalid."""
@@ -114,7 +127,17 @@ class _Session:
     def apply_changes(self, section: Mapping[str, Any], changes: Sequence[Change]) -> None:
         self._config = self._source.reload(section)  # e.g. a new interval: used by the next poll
         for change in changes:
-            log.warning("mydealz: %r is not supported yet", change)
+            if isinstance(change, Reseed):
+                self._store.reseed(change.watch)  # the next poll records the Threads silently
+                self._schedule.state.quiet.add(change.watch)
+                self._wake()
+            else:
+                log.warning("mydealz: %r is not supported yet", change)
+
+    def _wake(self) -> None:
+        """Poll at the next turn instead of at the interval (not while the site blocks us)."""
+        if self._schedule.state.failures == 0:
+            self._schedule.next_due = 0.0
 
     def poll(self) -> None:
         cfg = self._config

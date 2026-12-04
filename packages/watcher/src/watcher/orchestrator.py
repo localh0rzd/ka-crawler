@@ -12,7 +12,14 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from tgpost import WARNING_INTERVAL, PostStore, TelegramError, check_telegram
+from tgpost import (
+    WARNING_INTERVAL,
+    ChatLookupError,
+    PostStore,
+    TelegramConfigError,
+    TelegramError,
+    check_telegram,
+)
 from watchconfig import ConfigError
 
 from .adminchat import Dispatcher
@@ -232,6 +239,58 @@ class Orchestrator:
     def check_section(self, source: str, section: Mapping[str, Any]) -> None:
         if self._builder is not None:
             self._builder(source, section)  # parsing is all it does: no I/O until prepare()
+
+    def check_watch(self, source: str, section: Mapping[str, Any], name: str) -> list[str]:
+        """Parse the Watch, then the network checks, in the calling (listener) thread. The
+        Source's own checks go through the running Source (its client, its back-off); the
+        chat check talks to Telegram directly and takes the hub lock only for `discover`."""
+        if self._builder is None or self._hub is None:
+            return []
+        built = self._builder(source, section)  # parses: raises ConfigError
+        with self._runners_lock:
+            runner = self._runners.get(source)
+        live = runner.source if runner is not None else None
+        try:
+            lines = (live or built).check_watch(section, name, self._sleep)
+            lines += self._check_chats(built, source)
+        finally:
+            self._discard(built)
+        return lines
+
+    def _check_chats(self, built: Source, source: str) -> list[str]:
+        in_use = {str(self._admin)}
+        with WatchStore(self._db_path) as store:
+            stored = store.all_sections()
+        for src, stored_section in stored.items():
+            try:
+                in_use |= {str(u.chat_id) for u in self._builder_uses(src, stored_section)}
+            except ConfigError:
+                continue  # already broken in the store; not this Watch's problem
+        new = [u for u in built.chat_uses() if u.target and str(u.chat_id) not in in_use]
+        if not new:
+            return []
+        try:
+            check_telegram(self._token, new, self._http, self._sleep)
+            assert self._hub is not None
+            self._hub.discover(u.chat_id for u in new)
+        except (TelegramConfigError, ChatLookupError) as exc:
+            raise ConfigError(str(exc)) from exc
+        return [f"chat {u.chat_id} OK" for u in new]
+
+    def _builder_uses(self, source: str, section: Mapping[str, Any]) -> Sequence[Any]:
+        assert self._builder is not None
+        built = self._builder(source, section)
+        try:
+            return built.chat_uses()
+        finally:
+            self._discard(built)
+
+    def _discard(self, built: Source) -> None:
+        """Close a Source that was built only to look at it (never one that runs)."""
+        with self._runners_lock:
+            running = any(r.source is built for r in self._runners.values())
+        if not running and built not in self._sources:
+            built.close()
 
     # ---- one Source thread -------------------------------------------------------------------
     def _run_source(self, runner: _Runner) -> None:

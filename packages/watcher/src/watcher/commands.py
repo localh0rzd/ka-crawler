@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import yaml
+from tgpost import TelegramError
 from watchconfig import ConfigError
 
 from .adminchat import (
@@ -18,7 +19,8 @@ from .adminchat import (
     watch_token,
     watch_yaml,
 )
-from .watchstore import WATCH_KEYS
+from .source import Reseed
+from .watchstore import FETCH_KEYS, WATCH_KEYS
 
 EXPORT_FILENAME = "watcher-config.yaml"
 
@@ -135,7 +137,158 @@ def build_dispatcher() -> Dispatcher:
             caption += f" Switched off: {', '.join(off)} (importing switches it on)."
         ctx.send_file(EXPORT_FILENAME, export_document(sections).encode(), caption)
 
+    # ---- /add and /edit ------------------------------------------------------------------------
+    @d.command("add", "add a Watch: /add <source> and a YAML block or attached .yaml file")
+    def _add(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
+        words = args.split(None, 1)
+        source, block = (words[0], words[1] if len(words) > 1 else "") if words else ("", "")
+        if source not in WATCH_KEYS:
+            ctx.say(f"Usage: /add <source> with <source> one of {', '.join(WATCH_KEYS)}, then "
+                    "the Watch as YAML (one entry of the config's list) in the same message, "
+                    "or as an attached .yaml file with /add <source> as its caption.")
+            return
+        watch = _read_watch(ctx, block, message, "Not added")
+        if watch is None:
+            return
+        name = watch["name"]
+        if any(w["name"] == name for w in _watches(ctx, source)):
+            ctx.say(f"Not added: there is already a Watch '{name}' in "
+                    f"{SOURCE_TITLES.get(source, source)}. Use /edit {name} to change it.")
+            return
+        lines = _check(ctx, source, watch, "Not added")
+        if lines is None:
+            return
+        ctx.store.upsert_watch(source, watch)
+        ctx.control.changed(source)
+        ctx.say(f"Added '{name}'. {_when(ctx, source)}\nIt starts like a first run: "
+                + ("it posts the current matches (backfill)." if watch.get("backfill")
+                   else "the current items are only recorded, nothing is posted for them.")
+                + _result(lines))
+
+    @d.command("edit", "change a Watch: /edit <name>, then send the changed YAML")
+    def _edit(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
+        head, _, block = args.partition("\n")
+        found = _find_by_name(ctx, head.strip())
+        if isinstance(found, str):
+            ctx.say(found)
+            return
+        source, old = found
+        name = old["name"]
+        title = SOURCE_TITLES.get(source, source)
+        if not block.strip() and "document" not in message:
+            ctx.say(f"{title} Watch '{name}', as it is now:\n<pre>{html.escape(watch_yaml(old))}"
+                    f"</pre>\nTo change it, send /edit {name} with the complete new YAML "
+                    "underneath (or attached as a .yaml file). The name cannot be changed; "
+                    "/rename does that.", html_text=True)
+            return
+        new = _read_watch(ctx, block, message, "Not changed")
+        if new is None:
+            return
+        if new["name"] != name:
+            ctx.say(f"Not changed: the name cannot be changed here (it is '{name}', the YAML "
+                    f"says '{new['name']}'). /rename moves a Watch to a new name.")
+            return
+        if new == old:
+            ctx.say("Nothing changed: that is the Watch as it is.")
+            return
+        lines = _check(ctx, source, new, "Not changed")
+        if lines is None:
+            return
+        fetch = [k for k in FETCH_KEYS[source] if old.get(k) != new.get(k)]
+        ctx.store.upsert_watch(source, new)
+        if fetch:
+            ctx.control.changed(source, Reseed(name))
+        else:
+            ctx.control.changed(source)
+        what = (f"{', '.join(fetch)} changed, so '{name}' is seeded again silently, like a first "
+                "run: what is online now is recorded without a Post." if fetch else
+                "Items already seen are not judged again; the new rules apply to new items.")
+        ctx.say(f"Changed '{name}'. {_when(ctx, source)}\n{what}{_result(lines)}")
+
     return d
+
+
+def _watches(ctx: AdminContext, source: str) -> list[Mapping[str, Any]]:
+    return list(ctx.store.all_sections().get(source, {}).get(WATCH_KEYS[source], []))
+
+
+def _find_by_name(ctx: AdminContext, text: str) -> tuple[str, Mapping[str, Any]] | str:
+    """The Watch `text` names (`name` or `source name`), or what to tell the user."""
+    if not text:
+        return "Usage: /edit <name>. /list shows the Watches."
+    words = text.split(None, 1)
+    wanted = [(None, text)] + ([(words[0], words[1])] if words[0] in WATCH_KEYS and len(words) > 1
+                               else [])
+    for only, name in wanted:
+        hits = [(src, w) for src in WATCH_KEYS if only in (None, src)
+                for w in _watches(ctx, src) if w["name"] == name]
+        if len(hits) > 1:
+            return (f"'{name}' exists in several Sources; say which: /edit <source> {name} "
+                    f"with <source> one of {', '.join(WATCH_KEYS)}.")
+        if hits:
+            return hits[0]
+    return f"There is no Watch '{text}'. /list shows the Watches."
+
+
+def _read_watch(
+    ctx: AdminContext, block: str, message: Mapping[str, Any], refusal: str
+) -> dict[str, Any] | None:
+    """The Watch the message carries (YAML underneath or an attached file), or None after
+    telling the user why not. A one-element list is accepted, as in the config file."""
+    text = block
+    document = message.get("document")
+    if not text.strip() and document:
+        name = str(document.get("file_name", ""))
+        if not name.lower().endswith((".yaml", ".yml")):
+            ctx.say(f"{refusal}: the attached file '{name}' is not a .yaml file.")
+            return None
+        try:
+            text = ctx.hub.download_file(str(document["file_id"])).decode()
+        except (TelegramError, UnicodeDecodeError, KeyError) as exc:
+            ctx.say(f"{refusal}: could not read the attached file ({exc}).")
+            return None
+    if not text.strip():
+        ctx.say(f"{refusal}: no YAML. Send the Watch as a YAML block under the command, or "
+                "as an attached .yaml file.")
+        return None
+    try:
+        loaded = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        ctx.say(f"{refusal}: that is not valid YAML ({exc}).")
+        return None
+    if isinstance(loaded, list) and len(loaded) == 1:
+        loaded = loaded[0]
+    if not isinstance(loaded, dict):
+        ctx.say(f"{refusal}: expected one Watch as key: value lines, like one entry of the "
+                "config's list.")
+        return None
+    if not isinstance(loaded.get("name"), str) or not loaded["name"].strip():
+        ctx.say(f"{refusal}: the Watch needs a 'name'.")
+        return None
+    return loaded
+
+
+def _check(
+    ctx: AdminContext, source: str, watch: Mapping[str, Any], refusal: str
+) -> list[str] | None:
+    """The parser and the network checks; None after telling the user what failed."""
+    try:
+        return ctx.control.check_watch(source, {WATCH_KEYS[source]: [dict(watch)]}, watch["name"])
+    except ConfigError as exc:
+        ctx.say(f"{refusal}: {exc}")
+        return None
+
+
+def _when(ctx: AdminContext, source: str) -> str:
+    title = SOURCE_TITLES.get(source, source)
+    if not ctx.store.is_enabled(source):
+        return f"{title} is switched off; switch it on in /list for this to take effect."
+    return ("It applies at the next cycle." if ctx.control.is_running(source)
+            else f"{title} starts now.")
+
+
+def _result(lines: Sequence[str]) -> str:
+    return "\nChecked: " + "; ".join(lines) + "." if lines else ""
 
 
 def export_document(sections: Mapping[str, Mapping[str, Any]]) -> str:

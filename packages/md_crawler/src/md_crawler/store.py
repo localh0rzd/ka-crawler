@@ -111,6 +111,14 @@ class Store:
         )
         self._db.commit()
 
+    def reseed(self, watch_name: str) -> None:
+        """Forget what the Watch has decided, so its next cycle seeds it again like a first run.
+        The Threads it posted keep their record: they are not posted again."""
+        self._db.execute("DELETE FROM md_watches WHERE watch_name = ?", (watch_name,))
+        self._db.execute(
+            "DELETE FROM md_thread_watch WHERE watch_name = ? AND notified = 0", (watch_name,))
+        self._db.commit()
+
     def knows_thread(self, thread_id: str) -> bool:
         """The Thread was seen on some page before."""
         return self._db.execute(

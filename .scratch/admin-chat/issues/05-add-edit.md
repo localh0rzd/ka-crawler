@@ -4,9 +4,9 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: invalid YAML and each network check failing leave the database unchanged; add takes effect next cycle; fetch change re-seeds without posting; filter change does not re-judge seen items; name change in `/edit` rejected; duplicate name rejected
-- [ ] Location lookup and category tree requests go through the Kleinanzeigen Source's client and back-off (a blocked Source rejects the change with a clear message)
-- [ ] README: `/add` and `/edit` with an example
-- [ ] No deprecated libraries or APIs
+- [x] Tests: invalid YAML and each network check failing leave the database unchanged; add takes effect next cycle; fetch change re-seeds without posting; filter change does not re-judge seen items; name change in `/edit` rejected; duplicate name rejected
+- [x] Location lookup and category tree requests go through the Kleinanzeigen Source's client and back-off (a blocked Source rejects the change with a clear message)
+- [x] README: `/add` and `/edit` with an example
+- [x] No deprecated libraries or APIs

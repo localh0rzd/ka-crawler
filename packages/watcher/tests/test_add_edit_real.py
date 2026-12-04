@@ -1,0 +1,209 @@
+"""/add and /edit against the real Kleinanzeigen Source and a fake site (the `World` of
+ka_crawler's tests, which also plays Telegram): the checks go through the Source's client and
+back-off, a new Watch seeds silently, a fetch change re-seeds, a filter change does not."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from ka_crawler.store import Store as _Store
+
+from watcher.config import parse_source
+from watcher.kleinanzeigen import KleinanzeigenSource
+from watcher.testing import wait_until
+from watcher.watchstore import WatchStore
+
+from .test_live import CONFIG
+from .test_orchestrator import ADMIN, Running
+
+_spec = importlib.util.spec_from_file_location(
+    "ka_world", Path(__file__).parents[2] / "ka_crawler" / "tests" / "conftest.py")
+assert _spec and _spec.loader
+ka_world = importlib.util.module_from_spec(_spec)
+sys.modules["ka_world"] = ka_world
+_spec.loader.exec_module(ka_world)
+World, item, listing_id = ka_world.World, ka_world.item, ka_world.listing_id
+
+class Store(_Store):
+    def __enter__(self) -> Store:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+START = {"searches": [{"name": "rad", "term": "rennrad", "location_id": 4233, "radius_km": 10}]}
+
+
+def parse(section: Any) -> Any:
+    return parse_source(CONFIG, "kleinanzeigen", section)
+
+
+def fast(seconds: float) -> None:
+    time.sleep(min(seconds, 0.001))
+
+
+@pytest.fixture
+def world() -> Any:
+    w = World()
+    w.set_search(item("no_photos"), item("private_vb"))
+    return w
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> Path:
+    path = tmp_path / "state.db"
+    with WatchStore(path) as store:
+        store.import_sections({"kleinanzeigen": START})
+    return path
+
+
+class Real:
+    """A running Orchestrator with the real Kleinanzeigen Source over `world`."""
+
+    def __init__(self, world: Any, db: Path) -> None:
+        self.world = world
+        self.db = db
+        self.source = KleinanzeigenSource(
+            parse(START), parse=parse, transport=httpx.MockTransport(world._handle))  # noqa: SLF001
+        self.running = Running(
+            [self.source], world, db, sleep=fast,  # type: ignore[list-item]
+            source_builder=lambda name, sec: KleinanzeigenSource(parse(sec), parse=parse))
+
+    def __enter__(self) -> Real:
+        self.running.__enter__()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.running.__exit__(*exc)
+
+    def say(self, text: str) -> str:
+        n = len(admin_texts(self.world))
+        self.world.message(ADMIN, text)
+        wait_until(lambda: len(admin_texts(self.world)) > n)
+        return admin_texts(self.world)[-1]
+
+    def seeded(self, name: str) -> bool:
+        with Store(self.db) as s:
+            return s.is_seeded(name)
+
+
+def admin_texts(world: Any) -> list[str]:
+    return [r.json["text"] for r in world.sent
+            if r.method == "sendMessage" and r.json and str(r.chat_id) == str(ADMIN)]
+
+
+def posts(world: Any) -> list[Any]:
+    return [r for r in world.sent if r.method != "sendMessage" or str(r.chat_id) != str(ADMIN)]
+
+
+def stored(db: Path) -> Any:
+    with WatchStore(db) as store:
+        return store.all_sections()
+
+
+NEW = "name: bike\nterm: bmx\nlocation: Leipzig\nradius_km: 10\n"
+
+
+def test_add_resolves_the_location_through_the_sources_client_and_seeds_silently(
+    world: Any, db: Path
+):
+    with Real(world, db) as r:
+        wait_until(lambda: r.seeded("rad"))
+        before = len(world.ka_requests)
+        reply = r.say(f"/add kleinanzeigen\n{NEW}")
+        assert "Leipzig → 4233 (Leipzig - Sachsen)" in reply and "Added 'bike'" in reply
+        assert any(q.url.path == "/s-ort-empfehlungen.json" for q in world.ka_requests[before:])
+        wait_until(lambda: r.seeded("bike"))  # the next cycle: seeded without a Post
+    assert posts(world) == []
+    with Store(db) as s:
+        assert s.get("bike", listing_id("no_photos")) is not None
+    assert [x["name"] for x in stored(db)["kleinanzeigen"]["searches"]] == ["rad", "bike"]
+
+
+def test_an_unknown_location_is_refused_and_nothing_is_saved(world: Any, db: Path):
+    world.location_json = "{}"
+    before = stored(db)
+    with Real(world, db) as r:
+        reply = r.say(f"/add kleinanzeigen\n{NEW}")
+    assert reply.startswith("Not added:") and "'Leipzig' not found" in reply
+    assert stored(db) == before
+
+
+def test_a_category_id_that_is_not_in_the_tree_is_refused(world: Any, db: Path):
+    before = stored(db)
+    with Real(world, db) as r:
+        reply = r.say(f"/add kleinanzeigen\n{NEW}categories:\n  include: [99999999]\n")
+        ok = r.say(f"/add kleinanzeigen\n{NEW}categories:\n  include: [217]\n")
+    assert reply.startswith("Not added:") and "99999999" in reply
+    assert "category ids OK" in ok
+    assert [x["name"] for x in stored(db)["kleinanzeigen"]["searches"]] == ["rad", "bike"]
+    assert before != stored(db)
+
+
+def test_a_blocked_site_during_the_lookup_is_refused_with_a_clear_message(world: Any, db: Path):
+    world.location_status = 429
+    before = stored(db)
+    with Real(world, db) as r:
+        reply = r.say(f"/add kleinanzeigen\n{NEW}")
+    assert "blocked" in reply and reply.startswith("Not added:")
+    assert stored(db) == before
+
+
+def test_a_source_in_back_off_refuses_the_checks_without_asking_the_site(world: Any, db: Path):
+    before = stored(db)
+    with Real(world, db) as r:
+        wait_until(lambda: r.seeded("rad"))
+        r.source._state.for_search("rad").failures = 1  # noqa: SLF001 - as after a block
+        n = len(world.ka_requests)
+        reply = r.say(f"/add kleinanzeigen\n{NEW}")
+        assert len(world.ka_requests) == n  # the site was not asked
+    assert "backing off" in reply and reply.startswith("Not added:")
+    assert stored(db) == before
+
+
+def test_a_location_id_needs_no_lookup(world: Any, db: Path):
+    with Real(world, db) as r:
+        reply = r.say("/add kleinanzeigen\nname: bike\nterm: bmx\nlocation_id: 4233\nradius_km: 10")
+    assert "location id 4233" in reply
+    assert not any(q.url.path == "/s-ort-empfehlungen.json" for q in world.ka_requests)
+
+
+def test_a_fetch_change_reseeds_without_posting_and_keeps_a_hearted_post(world: Any, db: Path):
+    with Real(world, db) as r:
+        wait_until(lambda: r.seeded("rad"))
+        ad = listing_id("no_photos")
+        with Store(db) as s:  # as if its Post was hearted: the record is notified and watched
+            s.save("rad", ad, teaser_hash="h", desc_hash="d", matched=True, notified=True)
+            s.set_watched("rad", ad, True)
+        world.set_search(item("no_photos"), item("commercial"))  # what is online after the edit
+        world.add_listing("commercial")
+        reply = r.say("/edit rad\nname: rad\nterm: gravel\nlocation_id: 4233\nradius_km: 10\n")
+        assert "seeded again silently" in reply
+        wait_until(lambda: any(q.url.query and b"gravel" in q.url.query
+                               or "gravel" in q.url.path for q in world.ka_requests))
+        time.sleep(0.2)
+        wait_until(lambda: r.seeded("rad"))
+    assert posts(world) == []  # nothing posted for what was online
+    with Store(db) as s:
+        rec = s.get("rad", ad)
+        assert rec is not None and rec.notified and rec.watched
+        assert s.get("rad", listing_id("commercial")) is not None
+
+
+def test_a_filter_change_does_not_judge_the_seen_items_again(world: Any, db: Path):
+    with Real(world, db) as r:
+        wait_until(lambda: r.seeded("rad"))
+        n = len(world.listing_requests())
+        reply = r.say("/edit rad\nname: rad\nterm: rennrad\nlocation_id: 4233\nradius_km: 10\n"
+                      "match:\n  any: [carbon]\n")
+        assert "not judged again" in reply
+        time.sleep(0.3)
+    assert posts(world) == [] and len(world.listing_requests()) == n
+    assert stored(db)["kleinanzeigen"]["searches"][0]["match"] == {"any": ["carbon"]}

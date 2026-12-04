@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import random
 import re
+import threading
 from collections.abc import Callable
 from urllib.parse import quote, urlparse
 
@@ -62,7 +63,9 @@ def search_url(search: Search, page: int = 1) -> str:
 
 
 class KaClient:
-    """Wraps an httpx.Client; sleeps 2-5 s (injected sleep) between page requests."""
+    """Wraps an httpx.Client; sleeps 2-5 s (injected sleep) between page requests. Safe to share
+    between threads (the Source's thread and the Admin chat's checks): requests go one at a
+    time, so the pacing holds across all of them."""
 
     def __init__(
         self,
@@ -74,8 +77,15 @@ class KaClient:
         self._sleep = sleep
         self._rng = rng or random.Random()
         self._requested = False
+        self._lock = threading.Lock()
 
     def _get(self, url: str, *, politely: bool = True, listing: bool = False) -> httpx.Response:
+        with self._lock:
+            return self._get_locked(url, politely=politely, listing=listing)
+
+    def _get_locked(
+        self, url: str, *, politely: bool = True, listing: bool = False
+    ) -> httpx.Response:
         if politely and self._requested:
             self._sleep(self._rng.uniform(*DELAY_RANGE))
         if politely:

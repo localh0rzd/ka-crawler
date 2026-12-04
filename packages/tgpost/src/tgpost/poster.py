@@ -43,6 +43,7 @@ FORWARD_WAIT_S = 60.0  # give up waiting for the automatic forward of a channel 
 # same full list; reactions are only delivered to a bot that is an admin of the chat.
 ALLOWED_UPDATES = ["message", "message_reaction", "message_reaction_count", "callback_query"]
 HEART = "❤"
+MAX_FILE_BYTES = 256 * 1024  # largest file `download_file` accepts by default
 
 
 @dataclass(frozen=True)
@@ -363,6 +364,22 @@ class Poster:
         self._call(
             "sendDocument", data=data, files={"document": (filename, content, "text/plain")}
         )
+
+    def download_file(self, file_id: str, *, max_bytes: int = MAX_FILE_BYTES) -> bytes:
+        """The content of a file a user sent to the bot (getFile, then the file host). Raises
+        TelegramError when it cannot be had or is larger than `max_bytes`."""
+        try:
+            info = self._call("getFile", payload={"file_id": file_id}, paced=False).json()["result"]
+            path, size = str(info["file_path"]), info.get("file_size")
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise TelegramError("getFile: malformed response from Telegram") from exc
+        if isinstance(size, int) and size > max_bytes:
+            raise TelegramError(f"the file is too large ({size} bytes; at most {max_bytes})")
+        url = f"{API}/file/bot{self._token}/{path}"
+        content = send_with_retries(lambda: self._http.get(url), "file download", self._sleep).content
+        if len(content) > max_bytes:
+            raise TelegramError(f"the file is too large (at most {max_bytes} bytes)")
+        return content
 
     def answer_callback(self, query_id: str, text: str | None = None) -> None:
         """Stop the spinner of a pressed button (optionally with a short toast)."""

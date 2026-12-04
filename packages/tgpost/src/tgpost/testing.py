@@ -105,6 +105,8 @@ class FakeTelegram:
         # getChatMember answers; default: administrator (a channel: with post rights)
         self.members: dict[int | str, dict[str, Any]] = {}
         self.action_errors: dict[int | str, tuple[int, str]] = {}  # sendChatAction failures
+        self.file_names: dict[str, str] = {}  # file id -> file name
+        self.files: dict[str, bytes] = {}  # file id -> content, served by getFile and the file host
         self.last_offset = 0
         self._polls = 0
         self._next_id: dict[int, int] = {}
@@ -163,14 +165,22 @@ class FakeTelegram:
         }})
 
     def message(self, chat: int, text: str, *, user: int = 7, document: str | None = None) -> None:
-        """A user writes `text` into `chat` (an ordinary `message` update)."""
+        """A user writes `text` into `chat` (an ordinary `message` update). `document` is the
+        file id of an attached file (see `send_file`); `text` then is its caption."""
         msg: dict[str, Any] = {
             "message_id": 9000 + self._update_id, "chat": {"id": chat}, "from": {"id": user},
             "text": text,
         }
         if document is not None:
-            msg["document"] = {"file_id": document}
+            msg["document"] = {"file_id": document, "file_name": self.file_names.get(document)}
+            msg["caption"] = msg.pop("text")
         self.queue_update({"message": msg})
+
+    def send_file(self, file_id: str, name: str, content: str | bytes) -> str:
+        """Make a file available to attach to a message (`message(..., document=file_id)`)."""
+        self.files[file_id] = content.encode() if isinstance(content, str) else content
+        self.file_names[file_id] = name
+        return file_id
 
     def press(self, chat: int, data: str, *, user: int = 7, query_id: str = "q1") -> None:
         """A user presses an inline button with `data` on a message in `chat`."""
@@ -222,6 +232,9 @@ class FakeTelegram:
 
     def _handle(self, req: httpx.Request) -> httpx.Response:
         assert req.url.host == "api.telegram.org", req.url.host
+        prefix = f"/file/bot{self.token}/files/"
+        if req.url.path.startswith(prefix):  # the file host
+            return httpx.Response(200, content=self.files[req.url.path[len(prefix):]])
         return self._telegram(req)
 
     def _telegram(self, req: httpx.Request) -> httpx.Response:
@@ -239,6 +252,13 @@ class FakeTelegram:
         scripted = self.tg_script(rec, self.tg_calls)
         if scripted is not None:
             return scripted
+        if method == "getFile":
+            assert rec.json is not None
+            file_id = rec.json["file_id"]
+            self.queries.append(rec)
+            return httpx.Response(200, json={"ok": True, "result": {
+                "file_id": file_id, "file_path": f"files/{file_id}",
+                "file_size": len(self.files[file_id])}})
         if method in _QUERY_METHODS:
             self.queries.append(rec)
             if method == "getUpdates":

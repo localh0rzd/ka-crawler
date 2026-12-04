@@ -61,6 +61,7 @@ class MdState:
     failures: int = 0  # consecutive blocked cycles
     recheck_failures: int = 0  # consecutive blocked re-check passes (a clean poll must not reset it)
     last_warning: dict[str, float] = field(default_factory=dict)
+    quiet: set[str] = field(default_factory=set)  # seed these Watches silently, `backfill` or not
 
 
 @dataclass
@@ -168,8 +169,8 @@ def run_cycle(
             seen_ids.add(t.thread_id)
             ordered.append(t)
     report.seen = len(ordered)
-    quiet = {w.name for w in config.watches if not dry_run and not w.backfill
-             and not store.is_seeded(w.name)}
+    quiet = {w.name for w in config.watches if not dry_run and not store.is_seeded(w.name)
+             and (not w.backfill or w.name in state.quiet)}
     # Threads first seen on `/hot`: older than what `/alles` showed so far (a hot Thread has been
     # around for hours), so they are recorded silently; else the first `/hot` read of a store
     # that predates it would post every hot Thread of the day. Only an unseeded `backfill` Watch
@@ -179,7 +180,8 @@ def run_cycle(
         t.thread_id for t in hot or ()
         if t.thread_id not in alles_ids and not store.knows_thread(t.thread_id)
     }
-    backfilling = {w.name for w in config.watches if w.backfill and not store.is_seeded(w.name)}
+    backfilling = {w.name for w in config.watches
+                   if w.backfill and w.name not in quiet and not store.is_seeded(w.name)}
     pages = _ThreadPages(client, report, state, warner, failures_before, blocked)
     for thread in ordered:
         store.save_thread(thread)
@@ -191,6 +193,7 @@ def run_cycle(
             _decide(watch, thread, store, poster, silent, dry_run, out, report, pages)
     for watch in config.watches:
         store.mark_seeded(watch.name)
+        state.quiet.discard(watch.name)
     if not dry_run:
         _warn_unknown_groups(config, store)
     log.info(report.line())

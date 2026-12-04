@@ -20,6 +20,13 @@ from typing import Any
 # the key of each Source's section that holds its Watches
 WATCH_KEYS = {"kleinanzeigen": "searches", "mydealz": "watches"}
 
+# the keys of a Watch that decide what its Source reads from the site: a change re-seeds the Watch
+# (mydealz reads the same pages for every Watch, so nothing there)
+FETCH_KEYS = {
+    "kleinanzeigen": ("term", "location", "location_id", "radius_km", "categories"),
+    "mydealz": (),
+}
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS source_settings (
     source TEXT PRIMARY KEY,

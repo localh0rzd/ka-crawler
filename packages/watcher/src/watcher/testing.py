@@ -89,6 +89,17 @@ class FakeSource:
         self.applied_during_poll = False  # must stay False: changes arrive between cycles
         self.apply_error: Exception | None = None  # raised by apply_changes
         self.in_poll = False
+        self.check_error: Exception | None = None  # raised by check_watch (a ConfigError)
+        self.check_lines: list[str] = []  # what check_watch returns
+        self.checks: list[tuple[Mapping[str, Any], str]] = []  # check_watch calls
+
+    def check_watch(
+        self, section: Mapping[str, Any], name: str, sleep: Callable[[float], None]
+    ) -> list[str]:
+        self.checks.append((section, name))
+        if self.check_error is not None:
+            raise self.check_error
+        return list(self.check_lines)
 
     def chat_uses(self) -> Sequence[ChatUse]:
         return self.uses

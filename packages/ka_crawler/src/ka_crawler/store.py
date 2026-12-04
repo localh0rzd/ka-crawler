@@ -111,6 +111,14 @@ class Store:
         )
         self._db.commit()
 
+    def reseed(self, search_name: str) -> None:
+        """Forget what the search has seen, so its next scan seeds it again like a first run.
+        Hearted listings keep their record: they are still re-checked and keep their Post."""
+        self._db.execute("DELETE FROM searches WHERE search_name = ?", (search_name,))
+        self._db.execute(
+            "DELETE FROM listings WHERE search_name = ? AND watched = 0", (search_name,))
+        self._db.commit()
+
     def get(self, search_name: str, ad_id: str) -> Record | None:
         row = self._db.execute(
             "SELECT teaser_hash, desc_hash, matched, notified, url, watched FROM listings "

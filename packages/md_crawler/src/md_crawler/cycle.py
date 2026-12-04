@@ -61,7 +61,6 @@ class MdState:
     failures: int = 0  # consecutive blocked cycles
     recheck_failures: int = 0  # consecutive blocked re-check passes (a clean poll must not reset it)
     last_warning: dict[str, float] = field(default_factory=dict)
-    quiet: set[str] = field(default_factory=set)  # seed these Watches silently, `backfill` or not
     post_current: set[str] = field(default_factory=set)  # post the current matches that have no Post
 
 
@@ -171,7 +170,7 @@ def run_cycle(
             ordered.append(t)
     report.seen = len(ordered)
     quiet = {w.name for w in config.watches if not dry_run and not store.is_seeded(w.name)
-             and (not w.backfill or w.name in state.quiet)}
+             and (not w.backfill or store.is_quiet(w.name))}
     # Threads first seen on `/hot`: older than what `/alles` showed so far (a hot Thread has been
     # around for hours), so they are recorded silently; else the first `/hot` read of a store
     # that predates it would post every hot Thread of the day. Only an unseeded `backfill` Watch
@@ -202,7 +201,6 @@ def run_cycle(
             _decide(watch, thread, store, poster, silent, dry_run, out, report, pages)
     for watch in config.watches:
         store.mark_seeded(watch.name)
-        state.quiet.discard(watch.name)
     if forced and report.retry_after is None and report.seen > 0 and not any(
         e.startswith("telegram:") for e in report.errors
     ):

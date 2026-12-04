@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import html
 import secrets
+import sqlite3
 import shlex
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
@@ -24,7 +25,7 @@ from .adminchat import (
     watch_yaml,
 )
 from .source import Change, Forget, PostCurrent, Rename, Reseed
-from .watchstore import FETCH_KEYS, WATCH_KEYS
+from .watchstore import FETCH_KEYS, WATCH_KEYS, SourceImport
 
 EXPORT_FILENAME = "watcher-config.yaml"
 
@@ -62,12 +63,11 @@ def build_dispatcher() -> Dispatcher:
 
     @d.callback("show")
     def _show(ctx: AdminContext, args: Sequence[str]) -> None:
-        source, token = args
-        watch = find_watch(ctx.store.all_sections(), source, token)
-        ctx.answer()
-        if watch is None:
-            ctx.say("That Watch no longer exists.")
+        found = _button_watch(ctx, args)
+        if found is None:
             return
+        source, watch = found
+        token = args[1]
         paused = watch["name"] in ctx.store.paused_names(source)
         toggle = (("Resume", "resume") if paused else ("Pause", "pause"))
         ctx.say(f"{'Paused. ' if paused else ''}<pre>{html.escape(watch_yaml(watch))}</pre>",
@@ -85,12 +85,11 @@ def build_dispatcher() -> Dispatcher:
 
     @d.callback("remove")
     def _remove(ctx: AdminContext, args: Sequence[str]) -> None:
-        source, token = args
-        watch = find_watch(ctx.store.all_sections(), source, token)
-        ctx.answer()
-        if watch is None:
-            ctx.say("That Watch no longer exists.")
+        found = _button_watch(ctx, args)
+        if found is None:
             return
+        source, watch = found
+        token = args[1]
         ctx.say(f"Remove {SOURCE_TITLES.get(source, source)} Watch '{watch['name']}'? Its seen "
                 "items, Message map and hearts are deleted, so a Watch with this name starts "
                 "again like a first run. Its Posts stay in their chats. This cannot be undone.",
@@ -104,16 +103,14 @@ def build_dispatcher() -> Dispatcher:
 
     @d.callback("rmyes")
     def _remove_confirmed(ctx: AdminContext, args: Sequence[str]) -> None:
-        source, token = args
-        watch = find_watch(ctx.store.all_sections(), source, token)
-        ctx.answer()
-        if watch is None:
-            ctx.say("That Watch no longer exists.")
+        found = _button_watch(ctx, args)
+        if found is None:
             return
+        source, watch = found
         name = watch["name"]
         running = ctx.control.is_running(source)
         ctx.control.changed(source, Forget(name))  # removes it and its state, between cycles
-        if not running and find_watch(ctx.store.all_sections(), source, token) is not None:
+        if not running and find_watch(ctx.store.all_sections(), source, args[1]) is not None:
             return  # it did not work; the Admin chat was told why
         ctx.say(f"'{name}' is removed as soon as the current cycle of "
                 f"{SOURCE_TITLES.get(source, source)} has ended; you get a message then."
@@ -183,12 +180,13 @@ def build_dispatcher() -> Dispatcher:
     def _export(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
         enabled = ctx.store.enabled_sections()
         # a Source without Watches is no valid config section (and nothing worth backing up)
-        sections = {src: s for src, s in ctx.store.all_sections().items() if s[WATCH_KEYS[src]]}
+        sections = {src: s for src, s in ctx.store.export_sections().items() if s[WATCH_KEYS[src]]}
         if not sections:
             ctx.say("Nothing to export: no Watches yet.")
             return
         off = [SOURCE_TITLES.get(s, s) for s in sections if s not in enabled]
-        caption = "Every Source in the layout of the old config file."
+        caption = ("Every Source in the layout of the old config file; a paused Watch carries "
+                   "`paused: true`.")
         if off:
             caption += f" Switched off: {', '.join(off)} (importing does not switch it on)."
         ctx.send_file(EXPORT_FILENAME, export_document(sections).encode(), caption)
@@ -316,12 +314,11 @@ def build_dispatcher() -> Dispatcher:
 
     @d.callback("postnow")
     def _post_now(ctx: AdminContext, args: Sequence[str]) -> None:
-        source, token = args
-        watch = find_watch(ctx.store.all_sections(), source, token)
-        ctx.answer()
-        if watch is None:
-            ctx.say("That Watch no longer exists.")
-        elif watch["name"] in ctx.store.paused_names(source):
+        found = _button_watch(ctx, args)
+        if found is None:
+            return
+        source, watch = found
+        if watch["name"] in ctx.store.paused_names(source):
             ctx.say(f"'{watch['name']}' is paused; resume it first.")
         elif not ctx.control.is_running(source):
             ctx.say(f"{SOURCE_TITLES.get(source, source)} is not running; switch it on in "
@@ -334,7 +331,7 @@ def build_dispatcher() -> Dispatcher:
     # ---- /import -------------------------------------------------------------------------------
     pending: list[_PendingImport] = []  # at most one: a new /import replaces the last one
 
-    @d.command("import", "import Watches from a YAML file or block: /import or /import replace")
+    @d.command("import", "import Watches from YAML: /import merges; /import replace also removes the Watches the file lacks, in the Sources it contains")
     def _import(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
         words = args.split(None, 1)
         replace = bool(words) and words[0] == "replace"
@@ -355,7 +352,7 @@ def build_dispatcher() -> Dispatcher:
             ctx.say("Nothing to import: " + "; ".join(plan.summary()) + ". Nothing changes.")
             return
         token = secrets.token_hex(4)
-        pending.append(_PendingImport(token, replace, file, plan.summary(), time.monotonic()))
+        pending.append(_PendingImport(token, replace, file, plan, time.monotonic()))
         ctx.say(("Import (replace)" if replace else "Import (merge)")
                 + " checked, nothing is changed yet:\n" + "\n".join(plan.summary_lines())
                 + "\nConfirm to apply it.",
@@ -379,18 +376,20 @@ def build_dispatcher() -> Dispatcher:
                     "Send /import again.")
             return
         plan = _plan(ctx, job.file, job.replace)
-        if plan is None or plan.summary() != job.summary:  # the Watches changed since the check
+        if plan is None or plan != job.plan:  # the stored Watches changed since the check
             if plan is not None:
                 ctx.say("The Watches changed since the import was checked; nothing was changed. "
                         "Send /import again.")
             return
-        for source, sp in plan.sources.items():
-            if sp.settings is not None:
-                ctx.store.set_settings(source, sp.settings)
-            changes: list[Change] = []
-            for watch in [*sp.add, *sp.change]:
-                ctx.store.upsert_watch(source, watch)
-            changes += [Reseed(w["name"]) for w in sp.reseed]
+        try:  # settings, Watches and paused flags of every Source: one transaction
+            ctx.store.apply_import([
+                SourceImport(src, sp.settings, [*sp.add, *sp.change], sp.paused)
+                for src, sp in plan.sources.items()])
+        except sqlite3.Error as exc:
+            ctx.say(f"The import did not work ({exc}); nothing was changed.")
+            return
+        for source, sp in plan.sources.items():  # saved: now the Sources hear of it
+            changes: list[Change] = [Reseed(w["name"]) for w in sp.reseed]
             changes += [Forget(name) for name in sp.remove]
             ctx.control.changed(source, *changes)
         notes = [f"{SOURCE_TITLES.get(src, src)} is switched off; the changes are saved and apply "
@@ -412,7 +411,7 @@ class _PendingImport:
     token: str
     replace: bool
     file: dict[str, dict[str, Any]]  # what was checked: source -> section
-    summary: list[str]
+    plan: _ImportPlan  # what it would do; the same plan again is needed to apply it
     created: float
 
 
@@ -432,6 +431,7 @@ class _SourcePlan:
     remove: list[str]
     settings: dict[str, Any] | None  # the new settings, None when they stay
     result: dict[str, Any]  # the section as it will be stored
+    paused: dict[str, bool] = field(default_factory=dict)  # pause flags this import sets
 
     def changes(self) -> int:
         return len(self.add) + len(self.change) + len(self.remove) + (self.settings is not None)
@@ -457,6 +457,10 @@ class _ImportPlan:
                                 ("~", [w["name"] for w in sp.change]), ("-", sp.remove)):
                 if names:
                     lines.append(f"  {sign} {', '.join(names)}")
+            for flag, word in ((True, "paused"), (False, "resumed")):
+                names = [n for n, paused in sp.paused.items() if paused is flag]
+                if names:
+                    lines.append(f"  {word}: {', '.join(names)}")
             if sp.reseed:
                 lines.append("  seeded again silently: "
                              + ", ".join(w["name"] for w in sp.reseed))
@@ -500,6 +504,11 @@ def _parse_import(ctx: AdminContext, text: str) -> dict[str, dict[str, Any]] | N
             dup = next(n for n in names if names.count(n) > 1)
             ctx.say(f"{refusal}: in '{source}', the name '{dup}' is used twice.")
             return None
+        bad = next((w["name"] for w in watches
+                    if "paused" in w and not isinstance(w["paused"], bool)), None)
+        if bad is not None:
+            ctx.say(f"{refusal}: in '{source}', '{bad}': 'paused' must be true or false.")
+            return None
         file[source] = {**section, WATCH_KEYS[source]: watches}
     return file
 
@@ -514,10 +523,15 @@ def _plan(
         key = WATCH_KEYS[source]
         current = stored.get(source, {})
         have = {w["name"]: w for w in current.get(key, [])}
-        wanted = {w["name"]: w for w in section[key]}
+        wanted = {w["name"]: {k: v for k, v in w.items() if k != "paused"}
+                  for w in section[key]}
+        flags = {w["name"]: w["paused"] for w in section[key] if "paused" in w}
+        was_paused = ctx.store.paused_names(source)
+        # absent `paused:` leaves a stored Watch as it is; a new Watch starts running
+        paused = {n: f for n, f in flags.items() if f != (n in have and n in was_paused)}
         fetch = FETCH_KEYS[source]
         add = [w for n, w in wanted.items() if n not in have]
-        change = [w for n, w in wanted.items() if n in have and have[n] != w]
+        change = [w for n, w in wanted.items() if n in have and (have[n] != w or n in paused)]
         reseed = [w for w in change
                   if any(have[w["name"]].get(k) != w.get(k) for k in fetch)]
         remove = [n for n in have if n not in wanted] if replace else []
@@ -528,7 +542,8 @@ def _plan(
         merged += add
         result = {**(settings if settings is not None else old), key: merged}
         sources[source] = _SourcePlan(
-            SOURCE_TITLES.get(source, source), add, change, reseed, remove, settings, result)
+            SOURCE_TITLES.get(source, source), add, change, reseed, remove, settings, result,
+            paused)
     return _ImportPlan(sources)
 
 
@@ -550,12 +565,10 @@ def _validate_import(ctx: AdminContext, plan: _ImportPlan) -> bool:
 
 
 def _set_paused(ctx: AdminContext, args: Sequence[str], paused: bool) -> None:
-    source, token = args
-    watch = find_watch(ctx.store.all_sections(), source, token)
-    ctx.answer()
-    if watch is None:
-        ctx.say("That Watch no longer exists.")
+    found = _button_watch(ctx, args)
+    if found is None:
         return
+    source, watch = found
     name = watch["name"]
     if (name in ctx.store.paused_names(source)) == paused:
         ctx.say(f"'{name}' is already {'paused' if paused else 'running'}.")
@@ -572,6 +585,20 @@ def _set_paused(ctx: AdminContext, args: Sequence[str], paused: bool) -> None:
     else:
         ctx.say(f"Resumed '{name}'. It continues without seeding again: what appeared while it "
                 "was paused is judged like any new item.")
+
+
+def _button_watch(
+    ctx: AdminContext, args: Sequence[str]
+) -> tuple[str, Mapping[str, Any]] | None:
+    """The Watch a button of a Watch message (`source`, name token) stands for. Answers the
+    press; None, after telling the user, when the Watch is gone."""
+    source, token = args
+    watch = find_watch(ctx.store.all_sections(), source, token)
+    ctx.answer()
+    if watch is None:
+        ctx.say("That Watch no longer exists.")
+        return None
+    return source, watch
 
 
 def _post_button(source: str, name: str) -> list[tuple[str, str]]:

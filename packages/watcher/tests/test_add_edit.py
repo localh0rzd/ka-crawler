@@ -155,9 +155,9 @@ def test_a_failing_network_check_changes_nothing_and_its_message_is_the_reply(
 ):
     before = stored(db)
     src = FakeSource("mydealz")
-    src.check_error = ConfigError("search 'x': location 'Nirgendwo' not found")
+    src.check_error = ConfigError("Watch 'x': location 'Nirgendwo' not found")
     [reply] = ask(tg, db, f"/add mydealz\n{GPU}", live=[src])
-    assert reply == "Not added: search 'x': location 'Nirgendwo' not found"
+    assert reply == "Not added: Watch 'x': location 'Nirgendwo' not found"
     assert stored(db) == before and src.applied == []
 
 

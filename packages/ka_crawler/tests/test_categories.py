@@ -33,7 +33,7 @@ TREE = parse_category_tree(fixture_text("category_tree.html"))
 
 def resolved(include: tuple[int, ...] = (), exclude: tuple[int, ...] = ()) -> Categories:
     """Categories as `resolve_categories` leaves them, without any network."""
-    return resolve_search_categories("search 'rad'", Categories(include, exclude), TREE)
+    return resolve_search_categories("Watch 'rad'", Categories(include, exclude), TREE)
 
 
 def allowed_leaf_ids(cats: Categories) -> set[int]:
@@ -77,7 +77,7 @@ def test_the_same_id_in_include_and_exclude_is_a_config_error() -> None:
 def test_invalid_categories_are_config_errors(categories: Any) -> None:
     with pytest.raises(ConfigError) as exc:
         parsed(categories)
-    assert "search 'a'" in str(exc.value)
+    assert "Watch 'a'" in str(exc.value)
 
 
 # ---- tree parsing -----------------------------------------------------------------------

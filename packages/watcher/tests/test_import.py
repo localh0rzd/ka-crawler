@@ -4,6 +4,7 @@ by a stale button."""
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -273,12 +274,13 @@ def test_export_then_import_is_a_no_op_without_network_checks(tg: FakeTelegram, 
         store.set_paused("mydealz", "tv", True)
         store.set_settings("mydealz", {"interval": 90})
         before = store.all_sections()
+        exported = store.export_sections()
     sources = Sources()
     md = sources.made["mydealz"] = FakeSource("mydealz")
     ka = sources.made["kleinanzeigen"] = FakeSource("kleinanzeigen")
     for mode in ("/import", "/import replace"):
         with run(tg, db, sources=sources):
-            reply = Chat(tg).say(f"{mode}\n" + export_document(before))
+            reply = Chat(tg).say(f"{mode}\n" + export_document(exported))
         assert "adds 0, changes 0, removes 0" in reply and "Nothing changes" in reply
     assert sections(db) == before
     assert md.checks == [] and ka.checks == []
@@ -311,3 +313,95 @@ def test_a_source_not_stored_yet_is_created_and_starts(tg: FakeTelegram, tmp_pat
     assert [w["name"] for w in sections(path)["mydealz"]["watches"]] == ["gpu"]
     with WatchStore(path) as store:
         assert store.is_enabled("mydealz")
+
+
+def test_export_marks_paused_watches_and_restoring_it_keeps_them_paused(
+    tg: FakeTelegram, db: Path, tmp_path: Path
+):
+    with WatchStore(db) as store:
+        store.set_paused("mydealz", "tv", True)
+    with run(tg, db):
+        tg.message(ADMIN, "/export")
+        wait_until(lambda: bool(by_method(tg, "sendDocument")))
+    [sent] = by_method(tg, "sendDocument")
+    text = sent.files["document"].decode()
+    exported = yaml.safe_load(text)
+    assert exported["mydealz"]["watches"] == [
+        {"name": "tech", "match": {"any": ["sony"]}}, {"name": "tv", "paused": True}]
+    fresh = tmp_path / "fresh.db"
+    with WatchStore(fresh) as store:
+        store.set_enabled("kleinanzeigen", True)  # a state file without any Watch
+    tg2 = FakeTelegram()
+    with run(tg2, fresh):
+        chat = Chat(tg2)
+        reply = chat.say("/import\n" + text)
+        assert "paused: tv" in reply
+        chat.press(chat.buttons()["Confirm"])
+    with WatchStore(fresh) as store:
+        assert store.paused_names("mydealz") == {"tv"}
+        assert [w["name"] for w in store.all_sections()["mydealz"]["watches"]] == ["tech", "tv"]
+        assert "paused" not in str(store.all_sections())  # a flag, never part of a Watch
+
+
+def test_import_can_pause_and_resume_a_stored_watch_and_absent_leaves_it_alone(
+    tg: FakeTelegram, db: Path
+):
+    with WatchStore(db) as store:
+        store.set_paused("mydealz", "tv", True)
+    with run(tg, db):
+        chat = Chat(tg)
+        reply = chat.say("/import\n" + doc({"mydealz": {"watches": [{"name": "tv"}]}}))
+        assert "Nothing to import" in reply  # no `paused:` key: as it is
+        reply = chat.say("/import\n" + doc({"mydealz": {"watches": [
+            {"name": "tv", "paused": False}, {"name": "tech", "paused": True,
+                                                 "match": {"any": ["sony"]}}]}}))
+        assert "changes 2" in reply and "resumed: tv" in reply and "paused: tech" in reply
+        chat.press(chat.buttons()["Confirm"])
+    with WatchStore(db) as store:
+        assert store.paused_names("mydealz") == {"tech"}
+
+
+def test_a_paused_value_that_is_not_a_boolean_is_refused(tg: FakeTelegram, db: Path):
+    before = sections(db)
+    with run(tg, db):
+        reply = Chat(tg).say("/import\n" + doc({"mydealz": {"watches": [
+            {"name": "tv", "paused": "yes"}]}}))
+    assert "'paused' must be true or false" in reply and sections(db) == before
+
+
+def test_an_import_that_fails_half_way_changes_nothing(
+    tg: FakeTelegram, db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    before = sections(db)
+    calls = []
+    original = WatchStore._upsert
+
+    def failing(self: WatchStore, source: str, watch: Any) -> None:
+        calls.append(watch["name"])
+        if len(calls) == 2:
+            raise sqlite3.OperationalError("disk I/O error")
+        original(self, source, watch)
+
+    monkeypatch.setattr(WatchStore, "_upsert", failing)
+    with run(tg, db):
+        chat = Chat(tg)
+        chat.say("/import\n" + doc(FILE))
+        reply = chat.press(chat.buttons()["Confirm"])
+    assert len(calls) >= 2 and "did not work" in reply and "nothing was changed" in reply
+    assert sections(db) == before
+
+
+def test_confirm_refuses_when_stored_watches_changed_but_the_counts_are_the_same(
+    tg: FakeTelegram, db: Path
+):
+    file = {"mydealz": {"watches": [{"name": "tech", "match": {"any": ["lg"]}},
+                                    {"name": "tv"}]}}  # changes tech: 1
+    with run(tg, db):
+        chat = Chat(tg)
+        assert "changes 1" in chat.say("/import\n" + doc(file))
+        with WatchStore(db) as store:  # now tv differs instead of tech: 1 change again, another one
+            store.upsert_watch("mydealz", {"name": "tech", "match": {"any": ["lg"]}})
+            store.upsert_watch("mydealz", {"name": "tv", "match": {"any": ["x"]}})
+        file_changed = sections(db)
+        reply = chat.press(chat.buttons()["Confirm"])
+    assert "changed since" in reply and sections(db) == file_changed

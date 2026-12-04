@@ -41,6 +41,9 @@ class Store:
                 search_name TEXT PRIMARY KEY,
                 seeded_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS ka_quiet (
+                search_name TEXT PRIMARY KEY
+            );
             CREATE TABLE IF NOT EXISTS listings (
                 search_name TEXT NOT NULL,
                 ad_id TEXT NOT NULL,
@@ -109,7 +112,15 @@ class Store:
             "INSERT OR IGNORE INTO searches (search_name, seeded_at) VALUES (?, ?)",
             (search_name, _now()),
         )
+        self._db.execute("DELETE FROM ka_quiet WHERE search_name = ?", (search_name,))
         self._db.commit()
+
+    def is_quiet(self, search_name: str) -> bool:
+        """The next seeding is silent, `backfill` or not (set by `reseed`, cleared when the
+        search is seeded). Kept in the state file so a restart in between does not lose it."""
+        return self._db.execute(
+            "SELECT 1 FROM ka_quiet WHERE search_name = ?", (search_name,)
+        ).fetchone() is not None
 
     def reseed(self, search_name: str) -> None:
         """Forget what the search has seen, so its next scan seeds it again like a first run.
@@ -117,6 +128,7 @@ class Store:
         self._db.execute("DELETE FROM searches WHERE search_name = ?", (search_name,))
         self._db.execute(
             "DELETE FROM listings WHERE search_name = ? AND watched = 0", (search_name,))
+        self._db.execute("INSERT OR IGNORE INTO ka_quiet (search_name) VALUES (?)", (search_name,))
         self._db.commit()
 
     def get(self, search_name: str, ad_id: str) -> Record | None:
@@ -233,6 +245,8 @@ def forget_search(db: sqlite3.Connection, name: str) -> None:
     if _table_exists(db, "searches"):
         db.execute("DELETE FROM searches WHERE search_name = ?", (name,))
         db.execute("DELETE FROM listings WHERE search_name = ?", (name,))
+    if _table_exists(db, "ka_quiet"):
+        db.execute("DELETE FROM ka_quiet WHERE search_name = ?", (name,))
     forget_watch(db, SOURCE, name)
 
 
@@ -241,4 +255,6 @@ def rename_search(db: sqlite3.Connection, old: str, new: str) -> None:
     if _table_exists(db, "searches"):
         db.execute("UPDATE searches SET search_name = ? WHERE search_name = ?", (new, old))
         db.execute("UPDATE listings SET search_name = ? WHERE search_name = ?", (new, old))
+    if _table_exists(db, "ka_quiet"):
+        db.execute("UPDATE ka_quiet SET search_name = ? WHERE search_name = ?", (new, old))
     rename_watch(db, SOURCE, old, new)

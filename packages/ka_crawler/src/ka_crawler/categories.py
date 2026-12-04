@@ -78,7 +78,7 @@ def resolve_categories(config: Config, client: KaClient) -> Config:
         if not (cats.include or cats.exclude):
             resolved.append(search)
             continue
-        final = resolve_search_categories(f"search '{search.name}'", cats, tree)
+        final = resolve_search_categories(f"Watch '{search.name}'", cats, tree)
         if cats.include:
             log.info("%s: categories include %s", search.name, _label(cats.include, tree))
         if cats.exclude:

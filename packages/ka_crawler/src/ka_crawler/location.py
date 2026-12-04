@@ -31,12 +31,12 @@ def resolve_locations(config: Config, client: KaClient) -> Config:
             )
         except Blocked as exc:
             raise ConfigError(
-                f"search '{search.name}': location lookup for '{search.location}' was blocked "
+                f"Watch '{search.name}': location lookup for '{search.location}' was blocked "
                 f"by Kleinanzeigen ({exc}); try again later"
             ) from exc
         except FetchError as exc:
             raise ConfigError(
-                f"search '{search.name}': could not look up location '{search.location}': {exc}"
+                f"Watch '{search.name}': could not look up location '{search.location}': {exc}"
             ) from exc
         suggestions = [
             (key[1:], label)
@@ -45,7 +45,7 @@ def resolve_locations(config: Config, client: KaClient) -> Config:
         ]
         if not suggestions:
             raise ConfigError(
-                f"search '{search.name}': location '{search.location}' not found"
+                f"Watch '{search.name}': location '{search.location}' not found"
             )
         loc_id, label = suggestions[0]
         log.info("%s: %s → %s (%s)", search.name, search.location, loc_id, label)

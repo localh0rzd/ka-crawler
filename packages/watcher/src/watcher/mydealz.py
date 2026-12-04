@@ -78,7 +78,7 @@ class MydealzSource:
             raise RuntimeError("this Source was built without a parser and cannot check Watches")
         parsed = self._parse(section)
         if not any(w.name == name for w in parsed.watches):
-            raise ConfigError(f"watch '{name}' is not in the section")
+            raise ConfigError(f"Watch '{name}' is not in the section")
         return []
 
     def reload(self, section: Mapping[str, Any]) -> Config:
@@ -138,7 +138,6 @@ class _Session:
         for change in changes:
             if isinstance(change, Reseed):
                 self._store.reseed(change.watch)  # the next poll records the Threads silently
-                self._schedule.state.quiet.add(change.watch)
                 self._wake()
             elif isinstance(change, PostCurrent):
                 self._schedule.state.post_current.add(change.watch)
@@ -154,11 +153,10 @@ class _Session:
         """What the session keeps for a Watch in memory follows a rename, or goes with a
         removal (the stored state was changed by the Orchestrator already)."""
         state = self._schedule.state
-        for pending in (state.quiet, state.post_current):
-            if old in pending:
-                pending.discard(old)
-                if new is not None:
-                    pending.add(new)
+        if old in state.post_current:
+            state.post_current.discard(old)
+            if new is not None:
+                state.post_current.add(new)
 
     def _wake(self) -> None:
         """Poll at the next turn instead of at the interval (not while the site blocks us)."""

@@ -39,6 +39,9 @@ class Store:
                 watch_name TEXT PRIMARY KEY,
                 seeded_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS md_quiet (
+                watch_name TEXT PRIMARY KEY
+            );
             CREATE TABLE IF NOT EXISTS md_thread_watch (
                 watch_name TEXT NOT NULL,
                 thread_id TEXT NOT NULL,
@@ -110,7 +113,15 @@ class Store:
             "INSERT OR IGNORE INTO md_watches (watch_name, seeded_at) VALUES (?, ?)",
             (watch_name, _now()),
         )
+        self._db.execute("DELETE FROM md_quiet WHERE watch_name = ?", (watch_name,))
         self._db.commit()
+
+    def is_quiet(self, watch_name: str) -> bool:
+        """The next seeding is silent, `backfill` or not (set by `reseed`, cleared when the
+        Watch is seeded). Kept in the state file so a restart in between does not lose it."""
+        return self._db.execute(
+            "SELECT 1 FROM md_quiet WHERE watch_name = ?", (watch_name,)
+        ).fetchone() is not None
 
     def reseed(self, watch_name: str) -> None:
         """Forget what the Watch has decided, so its next cycle seeds it again like a first run.
@@ -118,6 +129,7 @@ class Store:
         self._db.execute("DELETE FROM md_watches WHERE watch_name = ?", (watch_name,))
         self._db.execute(
             "DELETE FROM md_thread_watch WHERE watch_name = ? AND notified = 0", (watch_name,))
+        self._db.execute("INSERT OR IGNORE INTO md_quiet (watch_name) VALUES (?)", (watch_name,))
         self._db.commit()
 
     def knows_thread(self, thread_id: str) -> bool:
@@ -251,7 +263,7 @@ class Store:
         self._db.commit()
 
 
-_WATCH_TABLES = ("md_watches", "md_thread_watch", "md_hearted")
+_WATCH_TABLES = ("md_watches", "md_thread_watch", "md_hearted", "md_quiet")
 
 
 def _table_exists(db: sqlite3.Connection, table: str) -> bool:

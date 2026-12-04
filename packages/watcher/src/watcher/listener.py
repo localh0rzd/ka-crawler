@@ -8,6 +8,7 @@ presses are handled here, in the Admin chat only.
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import threading
 from collections.abc import Callable, Mapping
@@ -22,6 +23,18 @@ from .source import SourceControl
 from .watchstore import WatchStore
 
 log = logging.getLogger(__name__)
+
+
+def numeric_chat_id(value: int | str | None) -> int | None:
+    """The number of a chat id as Telegram reports it in updates: a number, or a string of
+    digits as a quoted YAML value gives (`"-100123"`). A `@name` has none."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and re.fullmatch(r"-?\d+", value.strip()):
+        return int(value.strip())
+    return None
 
 
 class AdminListener:
@@ -46,11 +59,12 @@ class AdminListener:
         self._hub, self._db_path, self._dispatcher = hub, db_path, dispatcher
         self._stop, self._sleep = stop, sleep
         self._poll_timeout, self._gap, self._error_pause = poll_timeout, gap, error_pause
-        self._admin = admin_chat_id if isinstance(admin_chat_id, int) else None
-        if isinstance(admin_chat_id, str):
+        self._admin = numeric_chat_id(admin_chat_id)
+        if admin_chat_id is not None and self._admin is None:
             log.warning(
-                "admin_chat_id %r is not a numeric chat id: commands in the Admin chat are "
-                "disabled (use the number)", admin_chat_id,
+                "admin_chat_id %r is a channel name, not a number: Telegram updates carry only "
+                "the number of a chat, so commands in the Admin chat are DISABLED (warnings are "
+                "still sent). Use the numeric id (e.g. -1001234567890).", admin_chat_id,
             )
 
     def run(self) -> None:

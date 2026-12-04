@@ -141,7 +141,7 @@ def test_webhook_is_refused_without_printing_its_url(run: Run) -> None:
 def test_unknown_chat_names_chat_and_key(run: Run) -> None:
     run.w.chat_errors[1] = (400, "Bad Request: chat not found")
     run.start()
-    run.assert_refused("chat 1", "default_chat_id", "chat_id of search 'x'",
+    run.assert_refused("chat 1", "default_chat_id", "chat_id of Watch 'x'",
                        "chat not found", "Is the bot a member of it (for a channel: an admin)?")
 
 

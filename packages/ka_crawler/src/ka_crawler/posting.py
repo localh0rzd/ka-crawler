@@ -57,7 +57,7 @@ def chat_uses(config: Config) -> list[ChatUse]:
     """Every chat the config names, for the startup check."""
     named: list[tuple[int | str | None, str, bool]] = [
         (config.default_chat_id, "default_chat_id", True),
-        *((x.chat_id, f"chat_id of search '{x.name}'", True) for x in config.searches),
+        *((x.chat_id, f"chat_id of Watch '{x.name}'", True) for x in config.searches),
         (config.admin_chat_id, "admin_chat_id", False),
     ]
     return [ChatUse(chat_id, label, target) for chat_id, label, target in named if chat_id is not None]

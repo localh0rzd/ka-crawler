@@ -1617,11 +1617,11 @@ def test_reseed_forgets_the_listings_and_seeds_silently_again_even_with_backfill
     w.set_search(item("no_photos"), item("private_vb"))
     w.add_listing("private_vb", with_description(listing_html("private_vb"), "unbenutzt"))
     store.reseed("rad")
+    assert store.is_quiet("rad")
     state = RuntimeState()
-    state.quiet.add("rad")
     cycle(w, clock, store, cfg, state=state)
     assert len(w.sent) == 1  # nothing new was posted, not even the unseen matching one
-    assert store.is_seeded("rad") and "rad" not in state.quiet
+    assert store.is_seeded("rad") and not store.is_quiet("rad")
     assert store.get("rad", listing_id("private_vb")) is not None
     cycle(w, clock, store, cfg, state=state)  # the next poll is an ordinary one
     assert len(w.sent) == 1
@@ -1637,7 +1637,6 @@ def test_a_reseed_keeps_the_record_of_a_hearted_listing(store: Store, clock: Fak
     store.reseed("rad")
     assert not store.is_seeded("rad") and store.get("rad", ad) is not None
     state = RuntimeState()
-    state.quiet.add("rad")
     cycle(w, clock, store, cfg, state=state)
     rec = store.get("rad", ad)
     assert rec is not None and rec.notified and rec.watched  # not reset to a stub

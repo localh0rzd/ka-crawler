@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 from ka_crawler.categories import resolve_categories
-from ka_crawler.client import KaClient
+from ka_crawler.client import Blocked, KaClient
 from ka_crawler.config import Config
 from ka_crawler.cycle import RuntimeState, run_cycle
 from ka_crawler.location import resolve_locations
@@ -45,6 +45,7 @@ class KleinanzeigenSource:
         self._client_lock = threading.Lock()  # `prepare` and an Admin chat check may race
         self._state = RuntimeState()  # survives a restart: back-off and next-due times
         self._rng = random.Random()
+        self._clock: Callable[[], float] = time.monotonic  # the running session's clock, once open
 
     def chat_uses(self) -> Sequence[ChatUse]:
         return chat_uses(self._config)
@@ -81,17 +82,23 @@ class KleinanzeigenSource:
         parsed = self._parse(section)
         search = next((s for s in parsed.searches if s.name == name), None)
         if search is None:
-            raise ConfigError(f"search '{name}' is not in the section")
+            raise ConfigError(f"Watch '{name}' is not in the section")
         # The Source thread owns the back-off: while it backs off after a block, the site is not
         # asked for anything more, and neither does a check.
-        if any(st.failures for st in list(self._state.searches.values())):
+        if self._state.backing_off():
             raise ConfigError(
                 "Kleinanzeigen is blocking requests at the moment and the Source is backing "
                 "off; the location and category checks would only make that worse. Try again "
                 "later.")
-        resolved = self._resolve(
-            self._ensure_client(sleep), dataclasses.replace(parsed, searches=(search,))
-        ).searches[0]
+        try:
+            resolved = self._resolve(
+                self._ensure_client(sleep), dataclasses.replace(parsed, searches=(search,))
+            ).searches[0]
+        except ConfigError as exc:
+            if isinstance(exc.__cause__, Blocked):  # the Source backs off too, not only this check
+                self._state.record_blocked(
+                    [s.name for s in self._config.searches], self._clock())
+            raise
         lines = []
         if search.location is not None and search.location_id is None:
             lines.append(f"{search.location} → {resolved.location_id} ({resolved.location_label})")
@@ -113,6 +120,7 @@ class KleinanzeigenSource:
 
     def open(self, ctx: SourceContext) -> SourceSession:
         assert self._http is not None and self._ka is not None, "prepare() first"
+        self._clock = ctx.clock
         store = Store(ctx.db_path)
         store.resync_watched()
         return _Session(self, self._config, store, self._http, self._ka, self._state, self._rng, ctx)
@@ -163,16 +171,14 @@ class _Session:
         schedule = st.searches.pop(old, None)
         if new is not None and schedule is not None:
             st.searches[new] = schedule
-        for pending in (st.quiet, st.post_current):
-            if old in pending:
-                pending.discard(old)
-                if new is not None:
-                    pending.add(new)
+        if old in st.post_current:
+            st.post_current.discard(old)
+            if new is not None:
+                st.post_current.add(new)
 
     def _reseed(self, name: str) -> None:
         """Seed the search silently again at its next scan, like a first run."""
         self._store.reseed(name)
-        self._state.quiet.add(name)
         self._wake(name)
 
     def _wake(self, name: str) -> None:

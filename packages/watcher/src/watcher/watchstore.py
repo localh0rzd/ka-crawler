@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -48,11 +49,26 @@ def _has_paused(db: sqlite3.Connection) -> bool:
     return any(row[1] == "paused" for row in db.execute("PRAGMA table_info(watches)"))
 
 
+@dataclass(frozen=True)
+class SourceImport:
+    """What an import writes for one Source: new Source-level settings (None: unchanged), the
+    Watches to add or replace, and the paused flags to set (name -> paused)."""
+
+    source: str
+    settings: Mapping[str, Any] | None = None
+    watches: Sequence[Mapping[str, Any]] = field(default_factory=tuple)
+    paused: Mapping[str, bool] = field(default_factory=dict)
+
+
 def _read_sections(
-    db: sqlite3.Connection, *, enabled_only: bool = True, with_paused: bool = False
+    db: sqlite3.Connection, *, enabled_only: bool = True, with_paused: bool = False,
+    mark_paused: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """`with_paused`: the paused Watches stay in their lists (what the Admin chat shows and
-    exports); without it they are left out, which is how a running Source stops polling them."""
+    exports); without it they are left out, which is how a running Source stops polling them.
+    `mark_paused` (implies `with_paused`): a paused Watch carries `paused: true`, as in an
+    export."""
+    with_paused = with_paused or mark_paused
     sections: dict[str, dict[str, Any]] = {}
     where = "WHERE enabled = 1" if enabled_only else ""
     keep = "" if with_paused or not _has_paused(db) else "AND paused = 0"
@@ -60,11 +76,16 @@ def _read_sections(
         f"SELECT source, settings FROM source_settings {where} ORDER BY rowid"
     ):
         section: dict[str, Any] = json.loads(settings)
-        section[WATCH_KEYS[source]] = [
-            json.loads(body) for (body,) in db.execute(
-                f"SELECT body FROM watches WHERE source = ? {keep} ORDER BY position", (source,)
-            )
-        ]
+        watches: list[Any] = []
+        for body, paused in db.execute(
+            f"SELECT body, {'paused' if mark_paused else '0'} FROM watches "
+            f"WHERE source = ? {keep} ORDER BY position", (source,)
+        ):
+            watch = json.loads(body)
+            if paused:
+                watch["paused"] = True
+            watches.append(watch)
+        section[WATCH_KEYS[source]] = watches
         sections[source] = section
     return sections
 
@@ -142,9 +163,13 @@ class WatchStore:
 
     def all_sections(self) -> dict[str, dict[str, Any]]:
         """Like `enabled_sections`, but including the Sources that are switched off and the
-        paused Watches (what `/list` shows and an export writes, so that a backup keeps
-        them; importing one resumes the paused Watches)."""
+        paused Watches (what `/list` shows; see `export_sections` for an export)."""
         return _read_sections(self._db, enabled_only=False, with_paused=True)
+
+    def export_sections(self) -> dict[str, dict[str, Any]]:
+        """`all_sections` as an export writes it: a paused Watch carries `paused: true`, so that
+        restoring the file keeps it paused."""
+        return _read_sections(self._db, enabled_only=False, mark_paused=True)
 
     def paused_names(self, source: str) -> set[str]:
         return {name for (name,) in self._db.execute(
@@ -177,28 +202,49 @@ class WatchStore:
     def set_settings(self, source: str, settings: Mapping[str, Any]) -> None:
         """Replace the Source-level settings (the section's keys other than the Watch list)."""
         with self._db:
-            self._ensure_source(source)
-            self._db.execute(
-                "UPDATE source_settings SET settings = ? WHERE source = ?",
-                (json.dumps(dict(settings)), source),
-            )
+            self._set_settings(source, settings)
+
+    def _set_settings(self, source: str, settings: Mapping[str, Any]) -> None:
+        self._ensure_source(source)
+        self._db.execute(
+            "UPDATE source_settings SET settings = ? WHERE source = ?",
+            (json.dumps(dict(settings)), source),
+        )
 
     def upsert_watch(self, source: str, watch: Mapping[str, Any]) -> None:
         """Add a Watch (a new Source is created enabled) or replace the one of that name, which
         keeps its place in the list."""
         with self._db:
-            self._ensure_source(source)
-            body = json.dumps(dict(watch))
-            updated = self._db.execute(
-                "UPDATE watches SET body = ? WHERE source = ? AND name = ?",
-                (body, source, watch["name"]),
+            self._upsert(source, watch)
+
+    def _upsert(self, source: str, watch: Mapping[str, Any]) -> None:
+        self._ensure_source(source)
+        body = json.dumps(dict(watch))
+        updated = self._db.execute(
+            "UPDATE watches SET body = ? WHERE source = ? AND name = ?",
+            (body, source, watch["name"]),
+        )
+        if updated.rowcount == 0:
+            self._db.execute(
+                "INSERT INTO watches (source, name, position, body) VALUES "
+                "(?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM watches WHERE source = ?), ?)",
+                (source, watch["name"], source, body),
             )
-            if updated.rowcount == 0:
-                self._db.execute(
-                    "INSERT INTO watches (source, name, position, body) VALUES "
-                    "(?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM watches WHERE source = ?), ?)",
-                    (source, watch["name"], source, body),
-                )
+
+    def apply_import(self, imports: Sequence[SourceImport]) -> None:
+        """Write the settings, Watches and paused flags of every Source in one transaction:
+        all of it, or nothing."""
+        with self._db:
+            for item in imports:
+                if item.settings is not None:
+                    self._set_settings(item.source, item.settings)
+                for watch in item.watches:
+                    self._upsert(item.source, watch)
+                for name, paused in item.paused.items():
+                    self._db.execute(
+                        "UPDATE watches SET paused = ? WHERE source = ? AND name = ?",
+                        (int(paused), item.source, name),
+                    )
 
     def remove_watch(self, source: str, name: str) -> bool:
         with self._db:

@@ -179,14 +179,14 @@ def test_the_sessions_move_a_pending_post_current_with_a_rename_and_drop_it_with
 
     for module in (mydealz, kleinanzeigen):
         session = module._Session.__new__(module._Session)  # noqa: SLF001
-        state = type("S", (), {"quiet": {"tv", "tech"}, "post_current": {"tv"},
+        state = type("S", (), {"post_current": {"tv"},
                                "searches": {}})()
         session._schedule = type("Sch", (), {"state": state})()  # type: ignore[attr-defined]
         session._state = state  # type: ignore[attr-defined]
         session._move_state("tv", "television")
-        assert state.quiet == {"television", "tech"} and state.post_current == {"television"}
+        assert state.post_current == {"television"}
         session._move_state("television", None)
-        assert state.quiet == {"tech"} and state.post_current == set()
+        assert state.post_current == set()
 
 
 @pytest.fixture

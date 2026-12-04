@@ -6,7 +6,7 @@ import logging
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -26,8 +26,10 @@ from .adminchat import Dispatcher
 from .commands import build_dispatcher
 from .hub import TelegramHub
 from .listener import AdminListener
-from .source import Change, Forget, Rename, Source, SourceBuilder, SourceContext, SourceSession
-from .state import StateError, forget_watch_state, rename_watch_state
+from .source import (
+    Change, Forget, Reseed, Rename, Source, SourceBuilder, SourceContext, SourceSession,
+)
+from .state import StateError, forget_watch_state, rename_watch_state, reseed_watch_state
 from .watchstore import WATCH_KEYS, WatchStore
 
 log = logging.getLogger(__name__)
@@ -115,7 +117,10 @@ class Orchestrator:
         self._dispatcher: Dispatcher = build_dispatcher()
         self._runners: dict[str, _Runner] = {}  # the Sources that run now (or are starting)
         self._threads: list[threading.Thread] = []
-        self._runners_lock = threading.Lock()  # guards `_runners`, `_threads` and `_closed`
+        self._runners_lock = threading.Lock()  # guards `_runners`, `_threads` and `_closed`; no I/O
+        # Held while a Source has no thread and its state is changed offline (`changed`, the end
+        # of a thread), so no Source starts in between. Taken before `_runners_lock`, never inside.
+        self._offline_lock = threading.Lock()
         self._closed: set[int] = set()
         self.ready = threading.Event()  # set once the listener and the Sources are started
 
@@ -142,7 +147,7 @@ class Orchestrator:
             )
             hub.discover(u.chat_id for u in chats if u.target)
             self._hub = hub
-            self._send_start_warning(hub)
+            self._send_start_warning()
             listener = AdminListener(
                 hub, self._db_path, self._admin, self._dispatcher, self._stop, self._wait,
                 poll_timeout=self._listen_poll, gap=self._listen_gap,
@@ -193,50 +198,85 @@ class Orchestrator:
         except Exception:  # noqa: BLE001 - closing must not hide what ended the run
             log.exception("closing the %s source failed", source.name)
 
-    def _send_start_warning(self, hub: TelegramHub) -> None:
-        if self._start_warning is None:
-            return
-        self._warn_admin(self._start_warning)
+    def _send_start_warning(self) -> None:
+        if self._start_warning is not None:
+            self._tell_admin(self._start_warning)
 
-    def _warn_admin(self, text: str) -> None:
+    def _tell_admin(self, text: str, *, warning: bool = True) -> bool:
+        """Send `text` to the Admin chat (a warning, or a plain message); with no Admin chat, or
+        when Telegram fails, it is logged instead. True: nothing more to try (sent, or nobody to
+        tell); False: Telegram failed. Never call it with `_runners_lock` held: it can sleep."""
         if self._admin is None or self._hub is None:
             log.warning("no admin chat configured; not reported: %s", text)
-            return
+            return True
         try:
-            self._hub.send_warning(self._admin, text)
+            if warning:
+                self._hub.send_warning(self._admin, text)
+            else:
+                self._hub.send_message(self._admin, text)
         except TelegramError as exc:
-            log.error("could not send a warning to the admin chat: %s", exc)
+            log.error("could not tell the admin chat: %s (%s)", text, exc)
+            return False
+        return True
+
+    def _warn_all(self, problems: Sequence[str]) -> None:
+        for problem in problems:
+            self._tell_admin(problem)
 
     # ---- live changes (SourceControl) --------------------------------------------------------
     def changed(self, source: str, *changes: Change) -> None:
+        if self._stop.is_set() or self._hub is None:
+            return  # shutting down, or still starting up (the start reads the store anyway)
         problems: list[str] = []
-        with self._runners_lock:
-            if self._stop.is_set() or self._hub is None:
-                return  # shutting down, or still starting up (the start reads the store anyway)
-            runner = self._runners.get(source)
+        with self._offline_lock:  # a thread cannot end meanwhile, nor another start
+            with self._runners_lock:
+                runner = self._runners.get(source)
             if runner is None:  # nothing runs that could be inside a cycle: do it now
-                for change in changes:
-                    if isinstance(change, Forget | Rename):
-                        self._change_state(source, change, problems)
-            with WatchStore(self._db_path) as store:
-                section = store.enabled_sections().get(source)
-            want = section is not None and bool(section.get(WATCH_KEYS[source]))
-            if runner is None:
-                if want:
-                    self._start_later(source, section or {})
-            elif not want:
-                with runner.lock:  # the thread stops; what is left is done when it has
-                    runner.changes.extend(changes)
-                runner.off.set()
-                runner.wake.set()
+                problems = self._apply_offline(source, changes)
+                section = self._section(source)
+                if section and section.get(WATCH_KEYS[source]):
+                    self._start_switched_on(source, section)
             else:
-                runner.off.clear()  # also takes back a stop it has not acted on yet
-                with runner.lock:
-                    runner.dirty = True
-                    runner.changes.extend(changes)
-                runner.wake.set()
-        for problem in problems:
-            self._warn_admin(problem)
+                section = self._section(source)
+                want = bool(section and section.get(WATCH_KEYS[source]))
+                with self._runners_lock:
+                    with runner.lock:
+                        mapped = _through_renames(runner.changes, changes)
+                        runner.changes.extend(mapped)
+                        if want:
+                            runner.dirty = True
+                    if want:
+                        runner.off.clear()  # also takes back a stop it has not acted on yet
+                    else:
+                        runner.off.set()  # the thread stops; what is left is done when it has
+                    runner.wake.set()
+        self._warn_all(problems)
+
+    def _section(self, source: str) -> Mapping[str, Any] | None:
+        with WatchStore(self._db_path) as store:
+            return store.enabled_sections().get(source)
+
+    def _apply_offline(self, source: str, changes: Sequence[Change | _Applied]) -> list[str]:
+        """Do the changes that need no session, in order, for a Source with no thread (caller
+        holds `_offline_lock`). A Reseed is done on the state file, so the next run of the
+        Watch seeds it silently. Returns what did not work, for the Admin chat."""
+        problems: list[str] = []
+        renames: list[Rename] = []
+        for change in changes:
+            if isinstance(change, _Applied):
+                continue
+            change = _through(change, renames)
+            if isinstance(change, Forget | Rename):
+                if self._change_state(source, change, problems) and isinstance(change, Rename):
+                    renames.append(change)
+            elif isinstance(change, Reseed):
+                try:
+                    reseed_watch_state(self._db_path, source, change.watch)
+                except (StateError, sqlite3.Error) as exc:
+                    problems.append(
+                        f"{source}: '{change.watch}' could not be marked for a new start "
+                        f"({exc}); it may post all its results.")
+        return problems
 
     def _change_state(
         self, source: str, change: Forget | Rename, problems: list[str]
@@ -261,7 +301,9 @@ class Orchestrator:
                 self._hub.rename_hearts(source, change.old, change.new)
         return True
 
-    def _start_later(self, name: str, section: Mapping[str, Any]) -> None:
+    def _start_switched_on(self, name: str, section: Mapping[str, Any]) -> None:
+        """Start the thread of a Source that has just been switched on (or got its first
+        Watch). Its startup steps run in that thread."""
         if self._builder is None:
             log.warning("%s should run now, but no source builder is configured", name)
             return
@@ -270,7 +312,9 @@ class Orchestrator:
         except ConfigError as exc:
             log.error("cannot start %s: %s", name, exc)
             return
-        self._launch(source, prepared=False)
+        with self._runners_lock:
+            if not self._stop.is_set():  # `_join_sources` has taken the threads: no launch after
+                self._launch(source, prepared=False)
 
     def is_running(self, source: str) -> bool:
         with self._runners_lock:
@@ -336,13 +380,11 @@ class Orchestrator:
     def _run_source(self, runner: _Runner) -> None:
         source = runner.source
         try:
-            if not runner.prepared and not self._start_late(runner):
+            if not runner.prepared and not self._startup_steps(runner):
                 return
             while True:
-                with self._runners_lock:
-                    if self._stop.is_set() or runner.off.is_set():
-                        self._forget(runner)  # decided under the lock: `changed` cannot miss it
-                        return
+                if (self._stop.is_set() or runner.off.is_set()) and self._retire(runner):
+                    return
                 try:
                     self._serve(runner)
                 except Exception as exc:  # noqa: BLE001 - one Source must never take the process down
@@ -351,26 +393,28 @@ class Orchestrator:
                     self._report_crash(source, exc)
                     self._idle(runner, self._restart_pause)
         finally:
-            with self._runners_lock:
-                self._forget(runner)
+            self._retire(runner, force=True)
             self._close_once(source)
 
-    def _forget(self, runner: _Runner) -> None:
-        """The thread ends (caller holds `_runners_lock`). Whole-Watch changes that reached it
-        too late for its last gap are done now: no cycle can be running."""
-        if self._runners.get(runner.source.name) is not runner:
-            return
-        del self._runners[runner.source.name]
-        with runner.lock:
-            left, runner.changes = runner.changes, []
-        problems: list[str] = []
-        for change in left:
-            if isinstance(change, Forget | Rename):
-                self._change_state(runner.source.name, change, problems)
-        for problem in problems:
-            self._warn_admin(problem)
+    def _retire(self, runner: _Runner, *, force: bool = False) -> bool:
+        """The thread ends: it leaves `_runners`, and whole-Watch changes that reached it too
+        late for its last gap are done now (no cycle can be running; no Source starts meanwhile).
+        False, nothing done, when it is not to end after all (`changed` took back the stop)."""
+        name = runner.source.name
+        with self._offline_lock:
+            with self._runners_lock:  # decided here: `changed` cannot miss it
+                if not (force or self._stop.is_set() or runner.off.is_set()):
+                    return False
+                if self._runners.get(name) is not runner:
+                    return True
+                del self._runners[name]
+                with runner.lock:
+                    left, runner.changes = runner.changes, []
+            problems = self._apply_offline(name, left)
+        self._warn_all(problems)
+        return True
 
-    def _start_late(self, runner: _Runner) -> bool:
+    def _startup_steps(self, runner: _Runner) -> bool:
         """The startup steps for a Source that was switched on: its chats are checked, then it
         is prepared. On failure the Source is switched off again and the Admin chat told."""
         source, hub = runner.source, self._hub
@@ -384,7 +428,7 @@ class Orchestrator:
             log.exception("could not start %s", source.name)
             with WatchStore(self._db_path) as store:
                 store.set_enabled(source.name, False)
-            self._warn_admin(
+            self._tell_admin(
                 f"{source.name}: could not start ({exc}). It is switched off; fix that and "
                 "switch it on again.")
             return False
@@ -451,16 +495,18 @@ class Orchestrator:
                     problems: list[str] = []
                     if not self._change_state(name, head, problems):
                         queue.pop(0)
-                        for problem in problems:
-                            self._warn_admin(problem)
+                        self._warn_all(problems)
                         continue
                     queue[0] = head = _Applied(head)
+                    if isinstance(head.change, Rename):  # what came in since is about the new name
+                        with runner.lock:
+                            runner.changes[:] = _through_renames([head.change], runner.changes)
                     self._after_state_change(name, head.change)
                 self._reload(runner, session, [head.change])
                 queue.pop(0)
         except ConfigError as exc:
             log.warning("%s: changed configuration not applied: %s", name, exc)
-            self._warn_admin(f"{name}: the changed configuration was not applied ({exc}). "
+            self._tell_admin(f"{name}: the changed configuration was not applied ({exc}). "
                              "It keeps running with the previous one.")
         except BaseException:
             with runner.lock:  # the restarted session gets what is left again
@@ -474,23 +520,20 @@ class Orchestrator:
         name = runner.source.name
         with WatchStore(self._db_path) as store:
             section = store.enabled_sections().get(name)
-        if section is None:
-            return  # switched off meanwhile: the loop stops at its next turn
+        if section is None:  # switched off meanwhile: the loop stops at its next turn
+            for change in changes:  # a Reseed still has to happen, on the state file
+                if isinstance(change, Reseed):
+                    self._warn_all(self._apply_offline(name, [change]))
+            return
         session.apply_changes(section, changes)
         if not section.get(WATCH_KEYS[name]):
             runner.off.set()  # the last Watch left (removed or paused): nothing to run
 
     def _after_state_change(self, source: str, change: Forget | Rename) -> None:
         """Tell the Admin chat that a change made between two cycles is done."""
-        text = (f"{source}: removed '{change.watch}' and its state." if isinstance(change, Forget)
-                else f"{source}: renamed '{change.old}' to '{change.new}'.")
-        if self._admin is None or self._hub is None:
-            log.info(text)
-            return
-        try:
-            self._hub.send_message(self._admin, text)
-        except TelegramError as exc:
-            log.error("could not confirm to the admin chat: %s (%s)", text, exc)
+        self._tell_admin(
+            f"{source}: removed '{change.watch}' and its state." if isinstance(change, Forget)
+            else f"{source}: renamed '{change.old}' to '{change.new}'.", warning=False)
 
     def _hand_over_hearts(self, hub: TelegramHub, source: Source, session: SourceSession) -> None:
         """Give this Source the hearts the listener queued for it since its last cycle."""
@@ -510,14 +553,35 @@ class Orchestrator:
             return
         text = (f"{source.name}: stopped with {type(exc).__name__}: {exc}. "
                 f"Restarting in {self._restart_pause:.0f} s.")
-        if self._admin is None or self._hub is None:
+        if self._tell_admin(text):  # a failed send is tried again at the next crash
             self._last_report[source.name] = now
-            log.warning("no admin chat configured; crash not reported: %s", text)
-            return
-        try:
-            self._hub.send_warning(self._admin, text)
-        except TelegramError as exc2:
-            log.error("could not report the crash of %s: %s", source.name, exc2)
-            return
-        self._last_report[source.name] = now
 
+
+def _through(change: Change, renames: Sequence[Rename]) -> Change:
+    """`change` as it reads after the pending `renames` are done: a Watch that is about to get
+    a new name is addressed by that name."""
+    for rename in renames:
+        if isinstance(change, Rename):
+            if change.old == rename.old:
+                change = replace(change, old=rename.new)
+        elif change.watch == rename.old:
+            change = replace(change, watch=rename.new)
+    return change
+
+
+def _through_renames(
+    pending: Sequence[Change | _Applied], changes: Sequence[Change | _Applied]
+) -> list[Change | _Applied]:
+    """`changes` mapped through the Renames that are still waiting in `pending` and those
+    that come earlier in `changes` itself (a Watch changed by its old name after a /rename)."""
+    renames = [c for c in pending if isinstance(c, Rename)]
+    out: list[Change | _Applied] = []
+    for change in changes:
+        if isinstance(change, _Applied):
+            out.append(change)
+            continue
+        mapped = _through(change, renames)
+        out.append(mapped)
+        if isinstance(mapped, Rename):
+            renames.append(mapped)
+    return out

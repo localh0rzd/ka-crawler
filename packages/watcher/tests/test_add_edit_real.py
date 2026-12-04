@@ -156,6 +156,19 @@ def test_a_blocked_site_during_the_lookup_is_refused_with_a_clear_message(world:
     assert stored(db) == before
 
 
+def test_a_block_found_by_a_check_puts_the_running_source_into_back_off(world: Any, db: Path):
+    world.location_status = 429
+    with Real(world, db) as r:
+        wait_until(lambda: r.seeded("rad"))
+        assert "blocked" in r.say(f"/add kleinanzeigen\n{NEW}")
+        assert r.source._state.backing_off()  # noqa: SLF001
+        assert r.source._state.for_search("rad").failures == 1  # noqa: SLF001
+        world.location_status = 200  # the site is fine again, but the Source stays off it
+        n = len(world.ka_requests)
+        reply = r.say(f"/add kleinanzeigen\n{NEW}")
+        assert len(world.ka_requests) == n and "backing off" in reply
+
+
 def test_a_source_in_back_off_refuses_the_checks_without_asking_the_site(world: Any, db: Path):
     before = stored(db)
     with Real(world, db) as r:
@@ -232,3 +245,13 @@ def test_the_button_posts_the_current_matches_once_through_the_normal_send_path(
                                                if q.method == "answerCallbackQuery"]) == 3)
         time.sleep(0.3)
     assert len([p for p in posts(world) if p.method == "sendMessage"]) == 2
+
+
+def test_a_check_for_a_watch_that_is_not_in_the_section_says_watch_not_search(
+    world: Any, db: Path
+):
+    from watchconfig import ConfigError
+
+    with Real(world, db) as r:
+        with pytest.raises(ConfigError, match="Watch 'nope' is not in the section"):
+            r.source.check_watch({"searches": [{"name": "x", "term": "y"}]}, "nope", fast)

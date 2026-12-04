@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import random
-from collections.abc import Callable, Sequence
+import threading
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 
 import httpx
@@ -54,11 +55,35 @@ class RuntimeState:
 
     searches: dict[str, SearchState] = field(default_factory=dict)
     last_warning: dict[str, float] = field(default_factory=dict)
-    quiet: set[str] = field(default_factory=set)  # seed these searches silently, `backfill` or not
     post_current: set[str] = field(default_factory=set)  # post the current matches that have no Post
+    # The back-off is written by the Source thread (a cycle) and by Admin chat checks that hit a
+    # block (another thread): both go through this lock.
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def for_search(self, name: str) -> SearchState:
         return self.searches.setdefault(name, SearchState())
+
+    def record_blocked(self, names: Iterable[str], now: float) -> float:
+        """The site blocked a request: back the searches `names` off, as a blocked scan does.
+        Returns the longest delay."""
+        delay = 0.0
+        with self.lock:
+            for name in names:
+                st = self.for_search(name)
+                st.failures += 1
+                st.next_due = now + backoff_delay(st.failures)
+                delay = max(delay, backoff_delay(st.failures))
+        return delay
+
+    def record_polled(self, name: str, next_due: float) -> None:
+        with self.lock:
+            st = self.for_search(name)
+            st.failures = 0
+            st.next_due = next_due
+
+    def backing_off(self) -> bool:
+        with self.lock:
+            return any(st.failures for st in self.searches.values())
 
 
 @dataclass
@@ -134,14 +159,11 @@ def run_cycle(
         report = SearchReport(search.name)
         try:
             runner.run_search(search, report)
-            st.failures = 0
-            st.next_due = _next_poll(clock, rng)
+            state.record_polled(search.name, _next_poll(clock, rng))
         except Blocked as exc:
-            st.failures += 1
-            st.next_due = clock() + backoff_delay(st.failures)
+            delay = state.record_blocked([search.name], clock())
             report.errors.append(f"blocked: {exc}")
-            log.warning("search %s blocked (%s); backing off %.0fs",
-                        search.name, exc, backoff_delay(st.failures))
+            log.warning("search %s blocked (%s); backing off %.0fs", search.name, exc, delay)
             runner.warn(
                 "blocked",
                 f"Kleinanzeigen: the site appears to block requests (search "
@@ -150,7 +172,8 @@ def run_cycle(
         except Exception as exc:  # noqa: BLE001 - isolate failures per search
             log.exception("search %s failed", search.name)
             report.errors.append(f"{type(exc).__name__}: {exc}")
-            st.next_due = _next_poll(clock, rng)
+            with state.lock:
+                st.next_due = _next_poll(clock, rng)
         log.info(report.line())
         reports.append(report)
     return reports
@@ -216,7 +239,6 @@ class _Runner:
         if not page.stubs:
             if page.no_results:
                 self.store.mark_seeded(search.name)
-                self.state.quiet.discard(search.name)
                 self.state.post_current.discard(search.name)  # nothing online to post
                 return True
             self.warn(
@@ -243,7 +265,7 @@ class _Runner:
             self._read_until_known(search, page.stubs, stubs, report)
         report.seen = len(stubs)
 
-        if seeding and not forced and (not search.backfill or search.name in self.state.quiet):
+        if seeding and not forced and (not search.backfill or self.store.is_quiet(search.name)):
             for stub in stubs:
                 if self.store.get(search.name, stub.ad_id) is None:  # a Hearted listing keeps its record
                     self.store.save(
@@ -252,7 +274,6 @@ class _Runner:
                         desc_hash=None, matched=None, notified=False,
                     )
             self.store.mark_seeded(search.name)
-            self.state.quiet.discard(search.name)
             log.info("search %s: seeded %d listings silently", search.name, len(stubs))
             return True
 
@@ -269,7 +290,6 @@ class _Runner:
                 log.warning("search %s: %s", search.name, exc)
         if seeding:
             self.store.mark_seeded(search.name)
-            self.state.quiet.discard(search.name)
         if forced and ok and not self.should_stop():
             self.state.post_current.discard(search.name)  # an interrupted pass stays pending
         return ok

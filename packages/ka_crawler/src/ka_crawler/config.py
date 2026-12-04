@@ -111,7 +111,7 @@ def parse_kleinanzeigen(
         name = s.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ConfigError(f"searches[{i}]: 'name' is required")
-        where = f"search '{name}'"
+        where = f"Watch '{name}'"
         if name in names:
             raise ConfigError(f"{where}: duplicate search name")
         names.add(name)

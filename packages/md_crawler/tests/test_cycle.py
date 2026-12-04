@@ -871,10 +871,10 @@ def test_a_reseeded_watch_records_what_is_online_silently_and_never_reposts(
     site.threads = [thread_json(2), thread_json(1)]
     store.reseed("all")
     state = MdState()
-    state.quiet.add("all")
+    assert store.is_quiet("all")
     run_cycle(Config((watch(backfill=True),)), store, site.client, poster=poster,
               sleep=FakeClock().sleep, state=state)
-    assert len(tg.sent) == 1 and not state.quiet  # no backfill after a reseed, and Thread 1 stays posted once
+    assert len(tg.sent) == 1 and not store.is_quiet("all")  # no backfill after a reseed, and Thread 1 stays posted once
     site.threads = [thread_json(3), *site.threads]
     cycle(site, store, poster, watch(backfill=True))
     [_, new] = tg.sent  # only what appears afterwards

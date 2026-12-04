@@ -26,12 +26,13 @@ class Running:
     """An Orchestrator running in a background thread until `stop`."""
 
     def __init__(
-        self, sources: list[FakeSource], tg: FakeTelegram, db: Path, **kwargs: Any
+        self, sources: list[FakeSource], tg: FakeTelegram, db: Path,
+        admin: int | str | None = ADMIN, **kwargs: Any
     ) -> None:
         self.stop = threading.Event()
         self.error: BaseException | None = None
         self.orchestrator = Orchestrator(
-            sources, token=TOKEN, admin_chat_id=ADMIN, db_path=db, http=tg.client,
+            sources, token=TOKEN, admin_chat_id=admin, db_path=db, http=tg.client,
             stop=self.stop, restart_pause=0.01, listen_poll=0, listen_gap=0.005,
             error_pause=0.01, **kwargs,
         )

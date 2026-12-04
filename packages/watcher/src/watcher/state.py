@@ -12,7 +12,9 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+from ka_crawler.store import Store as KaStore
 from ka_crawler.store import forget_search, rename_search
+from md_crawler.store import Store as MdStore
 from md_crawler.store import forget_mydealz_watch, rename_mydealz_watch
 
 from .watchstore import remove_watch_row, rename_watch_row
@@ -36,6 +38,34 @@ def _rename(db: sqlite3.Connection, source: str, old: str, new: str) -> None:
         rename_search(db, old, new)
     elif source == "mydealz":
         rename_mydealz_watch(db, old, new)
+    else:
+        raise StateError(f"unknown Source {source!r}")
+
+
+def reseed_watch_state(db_path: Path, source: str, name: str) -> None:
+    """Forget what the Watch has seen, so its next scan seeds it silently (the flag is stored
+    with it). For a Source with no session to do it: off, stopping, or without a Watch to run.
+    A Watch that does not exist (any more) is left alone."""
+    db = sqlite3.connect(str(db_path), timeout=30.0)
+    try:
+        exists = db.execute("SELECT 1 FROM watches WHERE source = ? AND name = ?",
+                            (source, name)).fetchone() is not None
+    finally:
+        db.close()
+    if not exists:
+        return
+    if source == "kleinanzeigen":
+        ka = KaStore(db_path)
+        try:
+            ka.reseed(name)
+        finally:
+            ka.close()
+    elif source == "mydealz":
+        md = MdStore(db_path)
+        try:
+            md.reseed(name)
+        finally:
+            md.close()
     else:
         raise StateError(f"unknown Source {source!r}")
 

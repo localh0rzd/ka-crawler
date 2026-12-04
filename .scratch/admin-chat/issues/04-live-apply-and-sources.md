@@ -4,9 +4,9 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: settings change takes effect next cycle; switching a Source off lets the running cycle finish; on starts it (running its `prepare`); zero Sources at startup is fine
-- [ ] Startup Telegram check still covers every chat in use; chats used later are checked when added (see 05)
-- [ ] README: Source on/off and `/settings`; DESIGN.md: "config changes require a restart" now only for `telegram:`
-- [ ] No deprecated libraries or APIs
+- [x] Tests: settings change takes effect next cycle; switching a Source off lets the running cycle finish; on starts it (running its `prepare`); zero Sources at startup is fine
+- [x] Startup Telegram check still covers every chat in use; chats used later are checked when added (see 05)
+- [x] README: Source on/off and `/settings`; DESIGN.md: "config changes require a restart" now only for `telegram:`
+- [x] No deprecated libraries or APIs

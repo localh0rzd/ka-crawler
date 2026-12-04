@@ -184,3 +184,18 @@ def test_a_dry_run_without_a_database_uses_the_yaml_and_creates_no_file(
     assert main(["--once", "-c", str(cfg), "--db", str(db)], transport=site.transport) == 0
     assert "[tech] MATCH Sony Kopfhörer" in capsys.readouterr().out
     assert not db.exists()
+
+
+def test_source_builder_builds_a_source_from_a_stored_section_and_rejects_an_invalid_one():
+    from watchconfig import ConfigError
+
+    from watcher.cli import source_builder
+    from watcher.config import parse_config
+    from watcher.mydealz import MydealzSource
+
+    config = parse_config({"telegram": {"default_chat_id": 5}}, {}, require_token=False)
+    build = source_builder(config, None)
+    source = build("mydealz", {"interval": 90, "watches": [{"name": "w"}]})
+    assert isinstance(source, MydealzSource) and source.name == "mydealz"
+    with pytest.raises(ConfigError):
+        build("mydealz", {"interval": 1, "watches": [{"name": "w"}]})

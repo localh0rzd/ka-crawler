@@ -519,7 +519,19 @@ a few seconds, independent of how often the Sources poll.
 | --------- | ------------ |
 | `/help`   | Lists the commands. |
 | `/list`   | One message per Source with a button per Watch (`(off)` marks a switched-off Source). Pressing a button shows that Watch as YAML, in the layout of its config entry. |
+| `/settings <source>` | Shows the Source's settings (`mydealz`: `interval`, `recheck_interval`, `expired_watch_days`; Kleinanzeigen has none) as YAML. Send `/settings mydealz` followed by the complete new YAML (on the next lines) to change them; the same checks as at startup apply, and nothing changes when one fails. Keys you leave out go back to their default. |
 | `/export` | Sends `watcher-config.yaml`: every Source section with its settings and Watches, in the config file layout. This is the **backup**: paste it into a config file or import it again unchanged. |
+
+**Source on/off.** Every Source in `/list` has a *Switch off* / *Switch on* button. Switching off lets
+the Source finish the cycle it is in and then stops its thread; the Watches and all state are kept.
+Switching on starts it again, with the same checks as at startup (the Telegram setup of its chats,
+then the Source's own preparation); if that fails, you get a message and the Source is switched off
+again. A Source without Watches does not run until it has one. The watcher also runs with no Source
+at all and then only answers the Admin chat.
+
+**Changes apply live.** A changed setting or Watch list is picked up by the affected Source between
+two cycles (never in the middle of one, never while it is sending); no restart is needed. Only
+`telegram:` in the config file (chat ids, the bot token in the environment) needs a restart.
 
 If the config file still contains Source sections that are ignored (the Watches live in the
 database since the first start imported them), the Admin chat gets one warning at each start.

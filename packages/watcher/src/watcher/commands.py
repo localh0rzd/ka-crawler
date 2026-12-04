@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import yaml
+from watchconfig import ConfigError
 
 from .adminchat import (
     SOURCE_TITLES,
@@ -39,16 +40,13 @@ def build_dispatcher() -> Dispatcher:
         for source, section in sections.items():
             names = [w["name"] for w in section[WATCH_KEYS[source]]]
             title = SOURCE_TITLES.get(source, source)
-            state = "" if source in enabled else " (off)"
-            if not names:
-                ctx.say(f"{title}{state}: no Watches")
-                shown = True
-                continue
-            ctx.say(
-                f"{title}{state}: {len(names)} Watch{'es' if len(names) != 1 else ''}",
-                buttons=[[(name, encode_callback("show", source, watch_token(name)))]
-                         for name in names],
-            )
+            on = source in enabled
+            switch = ("Switch off", "off") if on else ("Switch on", "on")
+            rows = [[(name, encode_callback("show", source, watch_token(name)))] for name in names]
+            rows.append([(switch[0], encode_callback("source", source, switch[1]))])
+            summary = (f"{len(names)} Watch{'es' if len(names) != 1 else ''}"
+                       if names else "no Watches")
+            ctx.say(f"{title}{'' if on else ' (off)'}: {summary}", buttons=rows)
             shown = True
         if not shown:
             ctx.say("No Watches yet.")
@@ -62,6 +60,66 @@ def build_dispatcher() -> Dispatcher:
             ctx.say("That Watch no longer exists.")
             return
         ctx.say(f"<pre>{html.escape(watch_yaml(watch))}</pre>", html_text=True)
+
+    @d.callback("source")
+    def _source_switch(ctx: AdminContext, args: Sequence[str]) -> None:
+        source, state = args
+        if source not in WATCH_KEYS or state not in ("on", "off"):
+            ctx.say("This button is no longer valid.")
+            return
+        on = state == "on"
+        ctx.store.set_enabled(source, on)
+        ctx.control.changed(source)
+        ctx.answer()
+        title = SOURCE_TITLES.get(source, source)
+        if not on:
+            ctx.say(f"{title} is switched off. It stops after its current cycle; its Watches "
+                    "and state are kept.")
+        elif not ctx.store.all_sections()[source][WATCH_KEYS[source]]:
+            ctx.say(f"{title} is switched on, but has no Watches yet. It starts with the first one.")
+        else:
+            ctx.say(f"{title} is switched on. It starts now.")
+
+    @d.command("settings", "show or change a Source's settings: /settings <source> [YAML]")
+    def _settings(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
+        source, block = (args.split(None, 1) + [""])[:2] if args else ("", "")
+        if source not in WATCH_KEYS:
+            ctx.say(f"Usage: /settings <source> with <source> one of {', '.join(WATCH_KEYS)}. "
+                    "Add the new settings as a YAML block to change them.")
+            return
+        title = SOURCE_TITLES.get(source, source)
+        watch_key = WATCH_KEYS[source]
+        section = ctx.store.all_sections().get(source, {watch_key: []})
+        current = {k: v for k, v in section.items() if k != watch_key}
+        if not block.strip():
+            shown = yaml.safe_dump(current, sort_keys=False) if current else "{}\n"
+            ctx.say(f"{title} settings (keys left out use their defaults):\n"
+                    f"<pre>{html.escape(shown)}</pre>\nTo change them, send /settings {source} "
+                    "followed by the complete new YAML.", html_text=True)
+            return
+        try:
+            new = yaml.safe_load(block)
+        except yaml.YAMLError as exc:
+            ctx.say(f"Not changed: that is not valid YAML ({exc}).")
+            return
+        if new is None:
+            new = {}
+        if not isinstance(new, dict):
+            ctx.say("Not changed: the settings must be YAML key: value lines.")
+            return
+        if watch_key in new:
+            ctx.say(f"Not changed: '{watch_key}' are not settings; change Watches with "
+                    "/add, /edit and /remove.")
+            return
+        try:
+            ctx.control.check_section(source, {**new, watch_key: section[watch_key]})
+        except ConfigError as exc:
+            ctx.say(f"Not changed: {exc}")
+            return
+        ctx.store.set_settings(source, new)
+        ctx.control.changed(source)
+        when = "at its next cycle" if ctx.control.is_running(source) else "when it starts"
+        ctx.say(f"{title} settings saved; they apply {when}.")
 
     @d.command("export", "send every Source's settings and Watches as one YAML file (a backup)")
     def _export(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:

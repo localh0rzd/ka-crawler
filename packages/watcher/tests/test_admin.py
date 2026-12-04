@@ -66,8 +66,8 @@ def test_list_answers_with_the_watches_per_source_and_a_button_each(tg: FakeTele
         wait_until(lambda: len(by_method(tg, "sendMessage")) >= 2)
     ka, md = by_method(tg, "sendMessage")
     assert "Kleinanzeigen" in ka.text and "mydealz" in md.text
-    assert [label for label, _ in buttons(ka)] == ["rad"]
-    assert [label for label, _ in buttons(md)] == ["tech", "tv"]
+    assert [label for label, _ in buttons(ka)] == ["rad", "Switch off"]
+    assert [label for label, _ in buttons(md)] == ["tech", "tv", "Switch off"]
     assert all(len(data.encode()) <= MAX_CALLBACK_DATA for _, data in buttons(md))
 
 

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from tgpost import ChatUse, PostKey, PostSender
 
@@ -36,6 +36,44 @@ class SourceContext:
     should_stop: Callable[[], bool]
 
 
+@dataclass(frozen=True)
+class Reseed:
+    """The fetch parameters of this Watch changed: forget what it has seen and seed it silently
+    again, like a first run (tickets 05)."""
+
+    watch: str
+
+
+@dataclass(frozen=True)
+class Forget:
+    """This Watch was removed: delete its state (seen items, Hearts; tickets 06 and 07)."""
+
+    watch: str
+
+
+Change = Reseed | Forget
+"""A one-shot instruction to a running Source, on top of the new section it reloads. Add new
+kinds here (a rename, "post current matches") and handle them in the sessions' `apply_changes`."""
+
+
+class SourceControl(Protocol):
+    """What an Admin chat command may ask of the Orchestrator after it changed the store."""
+
+    def changed(self, source: str, *changes: Change) -> None:
+        """The enabled flag, settings or Watches of `source` changed in the store (write them
+        first). The Orchestrator starts the Source if it should run now and does not, stops it
+        after its current cycle if it should not, and otherwise hands the new section and
+        `changes` to its session between two cycles."""
+        ...
+
+    def is_running(self, source: str) -> bool: ...
+
+    def check_section(self, source: str, section: Mapping[str, Any]) -> None:
+        """Validate a whole Source section with the parser of the config file; raises
+        `ConfigError`."""
+        ...
+
+
 class SourceSession(Protocol):
     """One run of a Source inside its thread (a restart after a crash opens a new one)."""
 
@@ -47,6 +85,14 @@ class SourceSession(Protocol):
     def apply_hearts(self, hearts: Sequence[Heart]) -> None:
         """The Orchestrator read these hearts (any Source's; keep your own by `key.source`)
         since the last cycle."""
+        ...
+
+    def apply_changes(self, section: Mapping[str, Any], changes: Sequence[Change]) -> None:
+        """Between two cycles, never inside one: the Source's section in the store changed
+        (`section`, in the layout of the config: settings and the Watch list; the Source is
+        enabled). Replace the Watches and settings you work with, then carry out `changes`, in
+        order. A `ConfigError` keeps the old configuration (the Orchestrator reports it); any
+        other error restarts the session, which gets the changes again."""
         ...
 
     def poll(self) -> None:
@@ -99,3 +145,9 @@ class Source(Protocol):
         """One cycle against the live site, matches printed through `out`; nothing sent, no
         state written."""
         ...
+
+
+SourceBuilder = Callable[[str, Mapping[str, Any]], Source]
+"""Builds a Source (not yet prepared) from its name and its section of the store; raises
+`ConfigError` when the section is invalid. Lets the Orchestrator start a Source that was off
+and validate a section before it is saved."""

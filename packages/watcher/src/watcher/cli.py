@@ -9,13 +9,19 @@ import signal
 import sys
 import threading
 import time
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
 
 import httpx
 from tgpost import ChatLookupError, TelegramConfigError, check_telegram
+from ka_crawler.config import Config as KaConfig
+from md_crawler.config import Config as MdConfig
 from watchconfig import ConfigError
 
-from .config import SourceConfigs, WatcherConfig, import_pending, load_config, load_sources
+from .config import (
+    SourceConfigs, WatcherConfig, import_pending, load_config, load_sources, parse_source,
+)
 from .kleinanzeigen import KleinanzeigenSource
 from .logsetup import setup_logging
 from .mydealz import MydealzSource
@@ -25,15 +31,32 @@ from .source import Source
 log = logging.getLogger(__name__)
 
 
+def _make_source(
+    config: WatcherConfig, name: str, parsed: KaConfig | MdConfig,
+    transport: httpx.BaseTransport | None,
+) -> Source:
+    def parse(section: Mapping[str, Any]) -> Any:
+        return parse_source(config, name, section)
+
+    if isinstance(parsed, KaConfig):
+        return KleinanzeigenSource(parsed, transport=transport, parse=parse)
+    return MydealzSource(parsed, transport=transport, parse=parse)
+
+
+def source_builder(
+    config: WatcherConfig, transport: httpx.BaseTransport | None
+) -> Callable[[str, Mapping[str, Any]], Source]:
+    """Builds a Source from its section (of the database, or typed in the Admin chat). Raises
+    `ConfigError` for an invalid section."""
+    return lambda name, section: _make_source(
+        config, name, parse_source(config, name, section), transport)
+
+
 def build_sources(
-    configs: SourceConfigs, transport: httpx.BaseTransport | None
+    config: WatcherConfig, configs: SourceConfigs, transport: httpx.BaseTransport | None
 ) -> list[Source]:
-    sources: list[Source] = []
-    if configs.kleinanzeigen is not None:
-        sources.append(KleinanzeigenSource(configs.kleinanzeigen, transport=transport))
-    if configs.mydealz is not None:
-        sources.append(MydealzSource(configs.mydealz, transport=transport))
-    return sources
+    parsed = {"kleinanzeigen": configs.kleinanzeigen, "mydealz": configs.mydealz}
+    return [_make_source(config, name, c, transport) for name, c in parsed.items() if c is not None]
 
 
 def main(
@@ -70,7 +93,7 @@ def main(
         # the database is only read here: the one-time import of the YAML sections waits for
         # the Telegram check (the state file must not exist before it passes)
         configs = load_sources(config, args.db, read_only=args.once)
-        sources = build_sources(configs, transport)
+        sources = build_sources(config, configs, transport)
         if args.source is not None:
             names = [s.name for s in sources]
             if args.source not in names:
@@ -92,6 +115,7 @@ def main(
                     sources, token=config.bot_token, admin_chat_id=config.admin_chat_id,
                     db_path=args.db, http=http, stop=stop,
                     before_prepare=lambda: import_pending(configs, args.db),
+                    source_builder=source_builder(config, transport),
                     start_warning=ignored_sections_warning(configs.ignored_yaml, args.config),
                 ).run()
         finally:

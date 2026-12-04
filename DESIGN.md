@@ -15,7 +15,7 @@ Status: design agreed 2026-12-02, not yet implemented.
   `restart: unless-stopped`). Home IPs are far less likely to be
   blocked than VPS/datacenter IPs.
 - Bot token from env var (`TELEGRAM_BOT_TOKEN`), never in the config file.
-- Config changes to `telegram:` require a restart (no hot reload). Watches and Source settings live in the SQLite state file (ADR 0002; imported once from the YAML Source sections), not in the file.
+- Config changes to `telegram:` require a restart (no hot reload). Watches and Source settings live in the SQLite state file (ADR 0002; imported once from the YAML Source sections), not in the file, and apply live: the Orchestrator (`changed(source, *changes)`) starts a Source that should now run (Telegram check + `prepare` in its own thread), stops one that should not after its current cycle, and hands a running Source's session the new section plus one-shot `Change`s (`Reseed`, `Forget`, ...) between two cycles (`SourceSession.apply_changes`).
 - `--once` flag: run one poll cycle as a dry run, printing matches instead of sending (no token
   needed; if one is set, the startup validation below runs first).
 - **Startup validation** (`telegram_check.py`; with `--once` only if `TELEGRAM_BOT_TOKEN` is

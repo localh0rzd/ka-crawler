@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
+import math
 import random
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import httpx
 from ka_crawler.categories import resolve_categories
@@ -17,16 +20,22 @@ from ka_crawler.posting import SOURCE, chat_uses, photo_download_url
 from ka_crawler.store import Store
 from tgpost import ChatUse
 
-from .source import Heart, SourceContext, SourceSession
+from .source import Change, Heart, SourceContext, SourceSession
+
+log = logging.getLogger(__name__)
 
 
 class KleinanzeigenSource:
     name = SOURCE
 
     def __init__(
-        self, config: Config, *, transport: httpx.BaseTransport | None = None
+        self, config: Config, *, transport: httpx.BaseTransport | None = None,
+        parse: Callable[[Mapping[str, Any]], Config] | None = None,
     ) -> None:
+        """`parse` turns a section from the store into a `Config` (the config file's parser);
+        without it the Source cannot reload its Watches."""
         self._config = config
+        self._parse = parse
         self._transport = transport
         self._http: httpx.Client | None = None
         self._ka: KaClient | None = None
@@ -39,8 +48,19 @@ class KleinanzeigenSource:
     def _client(self) -> httpx.Client:
         return httpx.Client(timeout=30.0, follow_redirects=True, transport=self._transport)
 
-    def _resolve(self, ka: KaClient) -> Config:
-        return resolve_categories(resolve_locations(self._config, ka), ka)
+    def _resolve(self, ka: KaClient, config: Config | None = None) -> Config:
+        config = self._config if config is None else config
+        return resolve_categories(resolve_locations(config, ka), ka)
+
+    def reload(self, section: Mapping[str, Any]) -> Config:
+        """The configuration of a changed section, places and categories resolved through this
+        Source's client; from now on also what new sessions start with. Raises `ConfigError`
+        and leaves the old configuration when the section is invalid."""
+        assert self._ka is not None, "prepare() first"
+        if self._parse is None:
+            raise RuntimeError("this Source was built without a parser and cannot reload")
+        self._config = self._resolve(self._ka, self._parse(section))
+        return self._config
 
     def prepare(self, db_path: Path, sleep: Callable[[float], None]) -> None:
         self._http = self._client()
@@ -56,7 +76,7 @@ class KleinanzeigenSource:
         assert self._http is not None and self._ka is not None, "prepare() first"
         store = Store(ctx.db_path)
         store.resync_watched()
-        return _Session(self._config, store, self._http, self._ka, self._state, self._rng, ctx)
+        return _Session(self, self._config, store, self._http, self._ka, self._state, self._rng, ctx)
 
     def dry_run(
         self, *, sleep: Callable[[float], None], out: Callable[[str], None]
@@ -70,14 +90,22 @@ class KleinanzeigenSource:
 
 class _Session:
     def __init__(
-        self, config: Config, store: Store, http: httpx.Client, ka: KaClient,
-        state: RuntimeState, rng: random.Random, ctx: SourceContext,
+        self, source: KleinanzeigenSource, config: Config, store: Store, http: httpx.Client,
+        ka: KaClient, state: RuntimeState, rng: random.Random, ctx: SourceContext,
     ) -> None:
+        self._source = source
         self._config, self._store, self._http, self._ka = config, store, http, ka
         self._state, self._rng, self._ctx = state, rng, ctx
 
     def due_at(self) -> float:
-        return min(self._state.for_search(s.name).next_due for s in self._config.searches)
+        # no search at all (every Watch removed): nothing is due until a reload brings one
+        return min((self._state.for_search(s.name).next_due for s in self._config.searches),
+                   default=math.inf)
+
+    def apply_changes(self, section: Mapping[str, Any], changes: Sequence[Change]) -> None:
+        self._config = self._source.reload(section)
+        for change in changes:
+            log.warning("kleinanzeigen: %r is not supported yet", change)
 
     def apply_hearts(self, hearts: Sequence[Heart]) -> None:
         for heart in hearts:

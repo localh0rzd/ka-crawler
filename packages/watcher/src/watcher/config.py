@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 
 __all__ = [
     "ConfigError", "TOKEN_ENV", "SourceConfigs", "WatcherConfig", "import_pending", "load_config", "load_sources",
-    "parse_config",
+    "parse_config", "parse_source",
 ]
 
 TOKEN_ENV = "TELEGRAM_BOT_TOKEN"
@@ -115,27 +115,40 @@ def parse_config(raw: Any, env: Mapping[str, str], *, require_token: bool = True
     return WatcherConfig(token, admin_chat, default_chat, sections)
 
 
-def _parse_sources(
-    config: WatcherConfig, sections: Mapping[str, Any], *, require_watches: bool
-) -> SourceConfigs:
-    """The one parse path for Source sections, whether they come from the file, the database
-    or (later) the Admin chat."""
-    ka: KaConfig | None = None
-    if "kleinanzeigen" in sections:
-        ka = parse_kleinanzeigen(
-            sections["kleinanzeigen"], default_chat_id=config.default_chat_id,
+def parse_source(
+    config: WatcherConfig, name: str, section: Any, *, require_watches: bool = False
+) -> KaConfig | MdConfig:
+    """Validate one Source section (`name` is `kleinanzeigen` or `mydealz`): the one parser for
+    the config file, the database and the Admin chat. `ConfigError` when it is wrong."""
+    if name == "kleinanzeigen":
+        return parse_kleinanzeigen(
+            section, default_chat_id=config.default_chat_id,
             admin_chat_id=config.admin_chat_id, bot_token=config.bot_token,
             require_watches=require_watches,
         )
-    md: MdConfig | None = None
-    if "mydealz" in sections:
-        md = parse_mydealz(
-            sections["mydealz"], default_chat_id=config.default_chat_id,
+    if name == "mydealz":
+        return parse_mydealz(
+            section, default_chat_id=config.default_chat_id,
             admin_chat_id=config.admin_chat_id, require_watches=require_watches,
         )
+    raise ConfigError(f"unknown Source {name!r}")
+
+
+def _parse_sources(
+    config: WatcherConfig, sections: Mapping[str, Any], *, require_watches: bool
+) -> SourceConfigs:
+    """The Source sections of the file or the database, parsed; a Source without Watches is
+    None."""
+    ka = md = None
+    if "kleinanzeigen" in sections:
+        ka = parse_source(config, "kleinanzeigen", sections["kleinanzeigen"],
+                          require_watches=require_watches)
+    if "mydealz" in sections:
+        md = parse_source(config, "mydealz", sections["mydealz"],
+                          require_watches=require_watches)
     return SourceConfigs(
-        ka if ka is not None and ka.searches else None,
-        md if md is not None and md.watches else None,
+        ka if isinstance(ka, KaConfig) and ka.searches else None,
+        md if isinstance(md, MdConfig) and md.watches else None,
     )
 
 

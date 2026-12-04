@@ -67,6 +67,12 @@ class WatchStore:
     def close(self) -> None:
         self._db.close()
 
+    def __enter__(self) -> WatchStore:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
     @staticmethod
     def peek(path: Path | str) -> dict[str, dict[str, Any]] | None:
         """The enabled sections of a state file, read-only and without creating anything.

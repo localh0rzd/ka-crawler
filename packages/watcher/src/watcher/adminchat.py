@@ -28,6 +28,7 @@ from typing import Any
 import yaml
 
 from .hub import TelegramHub
+from .source import SourceControl
 from .watchstore import WATCH_KEYS, WatchStore
 
 log = logging.getLogger(__name__)
@@ -73,11 +74,14 @@ def keyboard(rows: Sequence[Sequence[Button]]) -> dict[str, Any]:
 
 @dataclass
 class AdminContext:
-    """What a handler may do: read and write the Watches, and answer in the Admin chat."""
+    """What a handler may do: read and write the Watches, tell the Orchestrator about it
+    (`control.changed(source, *changes)` after every write that a running Source must notice),
+    and answer in the Admin chat."""
 
     chat_id: int
     store: WatchStore
     hub: TelegramHub
+    control: SourceControl  # tell the Orchestrator what a change to the store means
     callback_id: str | None = None  # set when a button was pressed
     answered: bool = field(default=False, init=False)
 

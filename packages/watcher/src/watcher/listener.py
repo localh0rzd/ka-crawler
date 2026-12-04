@@ -18,6 +18,7 @@ from tgpost import TelegramError
 
 from .adminchat import AdminContext, Dispatcher
 from .hub import TelegramHub
+from .source import SourceControl
 from .watchstore import WatchStore
 
 log = logging.getLogger(__name__)
@@ -39,7 +40,9 @@ class AdminListener:
         poll_timeout: int,
         gap: float,
         error_pause: float,
+        control: SourceControl,
     ) -> None:
+        self._control = control
         self._hub, self._db_path, self._dispatcher = hub, db_path, dispatcher
         self._stop, self._sleep = stop, sleep
         self._poll_timeout, self._gap, self._error_pause = poll_timeout, gap, error_pause
@@ -76,7 +79,8 @@ class AdminListener:
             log.debug("ignored an update from chat %s (not the Admin chat)", chat_id)
             return
         ctx = AdminContext(
-            self._admin, store, self._hub, callback_id=query["id"] if query else None
+            self._admin, store, self._hub, self._control,
+            callback_id=query["id"] if query else None,
         )
         try:
             if query:

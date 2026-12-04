@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from tgpost import ChatUse, Post, PostKey
-from watcher.source import Heart, SourceContext
+from watcher.source import Change, Heart, SourceContext
 
 
 def wait_until(cond: Callable[[], bool], timeout: float = 10.0) -> None:
@@ -30,12 +31,24 @@ class FakeSession:
     def apply_hearts(self, hearts: Sequence[Heart]) -> None:
         self.source.hearts.extend(hearts)
 
+    def apply_changes(self, section: Mapping[str, Any], changes: Sequence[Change]) -> None:
+        src = self.source
+        if src.in_poll:
+            src.applied_during_poll = True
+        if src.apply_error is not None:
+            raise src.apply_error
+        src.applied.append((section, list(changes)))
+
     def poll(self) -> None:
         src = self.source
         src.polls += 1
         src.next_due = self.ctx.clock() + src.interval
-        if src.on_poll is not None:
-            src.on_poll(self)
+        src.in_poll = True
+        try:
+            if src.on_poll is not None:
+                src.on_poll(self)
+        finally:
+            src.in_poll = False
 
     def recheck(self) -> None:
         self.source.rechecks += 1
@@ -55,12 +68,15 @@ class FakeSource:
     def __init__(
         self, name: str, *, interval: float = 0.005,
         on_poll: Callable[[FakeSession], None] | None = None,
-        close_error: Exception | None = None,
+        close_error: Exception | None = None, uses: Sequence[ChatUse] = (),
+        prepare_error: Exception | None = None,
     ) -> None:
         self.name = name
         self.interval = interval
         self.on_poll = on_poll
         self.close_error = close_error  # raised by every session's close()
+        self.uses = list(uses)  # the chats the startup check covers
+        self.prepare_error = prepare_error
         self.next_due = 0.0
         self.polls = 0
         self.rechecks = 0
@@ -69,11 +85,17 @@ class FakeSource:
         self.closed = False
         self.prepared = False
         self.hearts: list[Heart] = []
+        self.applied: list[tuple[Mapping[str, Any], list[Change]]] = []  # apply_changes calls
+        self.applied_during_poll = False  # must stay False: changes arrive between cycles
+        self.apply_error: Exception | None = None  # raised by apply_changes
+        self.in_poll = False
 
     def chat_uses(self) -> Sequence[ChatUse]:
-        return []
+        return self.uses
 
     def prepare(self, db_path: Path, sleep: Callable[[float], None]) -> None:
+        if self.prepare_error is not None:
+            raise self.prepare_error
         self.prepared = True
 
     def open(self, ctx: SourceContext) -> FakeSession:

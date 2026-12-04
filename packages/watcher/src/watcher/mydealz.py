@@ -6,8 +6,9 @@ import logging
 import random
 import time
 from dataclasses import dataclass, field
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import httpx
 from md_crawler.client import MdClient
@@ -17,7 +18,7 @@ from md_crawler.posting import SOURCE, chat_uses
 from md_crawler.store import Store
 from tgpost import ChatUse
 
-from .source import Heart, SourceContext, SourceSession
+from .source import Change, Heart, SourceContext, SourceSession
 
 log = logging.getLogger(__name__)
 
@@ -35,9 +36,13 @@ class MydealzSource:
     name = SOURCE
 
     def __init__(
-        self, config: Config, *, transport: httpx.BaseTransport | None = None
+        self, config: Config, *, transport: httpx.BaseTransport | None = None,
+        parse: Callable[[Mapping[str, Any]], Config] | None = None,
     ) -> None:
+        """`parse` turns a section from the store into a `Config` (the config file's parser);
+        without it the Source cannot reload its Watches."""
         self._config = config
+        self._parse = parse
         self._transport = transport
         self._http: httpx.Client | None = None
         self._schedule = _Schedule()
@@ -62,11 +67,19 @@ class MydealzSource:
         if self._http is not None:
             self._http.close()
 
+    def reload(self, section: Mapping[str, Any]) -> Config:
+        """The configuration of a changed section; from now on also what new sessions start
+        with. Raises `ConfigError` and leaves the old one when the section is invalid."""
+        if self._parse is None:
+            raise RuntimeError("this Source was built without a parser and cannot reload")
+        self._config = self._parse(section)
+        return self._config
+
     def open(self, ctx: SourceContext) -> SourceSession:
         assert self._http is not None, "prepare() first"
         store = Store(ctx.db_path)
         store.resync_hearts()  # Hearts given while the watcher was down
-        return _Session(self._config, store, self._http, self._schedule, ctx)
+        return _Session(self, self._config, store, self._http, self._schedule, ctx)
 
     def dry_run(
         self, *, sleep: Callable[[float], None], out: Callable[[str], None]
@@ -82,9 +95,10 @@ class MydealzSource:
 
 class _Session:
     def __init__(
-        self, config: Config, store: Store, http: httpx.Client, schedule: _Schedule,
-        ctx: SourceContext,
+        self, source: MydealzSource, config: Config, store: Store, http: httpx.Client,
+        schedule: _Schedule, ctx: SourceContext,
     ) -> None:
+        self._source = source
         self._config, self._store, self._http = config, store, http
         self._schedule, self._ctx = schedule, ctx
         self._blocked = False  # the last poll was blocked: no re-check this cycle
@@ -96,6 +110,11 @@ class _Session:
     def apply_hearts(self, hearts: Sequence[Heart]) -> None:
         for heart in hearts:
             self._store.on_hearted(heart.key, heart.hearted)
+
+    def apply_changes(self, section: Mapping[str, Any], changes: Sequence[Change]) -> None:
+        self._config = self._source.reload(section)  # e.g. a new interval: used by the next poll
+        for change in changes:
+            log.warning("mydealz: %r is not supported yet", change)
 
     def poll(self) -> None:
         cfg = self._config

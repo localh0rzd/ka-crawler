@@ -381,6 +381,13 @@ class Poster:
             raise TelegramError(f"the file is too large (at most {max_bytes} bytes)")
         return content
 
+    def bot_username(self) -> str:
+        """The bot's `@name` without the `@` (getMe)."""
+        try:
+            return str(self._call("getMe", payload={}, paced=False).json()["result"]["username"])
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise TelegramError("getMe: malformed response from Telegram") from exc
+
     def answer_callback(self, query_id: str, text: str | None = None) -> None:
         """Stop the spinner of a pressed button (optionally with a short toast)."""
         payload: dict[str, object] = {"callback_query_id": query_id}

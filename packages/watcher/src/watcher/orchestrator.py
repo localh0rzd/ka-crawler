@@ -26,6 +26,7 @@ from .adminchat import Dispatcher
 from .commands import build_dispatcher
 from .hub import TelegramHub
 from .listener import AdminListener
+from .setupcode import SetupCodes
 from .source import (
     Change, Forget, Reseed, Rename, Source, SourceBuilder, SourceContext, SourceSession,
 )
@@ -101,7 +102,8 @@ class Orchestrator:
     ) -> None:
         self._sources = list(sources)
         self._token = token
-        self._admin = admin_chat_id
+        self._admin = admin_chat_id  # the listener may set it live (a claim): `chats_changed`
+        self._codes = SetupCodes()
         self._db_path = db_path
         self._http = http
         self._stop = stop
@@ -149,10 +151,11 @@ class Orchestrator:
             hub.discover(u.chat_id for u in chats if u.target)
             self._hub = hub
             self._send_start_warning()
+            self._log_setup_code(hub)
             listener = AdminListener(
                 hub, self._db_path, self._admin, self._dispatcher, self._stop, self._wait,
                 poll_timeout=self._listen_poll, gap=self._listen_gap,
-                error_pause=self._error_pause, control=self,
+                error_pause=self._error_pause, control=self, codes=self._codes,
             )
             listener_thread = threading.Thread(target=listener.run, name="admin-listener")
             listener_thread.start()
@@ -198,6 +201,20 @@ class Orchestrator:
             source.close()
         except Exception:  # noqa: BLE001 - closing must not hide what ended the run
             log.exception("closing the %s source failed", source.name)
+
+    def _log_setup_code(self, hub: TelegramHub) -> None:
+        """No Admin chat yet: log a Setup code that claims it (the log is the root of trust; the
+        code never goes to Telegram)."""
+        if self._admin is not None:
+            return
+        try:
+            bot = hub.bot_username()
+        except TelegramError as exc:
+            log.warning("could not read the bot's name (%s)", exc)
+            bot = "<bot>"
+        log.warning(
+            "Setup: send /claim %s to @%s in the chat that should become the Admin chat "
+            "(valid for 1 hour, once)", self._codes.issue(), bot)
 
     def _send_start_warning(self) -> None:
         if self._start_warning is not None:
@@ -252,6 +269,18 @@ class Orchestrator:
                         runner.off.set()  # the thread stops; what is left is done when it has
                     runner.wake.set()
         self._warn_all(problems)
+
+    def chats_changed(self) -> None:
+        """The Admin chat (a claim) or the default chat changed in the store: warnings go to the
+        new Admin chat, and every running Source reloads so that its Watches without a
+        `chat_id` post to the new chats from their next cycle."""
+        with WatchStore(self._db_path) as store:
+            stored = store.chat_settings().get("admin_chat_id")
+        if stored is not None:
+            self._admin = stored
+        for name in SOURCES:
+            if self.is_running(name) and self._section(name) is not None:
+                self.changed(name)
 
     def _section(self, source: str) -> Mapping[str, Any] | None:
         with WatchStore(self._db_path) as store:

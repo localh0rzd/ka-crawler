@@ -88,6 +88,12 @@ class SourceControl(Protocol):
         `changes` to its session between two cycles."""
         ...
 
+    def chats_changed(self) -> None:
+        """The Admin chat or the default chat changed in the store (write it first). Warnings
+        go to the new Admin chat at once; running Sources reload, so Watches without a
+        `chat_id` post to the new chats from their next cycle."""
+        ...
+
     def is_running(self, source: str) -> bool: ...
 
     def check_section(self, source: str, section: Mapping[str, Any]) -> None:

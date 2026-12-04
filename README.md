@@ -19,23 +19,30 @@ Both need the same two preparation steps first.
 Just want to see it work? Use a [throwaway Docker container](#quick-try-throwaway-docker-container);
 its dry run needs no preparation (without a token, Telegram is not checked).
 
-## 1. Create a Telegram bot and find your chat id
+## 1. Create a Telegram bot and claim the Admin chat
 
 1. In Telegram, message [@BotFather](https://t.me/BotFather), send `/newbot` and follow the
    prompts. You get a **bot token** like `123456789:AA...`. Keep it secret.
-2. Open a chat with your new bot and send it any message (e.g. `hi`). Bots cannot message you
-   before you have written to them.
-3. Find your **chat id**:
+2. Set `TELEGRAM_BOT_TOKEN` and start the watcher (step 3 and the Docker section below). With no
+   Admin chat yet, the start logs a one-time **Setup code**:
 
-   ```sh
-   curl -s "https://api.telegram.org/bot<YOUR_TOKEN>/getUpdates"
+   ```
+   WARNING Setup: send /claim 7F3K-92QD to @your_bot in the chat that should become the Admin chat
    ```
 
-   Look for `"chat":{"id":123456789,...}` in the output. For a group, add the bot to the group,
-   post a message there and use the group's (negative) id.
+   Read it from the log (`docker logs <container>`, or the journal).
+3. Open a private chat with your bot (or add it to a group) and send `/claim 7F3K-92QD` (in a
+   group: `/claim@your_bot 7F3K-92QD`). That chat becomes the **Admin chat**; the bot answers
+   with a welcome and the command list, and Watches are added from there with `/add`.
+
+The code lives in memory only, is valid for one hour and works once; restart the watcher for a
+new one. A wrong or expired code gets no reply. Channels cannot be the Admin chat. The code is
+never sent to Telegram. Until a chat is claimed the watcher reads updates from every chat but
+answers none of them.
 
 The token is only ever read from the `TELEGRAM_BOT_TOKEN` environment variable, never from the
-config file.
+config file. (An existing `telegram.admin_chat_id` in the config file still works: it is
+imported once and no code is needed.)
 
 ## 2. Write the config (optional)
 
@@ -520,8 +527,10 @@ from the repository root again and restart the service.
 The Admin chat (`telegram.admin_chat_id` on the first start, imported into the database once and read from there afterwards; a numeric chat id, quoted or not; a `@channelname` cannot be matched against Telegram updates, so commands stay disabled and the start logs a warning) is the chat the watcher takes commands from. It also
 receives the warnings (blocked, layout changed, crash). **Anyone in that chat may use the
 commands and change things**, so use a private chat with the bot or a group of people you trust.
-Messages and buttons from every other chat are ignored. Without an `admin_chat_id` the watcher
-only reads hearts. A listener thread polls Telegram continuously, so commands are answered within
+Messages and buttons from every other chat are ignored. Without an Admin chat the watcher only
+reads hearts and listens for `/claim <code>` (see [step 1](#1-create-a-telegram-bot-and-claim-the-admin-chat)):
+a claim takes effect at once, without a restart, and Watches that have no `chat_id` and there is
+no default chat for post to the new Admin chat from their next cycle. A listener thread polls Telegram continuously, so commands are answered within
 a few seconds, independent of how often the Sources poll.
 
 | Command   | What it does |

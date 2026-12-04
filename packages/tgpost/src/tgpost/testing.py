@@ -164,12 +164,17 @@ class FakeTelegram:
             "chat": {"id": chat}, "message_id": message_id, "reactions": reactions,
         }})
 
-    def message(self, chat: int, text: str, *, user: int = 7, document: str | None = None) -> None:
+    def message(
+        self, chat: int, text: str, *, user: int = 7, document: str | None = None,
+        chat_type: str | None = None,
+    ) -> None:
         """A user writes `text` into `chat` (an ordinary `message` update). `document` is the
-        file id of an attached file (see `send_file`); `text` then is its caption."""
+        file id of an attached file (see `send_file`); `text` then is its caption. `chat_type`
+        defaults to a private chat for a positive id, a supergroup for a negative one."""
+        kind = chat_type or ("private" if chat > 0 else "supergroup")
         msg: dict[str, Any] = {
-            "message_id": 9000 + self._update_id, "chat": {"id": chat}, "from": {"id": user},
-            "text": text,
+            "message_id": 9000 + self._update_id, "chat": {"id": chat, "type": kind},
+            "from": {"id": user}, "text": text,
         }
         if document is not None:
             msg["document"] = {"file_id": document, "file_name": self.file_names.get(document)}

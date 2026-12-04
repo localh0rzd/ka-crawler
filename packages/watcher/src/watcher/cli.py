@@ -19,7 +19,7 @@ from watchconfig import ConfigError
 
 from .config import (
     SourceConfigs, WatcherConfig, import_pending, load_config, load_sources, parse_source,
-    with_chats,
+    with_chats, with_stored_chats,
 )
 from .logsetup import setup_logging
 from .orchestrator import Orchestrator
@@ -31,20 +31,28 @@ log = logging.getLogger(__name__)
 
 def _make_source(
     config: WatcherConfig, name: str, parsed: Any, transport: httpx.BaseTransport | None,
+    db_path: Path | None = None,
 ) -> Source:
     def parse(section: Mapping[str, Any]) -> Any:
-        return parse_source(config, name, section)
+        # with a database, the chats are read from it each time: a claim moves the Admin chat
+        # while the process runs, and a reload must see it
+        now = with_stored_chats(config, db_path) if db_path is not None else config
+        return parse_source(now, name, section)
 
     return SOURCES[name].build(parsed, transport, parse)
 
 
 def source_builder(
-    config: WatcherConfig, transport: httpx.BaseTransport | None
+    config: WatcherConfig, transport: httpx.BaseTransport | None, db_path: Path | None = None,
 ) -> Callable[[str, Mapping[str, Any]], Source]:
     """Builds a Source from its section (of the database, or typed in the Admin chat). Raises
-    `ConfigError` for an invalid section."""
-    return lambda name, section: _make_source(
-        config, name, parse_source(config, name, section), transport)
+    `ConfigError` for an invalid section. With `db_path`, the chats are those the database has
+    when the Source is built or reloaded."""
+    def build(name: str, section: Mapping[str, Any]) -> Source:
+        now = with_stored_chats(config, db_path) if db_path is not None else config
+        return _make_source(now, name, parse_source(now, name, section), transport, db_path)
+
+    return build
 
 
 def build_sources(
@@ -113,7 +121,7 @@ def main(
                     sources, token=config.bot_token, admin_chat_id=config.admin_chat_id,
                     db_path=args.db, http=http, stop=stop,
                     before_prepare=lambda: import_pending(configs, args.db),
-                    source_builder=source_builder(config, transport),
+                    source_builder=source_builder(config, transport, args.db),
                     start_warning=ignored_sections_warning(
                         configs.ignored_yaml, args.config, configs.chats.ignored),
                 ).run()

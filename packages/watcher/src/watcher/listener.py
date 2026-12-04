@@ -19,6 +19,7 @@ from tgpost import TelegramError
 
 from .adminchat import AdminContext, Dispatcher
 from .hub import TelegramHub
+from .setupcode import SetupCodes
 from .source import SourceControl
 from .watchstore import WatchStore
 
@@ -37,9 +38,14 @@ def numeric_chat_id(value: int | str | None) -> int | None:
     return None
 
 
+CLAIMABLE_CHATS = frozenset({"private", "group", "supergroup"})  # not "channel"
+
+
 class AdminListener:
     """`admin_chat_id` None (or a `@name`, which updates cannot be matched against): only
-    hearts are read, every message is ignored. `sleep` must return early on stop."""
+    hearts are read and `/claim` is listened for; every other message is ignored. Updates are
+    read from every chat, so a chat can claim the Admin chat with a Setup code (`codes`); the
+    listener then serves that chat at once. `sleep` must return early on stop."""
 
     def __init__(
         self,
@@ -54,8 +60,10 @@ class AdminListener:
         gap: float,
         error_pause: float,
         control: SourceControl,
+        codes: SetupCodes | None = None,
     ) -> None:
         self._control = control
+        self._codes = codes if codes is not None else SetupCodes()
         self._hub, self._db_path, self._dispatcher = hub, db_path, dispatcher
         self._stop, self._sleep = stop, sleep
         self._poll_timeout, self._gap, self._error_pause = poll_timeout, gap, error_pause
@@ -90,7 +98,10 @@ class AdminListener:
         message = query["message"] if query else update.get("message")
         chat_id = (message or {}).get("chat", {}).get("id")
         if self._admin is None or chat_id != self._admin:
-            log.debug("ignored an update from chat %s (not the Admin chat)", chat_id)
+            if message is not None and not query:
+                self._try_claim(store, message)
+            else:
+                log.debug("ignored an update from chat %s (not the Admin chat)", chat_id)
             return
         ctx = AdminContext(
             self._admin, store, self._hub, self._control,
@@ -109,6 +120,42 @@ class AdminListener:
             self._try(lambda: ctx.say("Sorry, that failed. The log has the details."))
         finally:
             self._try(ctx.answer)  # the button stops spinning whatever happened
+
+    def _try_claim(self, store: WatchStore, message: Mapping[str, Any]) -> None:
+        """`/claim <code>` (or `/claim@<bot> <code>`) from a private chat or group makes it the
+        Admin chat if the code is valid. Anything else, a wrong code too, gets no reply."""
+        chat = message.get("chat") or {}
+        chat_id = chat.get("id")
+        code = self._claim_code(message)
+        if code is None or not isinstance(chat_id, int) or isinstance(chat_id, bool):
+            log.debug("ignored an update from chat %s (not the Admin chat)", chat_id)
+            return
+        if chat.get("type") not in CLAIMABLE_CHATS:
+            log.info("chat %s is a %s: only a private chat or a group can be the Admin chat",
+                     chat_id, chat.get("type"))
+            return
+        if not self._codes.redeem(code, chat_id):
+            log.info("a /claim from chat %s was refused (wrong or expired code)", chat_id)
+            return
+        store.set_chat_setting("admin_chat_id", chat_id)
+        self._admin = chat_id
+        log.warning("chat %s (%s) is now the Admin chat", chat_id, chat.get("title") or chat.get("first_name") or "?")
+        self._control.chats_changed()
+        welcome = ("This chat is now the Admin chat: warnings arrive here and Watches are "
+                   "managed from here. Anyone in this chat may change them.\n\n"
+                   + "\n".join(self._dispatcher.help_lines()))
+        self._try(lambda: self._hub.send_message(chat_id, welcome))
+
+    def _claim_code(self, message: Mapping[str, Any]) -> str | None:
+        """The code of a `/claim` message for this bot, else None."""
+        text = str(message.get("text") or "")
+        word, _, rest = text.strip().partition(" ")
+        command, _, addressee = word.partition("@")
+        if command != "/claim" or not rest.strip():
+            return None
+        if addressee and addressee.lower() != self._hub.bot_username().lower():
+            return None  # for another bot in the same group
+        return rest.strip()
 
     @staticmethod
     def _try(action: Callable[[], None]) -> None:

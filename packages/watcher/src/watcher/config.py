@@ -129,6 +129,19 @@ def with_chats(config: WatcherConfig, chats: ChatSettings) -> WatcherConfig:
     return replace(config, admin_chat_id=chats.admin_chat_id, default_chat_id=chats.default_chat_id)
 
 
+def with_stored_chats(config: WatcherConfig, db_path: Path) -> WatcherConfig:
+    """`config` with the chats as the database has them right now (one it lacks stays as in
+    `config`): what a Source that is built or reloaded later must see, after a chat was claimed."""
+    stored = WatchStore.peek_chats(db_path)
+    admin = _chat("admin_chat_id", stored.get("admin_chat_id"))
+    default = _chat("default_chat_id", stored.get("default_chat_id"))
+    return replace(
+        config,
+        admin_chat_id=admin if admin is not None else config.admin_chat_id,
+        default_chat_id=default if default is not None else config.default_chat_id,
+    )
+
+
 def resolve_chats(config: WatcherConfig, db_path: Path, *, read_only: bool = False) -> ChatSettings:
     """The Admin chat and default chat for this run. The database wins; a chat it does not have
     yet comes from the file and is imported once (`import_pending`; never in a dry run). A file

@@ -201,6 +201,25 @@ def test_source_builder_builds_a_source_from_a_stored_section_and_rejects_an_inv
         build("mydealz", {"interval": 1, "watches": [{"name": "w"}]})
 
 
+def test_source_builder_with_a_database_sees_a_chat_claimed_after_the_start(tmp_path: Path):
+    from watchconfig import ConfigError
+
+    from watcher.cli import source_builder
+    from watcher.config import parse_config
+    from watcher.watchstore import WatchStore
+
+    db = tmp_path / "s.db"
+    config = parse_config({}, {}, require_token=False)
+    build = source_builder(config, None, db)
+    section = {"interval": 90, "watches": [{"name": "w"}]}
+    with pytest.raises(ConfigError):  # no chat anywhere yet
+        build("mydealz", section)
+    with WatchStore(db) as store:
+        store.set_chat_setting("admin_chat_id", 4242)  # claimed while the process runs
+    source = build("mydealz", section)
+    assert [use.chat_id for use in source.chat_uses() if use.target] == [4242]
+
+
 # ---- no config file ----------------------------------------------------------------------------
 
 

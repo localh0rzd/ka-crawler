@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Codes come from `secrets`, are compared in constant time, and never appear in a Telegram message
-- [ ] Tests: fresh install claims from a private chat and from a group; wrong code no reply and no change; expired and second use rejected; a channel post cannot claim; after a claim, commands from the chat work and other chats are ignored as before
-- [ ] README: new setup steps (token, start, write to the bot, `/claim` the code from `docker logs`)
-- [ ] No deprecated libraries or APIs
+- [x] Codes come from `secrets`, are compared in constant time, and never appear in a Telegram message
+- [x] Tests: fresh install claims from a private chat and from a group; wrong code no reply and no change; expired and second use rejected; a channel post cannot claim; after a claim, commands from the chat work and other chats are ignored as before
+- [x] README: new setup steps (token, start, write to the bot, `/claim` the code from `docker logs`)
+- [x] No deprecated libraries or APIs

@@ -40,6 +40,7 @@ class TelegramHub:
         self._lock = threading.Lock()
         self._downloads: dict[str, Callable[[str], bytes]] = {}
         self._active: str | None = None  # the Source whose call holds the lock
+        self._username: str | None = None
         self._hearts: dict[str, list[Heart]] = {name: [] for name in sources}
         self._hearts_lock = threading.Lock()
         self._updates: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
@@ -88,6 +89,13 @@ class TelegramHub:
         """A file a user sent to the bot (two quick requests, with the lock held)."""
         with self._exclusive():
             return self._poster.download_file(file_id)
+
+    def bot_username(self) -> str:
+        """The bot's name without the `@` (asked once)."""
+        if self._username is None:
+            with self._exclusive():
+                self._username = self._poster.bot_username()
+        return self._username
 
     def answer_callback(self, query_id: str, text: str | None = None) -> None:
         with self._exclusive():

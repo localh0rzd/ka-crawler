@@ -4,9 +4,10 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `packages/ka_crawler` with its own `pyproject.toml`; root `pyproject.toml` is the workspace
-- [ ] All existing tests, mypy strict and the deprecation-warning filters pass from the repo root
-- [ ] `ka-crawler --once` still works; Docker image builds
-- [ ] No deprecated libraries or APIs
+- [x] `packages/ka_crawler` with its own `pyproject.toml`; root `pyproject.toml` is the workspace
+- [x] All existing tests, mypy strict and the deprecation-warning filters pass from the repo root
+- [x] `ka-crawler --once` still works; Docker image builds
+- [x] README: install, test and Docker build instructions match the workspace layout
+- [x] No deprecated libraries or APIs

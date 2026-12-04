@@ -252,7 +252,7 @@ Requirements: Python 3.12 or newer with `venv`
 
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install .
+.venv/bin/pip install ./packages/ka_crawler
 export TELEGRAM_BOT_TOKEN='123456789:AA...'
 
 # dry run: one cycle, prints matches, sends nothing, writes no state
@@ -271,9 +271,8 @@ Run from the repository root:
 ```sh
 sudo useradd --system --home-dir /opt/ka-crawler --shell /usr/sbin/nologin ka-crawler
 sudo mkdir -p /opt/ka-crawler /etc/ka-crawler
-sudo cp -r pyproject.toml src /opt/ka-crawler/
 sudo python3 -m venv /opt/ka-crawler/.venv
-sudo /opt/ka-crawler/.venv/bin/pip install /opt/ka-crawler
+sudo /opt/ka-crawler/.venv/bin/pip install ./packages/ka_crawler
 
 sudo cp config.yaml /etc/ka-crawler/config.yaml
 echo 'TELEGRAM_BOT_TOKEN=123456789:AA...' | sudo tee /etc/ka-crawler/env > /dev/null
@@ -295,8 +294,9 @@ sudo systemctl restart ka-crawler                 # after editing /etc/ka-crawle
 sudo systemctl stop ka-crawler                    # stop
 ```
 
-To update: copy the new `pyproject.toml` and `src` to `/opt/ka-crawler/`, run
-`sudo /opt/ka-crawler/.venv/bin/pip install /opt/ka-crawler` again and restart the service.
+pip copies the code into the venv, so the checkout is not needed at runtime. To update: pull
+the new version in the checkout, run `sudo /opt/ka-crawler/.venv/bin/pip install ./packages/ka_crawler`
+from the repository root again and restart the service.
 
 ## How it behaves
 
@@ -343,15 +343,19 @@ are logged by the crawler itself (URL only).
 
 ## Development
 
+Requires [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
 ```sh
-python3 -m venv .venv
-.venv/bin/pip install -e '.[dev]'
-.venv/bin/pytest -W error::DeprecationWarning -W error::PendingDeprecationWarning
-.venv/bin/mypy src
+uv sync                # workspace venv in .venv, including the dev group
+uv run pytest          # Deprecation(Pending)Warnings fail the run (see pyproject.toml)
+uv run mypy            # strict
 ```
 
+The repo is a [uv](https://docs.astral.sh/uv/) workspace: the code lives in
+`packages/ka_crawler/`, the root `pyproject.toml` holds the shared dev tooling config.
+
 Tests drive `run_cycle` through `httpx.MockTransport` with real saved pages in
-`tests/fixtures/` (`captcha.html` is hand-crafted and `listing_no_photos.derived.html` is
+`packages/ka_crawler/tests/fixtures/` (`captcha.html` is hand-crafted and `listing_no_photos.derived.html` is
 derived from a real page with its gallery removed; see the comments in the test setup).
 
 ## Known limitations

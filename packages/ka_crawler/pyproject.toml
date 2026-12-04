@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ka-crawler"
+version = "0.1.0"
+description = "Kleinanzeigen search watcher with Telegram notifications"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28",
+    "selectolax>=1.0",
+    "PyYAML>=6.0",
+]
+
+[project.scripts]
+ka-crawler = "ka_crawler.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

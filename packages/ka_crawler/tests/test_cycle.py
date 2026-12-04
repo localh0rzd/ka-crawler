@@ -106,7 +106,7 @@ def test_run_cycle_uses_only_the_given_client(store: Store, clock: FakeClock):
 
 
 def test_temp_files_not_created_in_repo(store: Store, clock: FakeClock, tmp_path: Path, monkeypatch):
-    repo = Path(__file__).resolve().parent.parent
+    repo = Path(__file__).resolve().parents[3]
     before = {p for p in repo.rglob("*") if ".venv" not in p.parts and ".git" not in p.parts
               and "__pycache__" not in p.parts and ".mypy_cache" not in p.parts
               and ".pytest_cache" not in p.parts}

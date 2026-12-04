@@ -1,33 +1,28 @@
-[build-system]
-requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"
-
 [project]
-name = "ka-crawler"
-version = "0.1.0"
-description = "Kleinanzeigen search watcher with Telegram notifications"
+name = "ka-crawler-workspace"
+version = "0.0.0"
+description = "Workspace root (not published); packages live under packages/"
 requires-python = ">=3.12"
-dependencies = [
-    "httpx>=0.28",
-    "selectolax>=1.0",
-    "PyYAML>=6.0",
-]
+dependencies = ["ka-crawler"]
 
-[project.optional-dependencies]
+[dependency-groups]
 dev = [
     "pytest>=8",
     "mypy>=1.10",
     "types-PyYAML",
 ]
 
-[project.scripts]
-ka-crawler = "ka_crawler.cli:main"
+[tool.uv]
+package = false
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.uv.workspace]
+members = ["packages/ka_crawler"]
+
+[tool.uv.sources]
+ka-crawler = { workspace = true }
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["packages/ka_crawler/tests"]
 filterwarnings = [
     "error::DeprecationWarning",
     "error::PendingDeprecationWarning",
@@ -35,4 +30,5 @@ filterwarnings = [
 
 [tool.mypy]
 strict = true
-mypy_path = "src"
+mypy_path = "packages/ka_crawler/src"
+files = ["packages/ka_crawler/src"]

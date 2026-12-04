@@ -1,14 +1,19 @@
 FROM python:3.12-slim
 
+COPY --from=ghcr.io/astral-sh/uv:0.13.12 /uv /usr/local/bin/uv
+
 ENV PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    PATH="/app/.venv/bin:$PATH" \
     KA_CRAWLER_CONFIG=/config/config.yaml \
     KA_CRAWLER_DB=/data/state.db
 
 WORKDIR /app
-COPY pyproject.toml ./
-COPY src ./src
-RUN pip install . \
+COPY pyproject.toml uv.lock ./
+COPY packages/ka_crawler/pyproject.toml packages/ka_crawler/pyproject.toml
+COPY packages/ka_crawler/src packages/ka_crawler/src
+RUN uv sync --frozen --no-dev --no-editable --package ka-crawler \
     && useradd --system --uid 10001 --home-dir /nonexistent --no-create-home ka \
     && mkdir /data /config \
     && chown ka /data

@@ -126,7 +126,7 @@ problem there never slows Kleinanzeigen down and the other way round. Each kind 
 once per hour for the mydealz Source (without an admin chat it is only logged):
 
 - `mydealz: the site appears to block requests (HTTP 403 from <url>). Backing off.` (or `HTTP 429`,
-  or `challenge page`): HTTP 403/429, or a bot-protection page (e.g. "Just a moment...") instead of
+  or `challenge page`): HTTP 403/429, or a bot-protection page (with any status, e.g. Cloudflare's 503) (e.g. "Just a moment...") instead of
   the Threads. mydealz then backs off exponentially (5 min, 10 min, 20 min, ... up to 6 h) and
   resets after the first normal page. The reCAPTCHA sitekey every normal mydealz page carries does
   not count as a challenge.

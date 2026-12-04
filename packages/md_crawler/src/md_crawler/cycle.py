@@ -8,9 +8,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import httpx
-from tgpost import AdminWarner, PostSender, TelegramError, backoff_delay
+from tgpost import AdminWarner, PostSender, TelegramError
 
-from .client import ALLES_URL, Blocked, FetchError, MdClient
+from .client import ALLES_URL, FetchError, MdClient
 from .config import Config, Watch
 from .detect import Verdict, classify
 from .matcher import matches
@@ -23,6 +23,15 @@ log = logging.getLogger(__name__)
 # Group names in a Watch are only checked against the site's once this many Threads were seen,
 # so a fresh install does not warn about names it just has not met yet.
 GROUP_CHECK_MIN_THREADS = 200
+
+# Back-off after a block: this Source's own policy (Kleinanzeigen has its own, per search).
+BACKOFF_BASE = 300.0
+BACKOFF_MAX = 6 * 3600.0
+
+
+def backoff_delay(failures: int) -> float:
+    """Seconds to stay away after `failures` consecutive blocks: 5 min, doubling, up to 6 h."""
+    return float(min(BACKOFF_BASE * 2 ** (failures - 1), BACKOFF_MAX))
 
 
 @dataclass
@@ -40,9 +49,8 @@ class CycleReport:
     matches: int = 0
     posted: int = 0
     errors: list[str] = field(default_factory=list)
-    blocked: bool = False
     layout_changed: bool = False
-    retry_after: float | None = None  # seconds to wait before the next poll after a block
+    retry_after: float | None = None  # set by a block: seconds to wait before the next poll
 
     def line(self) -> str:
         return (f"source=mydealz seen={self.seen} matches={self.matches} "
@@ -75,15 +83,18 @@ def run_cycle(
     client = MdClient(http)
     report = CycleReport()
     try:
-        check = classify(200, client.get_page(ALLES_URL))
-    except Blocked as exc:
-        return _blocked(report, state, warner, str(exc))
+        page = client.get_page(ALLES_URL)
     except FetchError as exc:
         report.errors.append(str(exc))
         log.warning("mydealz: %s", exc)
         return report
+    check = classify(page.status, page.text)
     if check.verdict is Verdict.BLOCKED:
-        return _blocked(report, state, warner, check.reason)
+        return _blocked(report, state, warner, f"{check.reason} from {ALLES_URL}")
+    if check.verdict is Verdict.ERROR:
+        report.errors.append(f"{check.reason} from {ALLES_URL}")
+        log.warning("mydealz: %s from %s", check.reason, ALLES_URL)
+        return report
     state.failures = 0
     threads = list(check.threads)
     report.seen = len(threads)
@@ -114,7 +125,6 @@ def run_cycle(
 
 def _blocked(report: CycleReport, state: MdState, warner: AdminWarner, why: str) -> CycleReport:
     state.failures += 1
-    report.blocked = True
     report.retry_after = backoff_delay(state.failures)
     report.errors.append(f"blocked: {why}")
     log.warning("mydealz blocked (%s); backing off %.0fs", why, report.retry_after)

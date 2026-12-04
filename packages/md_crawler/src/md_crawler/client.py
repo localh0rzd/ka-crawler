@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import logging
+from typing import NamedTuple
 
 import httpx
 
-from .detect import BLOCK_STATUSES
 from .models import BASE_URL
 
 log = logging.getLogger(__name__)
@@ -20,28 +20,27 @@ ALLES_URL = f"{BASE_URL}/alles"
 
 
 class FetchError(Exception):
-    """A page could not be fetched (HTTP error status, network failure)."""
+    """A page could not be fetched (network failure)."""
 
 
-class Blocked(FetchError):
-    """The site refused the request (HTTP 403/429)."""
+class Page(NamedTuple):
+    """What the site answered, whatever the status (`detect.classify` judges it)."""
+
+    status: int
+    text: str
 
 
 class MdClient:
     def __init__(self, http: httpx.Client) -> None:
         self._http = http
 
-    def get_page(self, url: str) -> str:
+    def get_page(self, url: str) -> Page:
         log.info("GET %s", url)
         try:
             resp = self._http.get(url, headers=HEADERS)
         except httpx.HTTPError as exc:
             raise FetchError(f"{url}: {exc}") from exc
-        if resp.status_code in BLOCK_STATUSES:
-            raise Blocked(f"HTTP {resp.status_code} from {url}")
-        if resp.status_code != 200:
-            raise FetchError(f"HTTP {resp.status_code} from {url}")
-        return resp.text
+        return Page(resp.status_code, resp.text)
 
     def download(self, url: str) -> bytes:
         """Download an image (static image host, no list-page politeness needed)."""

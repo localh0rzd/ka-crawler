@@ -4,6 +4,8 @@ Adding the mydealz watcher, we moved ka-crawler into a uv workspace: `tgpost` (a
 
 Shared Source config (the match rule, chat ids, config errors and their validation helpers) lives in a small `watchconfig` package, so Sources never depend on each other: both `ka_crawler` and `md_crawler` use it, and the Orchestrator catches its one `ConfigError` from either.
 
+Shared runtime helpers have one home each: `tgpost` owns the Telegram side, including the hourly-rate-limited admin warning (`AdminWarner`); a Source's back-off after a block is that Source's own policy and lives in its package (`ka_crawler` backs off per search, `md_crawler` per Source), because the Orchestrator only schedules and Sources must not depend on it.
+
 ## Considered Options
 
 - Copy and trim the notifier into a separate md-crawler repo: rejected, the copies would drift.

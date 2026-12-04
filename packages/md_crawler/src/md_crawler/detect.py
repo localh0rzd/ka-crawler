@@ -1,4 +1,6 @@
-"""Is a list page the real thing? Status code and page in, ok / blocked / layout change out."""
+"""Is a list page the real thing? Status code and page in, ok / blocked / layout change out.
+
+This is the one place that decides; the client only hands over what the site answered."""
 
 from __future__ import annotations
 
@@ -14,15 +16,19 @@ BLOCK_STATUSES = frozenset({403, 429})
 # carries must not match: do not add a bare "captcha" here.
 _CHALLENGE_MARKERS = (
     "just a moment...", "challenge-platform", "_cf_chl_opt", "verify you are human",
-    "captcha-delivery.com", "datadome", "access denied", "attention required",
-    "are you a human", "bist du ein mensch",
+    "captcha-delivery.com", "datadome", "are you a human", "bist du ein mensch",
 )
+# Generic words that only count together with the name of a protection vendor: a broken
+# mydealz page may say "Access denied" too, and that is a layout change, not a block.
+_GENERIC_MARKERS = ("access denied", "attention required")
+_VENDORS = ("cloudflare", "datadome")
 
 
 class Verdict(StrEnum):
     OK = "ok"
     BLOCKED = "blocked"
     LAYOUT = "layout"  # loads fine, but no Thread could be read
+    ERROR = "error"  # an HTTP error status that is no block (e.g. a plain 500)
 
 
 @dataclass(frozen=True)
@@ -32,15 +38,23 @@ class PageCheck:
     reason: str = ""
 
 
+def _looks_like_challenge(low: str) -> bool:
+    if any(marker in low for marker in _CHALLENGE_MARKERS):
+        return True
+    return any(m in low for m in _GENERIC_MARKERS) and any(v in low for v in _VENDORS)
+
+
 def classify(status: int, html: str) -> PageCheck:
-    """Judge a fetched list page. A page that yields Threads is ok whatever else it says; one
-    without is a block when it looks like a challenge, else a layout change."""
+    """Judge a fetched list page. HTTP 403/429 and challenge pages (with any status, Cloudflare
+    uses 403 and 503) are blocks. A 200 page that yields Threads is ok whatever else it says;
+    one without is a layout change. Any other error status is just an error."""
     if status in BLOCK_STATUSES:
         return PageCheck(Verdict.BLOCKED, reason=f"HTTP {status}")
-    threads = tuple(parse_threads(html))
+    threads = tuple(parse_threads(html)) if status == 200 else ()
     if threads:
         return PageCheck(Verdict.OK, threads)
-    low = html.lower()
-    if any(marker in low for marker in _CHALLENGE_MARKERS):
-        return PageCheck(Verdict.BLOCKED, reason="challenge page")
+    if _looks_like_challenge(html.lower()):
+        return PageCheck(Verdict.BLOCKED, reason=f"challenge page (HTTP {status})")
+    if status != 200:
+        return PageCheck(Verdict.ERROR, reason=f"HTTP {status}")
     return PageCheck(Verdict.LAYOUT, reason="page without Threads")

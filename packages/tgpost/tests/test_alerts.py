@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from tgpost import AdminWarner, TelegramError, backoff_delay
+from tgpost import AdminWarner, TelegramError
 from tgpost.testing import FakeClock
 
 
@@ -13,12 +13,6 @@ class StubPoster:
         if self.fail:
             raise TelegramError("down")
         self.sent.append((chat_id, text))
-
-
-def test_backoff_doubles_up_to_the_cap():
-    assert [backoff_delay(n) for n in (1, 2, 3)] == [300, 600, 1200]
-    assert backoff_delay(50) == 6 * 3600
-    assert backoff_delay(2, base=120, cap=1000) == 240
 
 
 def test_a_kind_is_warned_at_most_hourly_and_kinds_are_independent():

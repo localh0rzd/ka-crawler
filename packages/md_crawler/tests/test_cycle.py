@@ -13,11 +13,10 @@ import httpx
 import pytest
 from watchconfig import IncludeExclude, MatchRule, PriceRange
 from tgpost import Poster
-from tgpost import backoff_delay
 from tgpost.testing import FakeClock, FakeTelegram
 
 from md_crawler.config import Config, Watch
-from md_crawler.cycle import GROUP_CHECK_MIN_THREADS, MdState, run_cycle
+from md_crawler.cycle import GROUP_CHECK_MIN_THREADS, MdState, backoff_delay, run_cycle
 from md_crawler.store import Store
 
 from md_crawler.testing import CHAT, FakeMydealz, thread_json
@@ -310,7 +309,7 @@ def test_a_blocked_response_backs_off_and_warns_the_admin_naming_the_source(
     site.status = status
     state, clock = MdState(), FakeClock()
     report = failing_cycle(site, store, poster, state, clock)
-    assert report.blocked and report.retry_after == backoff_delay(1)
+    assert report.retry_after == backoff_delay(1)
     [text] = admin_texts(tg)
     assert "mydealz" in text and "block" in text and str(status) in text
 
@@ -321,7 +320,17 @@ def test_a_challenge_page_is_a_block(
 ):
     site.body = fixture_text("challenge.html")  # derived, see the fixture's comment
     report = failing_cycle(site, store, poster, MdState(), FakeClock())
-    assert report.blocked and len(admin_texts(tg)) == 1
+    assert report.retry_after is not None and len(admin_texts(tg)) == 1
+
+
+@pytest.mark.parametrize("status", [403, 503])
+def test_a_challenge_page_served_with_an_error_status_is_a_block(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram,
+    fixture_text: Callable[[str], str], status: int,
+):
+    site.status, site.body = status, fixture_text("challenge.html")  # derived fixture
+    report = failing_cycle(site, store, poster, MdState(), FakeClock())
+    assert report.retry_after == backoff_delay(1) and len(admin_texts(tg)) == 1
 
 
 def test_the_normal_alles_page_is_not_blocked_and_warns_nobody(
@@ -330,7 +339,7 @@ def test_the_normal_alles_page_is_not_blocked_and_warns_nobody(
 ):
     site.body = fixture_text("alles.html")  # carries a reCAPTCHA sitekey, as every page does
     report = failing_cycle(site, store, poster, MdState(), FakeClock())
-    assert not report.blocked and not report.layout_changed and report.seen == 30
+    assert report.retry_after is None and not report.layout_changed and report.seen == 30
     assert admin_texts(tg) == []
 
 
@@ -370,7 +379,7 @@ def test_a_page_without_threads_is_a_layout_change_warned_hourly_and_not_backed_
     state, clock = MdState(), FakeClock()
     first = failing_cycle(site, store, poster, state, clock)
     failing_cycle(site, store, poster, state, clock)
-    assert first.layout_changed and not first.blocked and first.retry_after is None
+    assert first.layout_changed and first.retry_after is None
     [text] = admin_texts(tg)
     assert "mydealz" in text and "layout" in text
     clock.sleep(3601)
@@ -395,5 +404,5 @@ def test_other_http_errors_are_not_a_block(
 ):
     site.status = 500
     report = failing_cycle(site, store, poster, MdState(), FakeClock())
-    assert not report.blocked and report.retry_after is None and report.errors
+    assert report.retry_after is None and report.errors
     assert admin_texts(tg) == []

@@ -11,7 +11,6 @@ from dataclasses import dataclass, field
 import httpx
 from tgpost import (
     AdminWarner,
-    backoff_delay,
     DiscussionAccessError,
     PostSender,
     Poster,
@@ -37,6 +36,8 @@ log = logging.getLogger(__name__)
 
 POLL_INTERVAL = 300.0
 JITTER = 0.3
+BACKOFF_BASE = 300.0
+BACKOFF_MAX = 6 * 3600.0
 SEED_PAGES = 3
 MAX_PAGES = 5  # result pages a normal poll reads while it has not reached a known listing
 
@@ -75,6 +76,10 @@ class SearchReport:
 
 def _hash(*parts: str) -> str:
     return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()
+
+
+def backoff_delay(failures: int) -> float:
+    return float(min(BACKOFF_BASE * 2 ** (failures - 1), BACKOFF_MAX))
 
 
 def _next_poll(clock: Callable[[], float], rng: random.Random) -> float:
@@ -171,12 +176,12 @@ class _Runner:
         self.dry_run = dry_run
         self.out = out
         self.should_stop = should_stop
+        self._warner = AdminWarner(
+            poster, config.admin_chat_id, clock, state.last_warning, dry_run=dry_run, out=out,
+        )
 
     def warn(self, kind: str, text: str) -> None:
-        AdminWarner(
-            self.poster, self.config.admin_chat_id, self.clock, self.state.last_warning,
-            dry_run=self.dry_run, out=self.out,
-        ).warn(kind, text)
+        self._warner.warn(kind, text)
 
     def poll_reactions(self, read: Callable[[], None]) -> None:
         try:

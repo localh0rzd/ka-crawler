@@ -20,3 +20,10 @@ Review notes (2026-12-04):
 - Markers "access denied" / "attention required" are generic; a broken page containing them would be backed off instead of reported as a layout change.
 - Standards: back-off timing isn't Telegram code, yet lives in `tgpost/alerts.py` (ADR 0001: tgpost is Telegram only). `WARNING_INTERVAL` also still in `watcher/orchestrator.py`; unused exports of `BACKOFF_*`/`WARNING_INTERVAL`; `CycleReport.blocked` duplicates `retry_after is not None`; `AdminWarner` built per `warn()` call in ka_crawler.
 - Test gap: no test shows mydealz and Kleinanzeigen warnings don't suppress each other (the fake Kleinanzeigen Source never warns).
+
+Review fixes (2026-12-04):
+- A challenge page now counts as a block with any status (Cloudflare's 503 included): `MdClient.get_page` hands status and body to `classify`, the only place that decides; the duplicated 403/429 check and `Blocked` are gone. A plain 500/503 without a marker is `Verdict.ERROR`, an ordinary fetch error.
+- Markers tightened: "access denied" / "attention required" only count together with "cloudflare" or "datadome"; a bare "Access denied" page is a layout change.
+- Back-off left `tgpost` (ADR 0001: Telegram only; ADR line added). It is each Source's own policy: `ka_crawler` keeps its original, `md_crawler.cycle.backoff_delay` has the mydealz one. An Orchestrator-computed delay would have changed Kleinanzeigen's per-search back-off. `AdminWarner` stays in `tgpost`.
+- One `WARNING_INTERVAL` (tgpost, used by the Orchestrator too); unused tgpost exports dropped; `CycleReport.blocked` removed (`retry_after is not None`); Kleinanzeigen builds one `AdminWarner` per runner; test imports merged.
+- New test: mydealz and Kleinanzeigen `blocked` warnings both reach the admin chat. Layout change stays warn-only.

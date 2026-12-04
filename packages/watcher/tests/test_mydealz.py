@@ -9,7 +9,8 @@ import pytest
 
 from md_crawler.config import Config, Watch
 from md_crawler.testing import FakeMydealz, thread_json
-from tgpost import Post, PostKey, backoff_delay
+from md_crawler.cycle import backoff_delay
+from tgpost import Post, PostKey
 from tgpost.testing import FakeClock
 
 from watcher.mydealz import MydealzSource

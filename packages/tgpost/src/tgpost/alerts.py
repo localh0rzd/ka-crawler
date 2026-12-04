@@ -1,4 +1,4 @@
-"""Admin warnings and back-off timing shared by every Source."""
+"""The hourly-rate-limited admin warning every Source and the Orchestrator use."""
 
 from __future__ import annotations
 
@@ -11,13 +11,6 @@ from .telegram import TelegramError
 log = logging.getLogger(__name__)
 
 WARNING_INTERVAL = 3600.0  # at most one warning per kind per hour
-BACKOFF_BASE = 300.0
-BACKOFF_MAX = 6 * 3600.0
-
-
-def backoff_delay(failures: int, base: float = BACKOFF_BASE, cap: float = BACKOFF_MAX) -> float:
-    """Exponential back-off: `base` after the first failure, doubling, never above `cap`."""
-    return float(min(base * 2 ** (failures - 1), cap))
 
 
 class AdminWarner:

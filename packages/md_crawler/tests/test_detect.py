@@ -24,10 +24,26 @@ def test_http_403_and_429_are_blocked(status: int):
     assert classify(status, "").verdict is Verdict.BLOCKED
 
 
-def test_a_challenge_page_is_blocked(fixture_text: Callable[[str], str]):
+@pytest.mark.parametrize("status", [200, 403, 503])
+def test_a_challenge_page_is_blocked_whatever_its_status(status: int, fixture_text: Callable[[str], str]):
     """`challenge.html` is a derived Cloudflare-style interstitial, not a capture (no block
-    was provoked on the live site)."""
-    assert classify(200, fixture_text("challenge.html")).verdict is Verdict.BLOCKED
+    was provoked on the live site). Cloudflare serves its challenge with 403 or 503."""
+    assert classify(status, fixture_text("challenge.html")).verdict is Verdict.BLOCKED
+
+
+def test_a_plain_server_error_is_neither_blocked_nor_a_layout_change():
+    check = classify(503, "<html><body>Service Unavailable</body></html>")
+    assert check.verdict is Verdict.ERROR and "503" in check.reason
+
+
+def test_a_page_with_just_access_denied_text_is_a_layout_change():
+    assert classify(200, "<html><body><h1>Access denied</h1></body></html>").verdict \
+        is Verdict.LAYOUT
+
+
+def test_a_cloudflare_attention_required_page_is_blocked():
+    html = "<html><title>Attention Required! | Cloudflare</title><body>Access denied</body></html>"
+    assert classify(200, html).verdict is Verdict.BLOCKED
 
 
 def test_a_page_that_loads_but_yields_no_threads_is_a_layout_change(

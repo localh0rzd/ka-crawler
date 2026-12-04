@@ -1,12 +1,6 @@
 """Telegram posting: turns Posts into messages and keeps Hearted Posts up to date."""
 
-from .alerts import (
-    BACKOFF_BASE,
-    BACKOFF_MAX,
-    WARNING_INTERVAL,
-    AdminWarner,
-    backoff_delay,
-)
+from .alerts import WARNING_INTERVAL, AdminWarner
 from .check import ChatUse, TelegramConfigError, check_telegram
 from .poster import ALLOWED_UPDATES, CommentTarget, PostSender, Poster
 from .post import (
@@ -29,8 +23,8 @@ from .telegram import (
 )
 
 __all__ = [
-    "ALBUM_LIMIT", "ALLOWED_UPDATES", "BACKOFF_BASE", "BACKOFF_MAX", "CAPTION_LIMIT",
-    "MESSAGE_LIMIT", "WARNING_INTERVAL", "AdminWarner", "backoff_delay",
+    "ALBUM_LIMIT", "ALLOWED_UPDATES", "CAPTION_LIMIT", "MESSAGE_LIMIT", "WARNING_INTERVAL",
+    "AdminWarner",
     "ChatLookupError", "ChatUse", "CommentTarget", "DiscussionAccessError", "ForwardNotFound",
     "Post", "PostKey", "PostSender", "PostStore", "Poster", "SendProgress", "SentMessage",
     "TelegramConfigError", "TelegramError", "check_telegram", "fit_caption", "split_text",

@@ -10,7 +10,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import httpx
-from tgpost import PostStore, TelegramError, check_telegram
+from tgpost import WARNING_INTERVAL, PostStore, TelegramError, check_telegram
 
 from .hub import TelegramHub
 from .source import Source, SourceContext, SourceSession
@@ -18,7 +18,6 @@ from .source import Source, SourceContext, SourceSession
 log = logging.getLogger(__name__)
 
 RESTART_PAUSE = 60.0  # between a crashed Source thread and its restart
-WARNING_INTERVAL = 3600.0  # at most one crash report per Source per hour
 
 
 class Orchestrator:

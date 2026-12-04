@@ -5,7 +5,7 @@ import threading
 from pathlib import Path
 
 import pytest
-from tgpost import PostKey
+from tgpost import AdminWarner, PostKey
 import httpx
 from tgpost.testing import TOKEN, FakeTelegram, TgRequest
 
@@ -205,3 +205,32 @@ def test_a_blocked_mydealz_backs_off_alone_while_kleinanzeigen_keeps_polling(
     assert len(site.requests) == 1  # backed off for minutes: no second request
     warnings = [r.text for r in tg.sent if r.chat_id == ADMIN]
     assert len(warnings) == 1 and "mydealz" in warnings[0] and "kleinanzeigen" not in warnings[0]
+
+
+def test_the_warnings_of_two_sources_of_the_same_kind_do_not_suppress_each_other(
+    tg: FakeTelegram, db: Path
+):
+    """Each Source keeps its own hourly record: `blocked` from mydealz and `blocked` from
+    another Source (standing in for Kleinanzeigen) both reach the admin chat."""
+    warners: dict[str, AdminWarner] = {}
+
+    def warn_blocked(session: FakeSession) -> None:
+        w = warners.setdefault(
+            "ka", AdminWarner(session.ctx.telegram, ADMIN, session.ctx.clock, {})  # type: ignore[arg-type]
+        )
+        w.warn("blocked", "Kleinanzeigen: the site appears to block requests.")
+
+    site = FakeMydealz()
+    site.status = 429
+    mydealz = MydealzSource(
+        Config((Watch("w", CHAT),), interval=0.005, admin_chat_id=ADMIN),
+        transport=site.transport,
+    )
+    kleinanzeigen = FakeSource("kleinanzeigen", on_poll=warn_blocked)
+    with Running([kleinanzeigen, mydealz], tg, db):  # type: ignore[list-item]
+        wait_until(lambda: kleinanzeigen.polls >= 5)
+        wait_until(lambda: len([r for r in tg.sent if r.chat_id == ADMIN]) >= 2)
+    texts = [r.text for r in tg.sent if r.chat_id == ADMIN]
+    assert len(texts) == 2  # once each, although both polled again
+    assert any(t.startswith("mydealz") for t in texts)
+    assert any(t.startswith("Kleinanzeigen") for t in texts)

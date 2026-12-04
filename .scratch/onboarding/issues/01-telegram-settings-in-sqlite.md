@@ -4,10 +4,10 @@
 
 **Blocked by:** none
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] One parse path for chat ids (file, database, chat input), the same `ConfigError` messages
-- [ ] Startup Telegram check reads chats from the database
-- [ ] Tests: first start imports `telegram:` keys; later start ignores and warns; no file at all starts; Watch without `chat_id` and no default posts to the Admin chat, and follows the default once one is set; existing state files keep working
-- [ ] `config.example.yaml`, README, `compose.example.yaml`: file optional, keys imported once
-- [ ] No deprecated libraries or APIs
+- [x] One parse path for chat ids (file, database, chat input), the same `ConfigError` messages
+- [x] Startup Telegram check reads chats from the database
+- [x] Tests: first start imports `telegram:` keys; later start ignores and warns; no file at all starts; Watch without `chat_id` and no default posts to the Admin chat, and follows the default once one is set; existing state files keep working
+- [x] `config.example.yaml`, README, `compose.example.yaml`: file optional, keys imported once
+- [x] No deprecated libraries or APIs

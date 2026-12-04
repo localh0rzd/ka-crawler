@@ -34,7 +34,13 @@ CREATE TABLE IF NOT EXISTS watches (
     paused INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (source, name)
 );
+CREATE TABLE IF NOT EXISTS chat_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
+
+CHAT_KEYS = ("admin_chat_id", "default_chat_id")  # the keys of `chat_settings` (ADR 0003)
 
 
 def _has_paused(db: sqlite3.Connection) -> bool:
@@ -82,6 +88,11 @@ def _read_sections(
     return sections
 
 
+def _read_chats(db: sqlite3.Connection) -> dict[str, Any]:
+    return {key: json.loads(value) for key, value in db.execute(
+        "SELECT key, value FROM chat_settings ORDER BY key") if key in CHAT_KEYS}
+
+
 class WatchStore:
     """Creates its tables on construction, on a connection of its own (WAL, like the other
     stores). Every write is its own transaction."""
@@ -120,6 +131,52 @@ class WatchStore:
             return None
         finally:
             db.close()
+
+    @staticmethod
+    def peek_chats(path: Path | str) -> dict[str, Any]:
+        """The stored chat settings (`CHAT_KEYS`), read-only and without creating anything.
+        Empty when the file is missing or from before they existed."""
+        path = Path(path)
+        if not path.exists():
+            return {}
+        db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=30.0)
+        try:
+            return _read_chats(db)
+        except sqlite3.OperationalError:  # no such table: a state file from before
+            return {}
+        finally:
+            db.close()
+
+    def chat_settings(self) -> dict[str, Any]:
+        """The Admin chat id and the default chat id, as far as they are set (each an int or an
+        `@name`). Not validated here: `watcher.config` parses what it reads."""
+        return _read_chats(self._db)
+
+    def set_chat_setting(self, key: str, value: int | str | None) -> None:
+        """Set one of `CHAT_KEYS`; None clears it."""
+        if key not in CHAT_KEYS:
+            raise ValueError(f"unknown chat setting {key!r}")
+        with self._db:
+            if value is None:
+                self._db.execute("DELETE FROM chat_settings WHERE key = ?", (key,))
+            else:
+                self._db.execute(
+                    "INSERT INTO chat_settings (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (key, json.dumps(value)),
+                )
+
+    def import_chats(self, values: Mapping[str, int | str]) -> None:
+        """Store chat settings that the database does not have yet (an existing one stays),
+        in one transaction."""
+        with self._db:
+            for key, value in values.items():
+                if key not in CHAT_KEYS:
+                    raise ValueError(f"unknown chat setting {key!r}")
+                self._db.execute(
+                    "INSERT OR IGNORE INTO chat_settings (key, value) VALUES (?, ?)",
+                    (key, json.dumps(value)),
+                )
 
     def is_empty(self) -> bool:
         """No Watches and no Source settings yet: the state of a database before the one-time

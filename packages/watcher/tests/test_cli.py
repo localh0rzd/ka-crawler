@@ -199,3 +199,60 @@ def test_source_builder_builds_a_source_from_a_stored_section_and_rejects_an_inv
     assert isinstance(source, MydealzSource) and source.name == "mydealz"
     with pytest.raises(ConfigError):
         build("mydealz", {"interval": 1, "watches": [{"name": "w"}]})
+
+
+# ---- no config file ----------------------------------------------------------------------------
+
+
+class _Chats:
+    """What the fake Orchestrator was given as the Admin chat."""
+
+    admin: list[object] = []
+
+
+class ChatOrchestrator(FakeOrchestrator):
+    def __init__(self, sources: list, *, admin_chat_id: object = None, **kw: object) -> None:
+        super().__init__(sources, **kw)  # type: ignore[arg-type]
+        _Chats.admin.append(admin_chat_id)
+
+
+def test_a_start_without_a_config_file_uses_the_token_and_the_state_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:T")
+    monkeypatch.setattr("watcher.cli.Orchestrator", ChatOrchestrator)
+    FakeOrchestrator.started, _Chats.admin = [], []
+    db = tmp_path / "s.db"
+    with WatchStore(db) as store:
+        store.set_chat_setting("admin_chat_id", 42)
+        store.import_sections({"mydealz": {"watches": [{"name": "tech"}]}})
+    assert main(["-c", str(tmp_path / "none.yaml"), "--db", str(db)]) == 0
+    assert FakeOrchestrator.started == [["mydealz"]] and _Chats.admin == [42]
+
+
+def test_a_start_without_file_and_database_runs_idle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:T")
+    monkeypatch.setattr("watcher.cli.Orchestrator", ChatOrchestrator)
+    FakeOrchestrator.started, _Chats.admin = [], []
+    assert main(["-c", str(tmp_path / "none.yaml"), "--db", str(tmp_path / "s.db")]) == 0
+    assert FakeOrchestrator.started == [[]] and _Chats.admin == [None]
+
+
+def test_the_telegram_keys_are_imported_once_and_later_ignored_with_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:T")
+    monkeypatch.setattr("watcher.cli.Orchestrator", ChatOrchestrator)
+    FakeOrchestrator.started, FakeOrchestrator.warnings, _Chats.admin = [], [], []
+    cfg, db = tmp_path / "c.yaml", tmp_path / "s.db"
+    cfg.write_text("telegram:\n  admin_chat_id: 5\n  default_chat_id: 6\n", encoding="utf-8")
+    assert main(["-c", str(cfg), "--db", str(db)]) == 0
+    assert WatchStore.peek_chats(db) == {"admin_chat_id": 5, "default_chat_id": 6}
+    assert FakeOrchestrator.warnings == [None]
+    cfg.write_text("telegram:\n  admin_chat_id: 7\n", encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="watcher.config"):
+        assert main(["-c", str(cfg), "--db", str(db)]) == 0
+    assert _Chats.admin == [5, 5] and "telegram.admin_chat_id" in caplog.text
+    warning = FakeOrchestrator.warnings[1]
+    assert warning is not None and "telegram.admin_chat_id" in warning and "ignored" in warning
+    assert WatchStore.peek_chats(db)["admin_chat_id"] == 5

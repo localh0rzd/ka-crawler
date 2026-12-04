@@ -1,6 +1,6 @@
 # Watches and Source settings live in SQLite, edited from the Admin chat
 
-To add, edit and remove Watches from the Admin chat without a restart, Watches and Source settings (on/off, mydealz intervals) moved from `config.yaml` into the SQLite state file, which is now their single source of truth. `config.yaml` keeps only the bot and chat ids (`telegram:`). Watches still in `config.yaml` are imported once, when the database has none, and are ignored after that, with a warning. YAML stays the exchange format: the Admin chat imports and exports Watches in the same layout as the old config sections.
+To add, edit and remove Watches from the Admin chat without a restart, Watches and Source settings (on/off, mydealz intervals) moved from `config.yaml` into the SQLite state file, which is now their single source of truth. `config.yaml` keeps only the bot and chat ids (`telegram:`; since ADR 0003 these are in the database too and the file is optional). Watches still in `config.yaml` are imported once, when the database has none, and are ignored after that, with a warning. YAML stays the exchange format: the Admin chat imports and exports Watches in the same layout as the old config sections.
 
 ## Considered Options
 

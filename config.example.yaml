@@ -1,6 +1,8 @@
 # watcher example configuration. Copy to config.yaml and adjust.
 # The bot token is NOT stored here: set TELEGRAM_BOT_TOKEN in the environment.
-# Changes to telegram: take effect after a restart.
+# This whole file is OPTIONAL: without it the process starts from TELEGRAM_BOT_TOKEN and the
+# SQLite state file. The telegram: keys below are imported ONCE too, each when the database has
+# no such chat yet; later starts ignore them (log warning, plus one warning in the Admin chat).
 # The Source sections below (kleinanzeigen:, mydealz:) are imported ONCE into the SQLite state
 # file, on the first start with a database that has no Watches yet. After that the database is
 # the source of truth: Source sections left in this file are ignored (with a log warning on
@@ -8,7 +10,7 @@
 # A Source without a section does not run; with no section at all the process starts idle.
 
 telegram:
-  default_chat_id: 123456789
+  default_chat_id: 123456789      # Watches without chat_id post here (to the Admin chat if unset)
   admin_chat_id: 123456789        # receives block / layout-change warnings (max once per hour)
   # Posting to a channel: use its id (negative, e.g. -1001234567890) as default_chat_id / chat_id.
   # If the channel has a linked discussion group, the album is the channel post and the

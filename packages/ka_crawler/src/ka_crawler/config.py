@@ -146,9 +146,12 @@ def parse_kleinanzeigen(
                     f"{where}: radius_km {radius!r} is invalid, must be one of "
                     + "/".join(map(str, VALID_RADII))
                 )
-        chat = parse_chat_id(f"{where}.chat_id", s["chat_id"]) if s.get("chat_id") is not None else default_chat_id
+        chat = (
+            parse_chat_id(f"{where}.chat_id", s["chat_id"]) if s.get("chat_id") is not None
+            else (default_chat_id if default_chat_id is not None else admin_chat_id)
+        )
         if chat is None:
-            raise ConfigError(f"{where}: no 'chat_id' and no telegram.default_chat_id configured")
+            raise ConfigError(f"{where}: no 'chat_id', and neither a default chat nor an Admin chat is set")
         searches.append(
             Search(
                 name=name,

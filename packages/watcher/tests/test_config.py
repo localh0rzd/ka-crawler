@@ -22,9 +22,10 @@ def test_the_telegram_settings_are_parsed_and_the_source_sections_kept_raw():
     assert c.sections == {"kleinanzeigen": KA}  # validated only when imported (load_sources)
 
 
-def test_a_missing_telegram_section_is_an_error():
-    with pytest.raises(ConfigError, match="telegram: section is missing"):
-        parse_config({"kleinanzeigen": KA}, ENV)
+def test_the_telegram_section_is_optional():
+    c = parse_config({"kleinanzeigen": KA}, ENV)
+    assert c.admin_chat_id is None and c.default_chat_id is None
+    assert parse_config(None, ENV).sections == {}
 
 
 def test_no_source_section_is_needed():
@@ -55,7 +56,10 @@ def test_the_token_comes_from_the_environment_and_is_optional_for_a_dry_run():
 
 def test_load_config_reports_unreadable_and_invalid_files(tmp_path: Path):
     with pytest.raises(ConfigError, match="cannot read config file"):
-        load_config(tmp_path / "missing.yaml", ENV)
+        load_config(tmp_path, ENV)  # a directory
+    assert load_config(tmp_path / "missing.yaml", ENV).sections == {}  # the file is optional
+    with pytest.raises(ConfigError, match=TOKEN_ENV):  # ... the token is not
+        load_config(tmp_path / "missing.yaml", {})
     bad = tmp_path / "bad.yaml"
     bad.write_text("telegram: [unclosed", encoding="utf-8")
     with pytest.raises(ConfigError, match="not valid YAML"):
@@ -140,7 +144,7 @@ def test_no_warning_when_the_yaml_has_no_source_sections(
     db = tmp_path / "s.db"
     load_sources(sources_config(kleinanzeigen=KA), db)
     with caplog.at_level(logging.WARNING, logger="watcher.config"):
-        s = load_sources(sources_config(), db)
+        s = load_sources(parse_config({}, ENV), db)
     assert s.kleinanzeigen is not None and s.ignored_yaml == () and not caplog.records
 
 
@@ -215,3 +219,119 @@ def test_read_only_falls_back_to_the_yaml_without_a_database_or_with_an_empty_on
     assert s.mydealz is not None and WatchStore(db).is_empty()  # nothing imported
     with pytest.raises(ConfigError, match="at least one search"):
         load_sources(sources_config(kleinanzeigen={"searches": []}), db, read_only=True)
+
+
+# ---- the Admin chat and the default chat live in the database ---------------------------------
+
+from watcher.config import with_chats  # noqa: E402
+
+
+def only_chats(**tg: Any):
+    return parse_config({"telegram": tg} if tg else {}, ENV)
+
+
+def test_the_first_start_imports_the_telegram_keys(tmp_path: Path):
+    db = tmp_path / "s.db"
+    configs = _load_sources(sources_config(kleinanzeigen=KA), db)
+    assert (configs.chats.admin_chat_id, configs.chats.default_chat_id) == (2, 1)
+    assert configs.chats.pending_import == {"admin_chat_id": 2, "default_chat_id": 1}
+    assert not db.exists()  # nothing is written before the Telegram check
+    import_pending(configs, db)
+    with WatchStore(db) as store:
+        assert store.chat_settings() == {"admin_chat_id": 2, "default_chat_id": 1}
+
+
+def test_a_later_start_uses_the_database_and_ignores_the_keys_with_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    db = tmp_path / "s.db"
+    load_sources(sources_config(kleinanzeigen=KA), db)
+    with caplog.at_level(logging.WARNING, logger="watcher.config"):
+        s = load_sources(only_chats(admin_chat_id=7, default_chat_id=8), db)
+    assert (s.chats.admin_chat_id, s.chats.default_chat_id) == (2, 1)
+    assert s.chats.ignored == ("telegram.admin_chat_id", "telegram.default_chat_id")
+    assert "telegram.admin_chat_id" in caplog.text and "telegram.default_chat_id" in caplog.text
+    with WatchStore(db) as store:
+        assert store.chat_settings() == {"admin_chat_id": 2, "default_chat_id": 1}
+
+
+def test_a_key_the_database_lacks_is_still_imported(tmp_path: Path):
+    db = tmp_path / "s.db"
+    with WatchStore(db) as store:
+        store.set_chat_setting("admin_chat_id", 2)
+    s = load_sources(only_chats(admin_chat_id=7, default_chat_id=8), db)
+    assert (s.chats.admin_chat_id, s.chats.default_chat_id) == (2, 8)
+    assert s.chats.ignored == ("telegram.admin_chat_id",)
+    with WatchStore(db) as store:
+        assert store.chat_settings() == {"admin_chat_id": 2, "default_chat_id": 8}
+
+
+def test_without_a_file_the_chats_come_from_the_database(tmp_path: Path):
+    db = tmp_path / "s.db"
+    with WatchStore(db) as store:
+        store.set_chat_setting("admin_chat_id", 2)
+        store.import_sections({"mydealz": MD})
+    s = load_sources(parse_config({}, ENV), db)
+    assert s.chats.admin_chat_id == 2 and s.chats.default_chat_id is None and not s.chats.ignored
+    assert s.mydealz is not None and s.mydealz.admin_chat_id == 2
+
+
+def test_a_dry_run_uses_the_file_chats_without_importing(tmp_path: Path):
+    db = tmp_path / "s.db"
+    s = _load_sources(sources_config(kleinanzeigen=KA), db, read_only=True)
+    assert (s.chats.admin_chat_id, s.chats.default_chat_id) == (2, 1) and not s.chats.pending_import
+    import_pending(s, db)
+    assert not db.exists()
+
+
+def test_a_chat_in_the_database_is_parsed_like_one_in_the_file(tmp_path: Path):
+    db = tmp_path / "s.db"
+    with WatchStore(db) as store:
+        store.import_chats({"admin_chat_id": ""})
+    with pytest.raises(ConfigError, match=r"telegram\.admin_chat_id: expected a chat id"):
+        _load_sources(parse_config({}, ENV), db)
+    with pytest.raises(ConfigError, match=r"telegram\.default_chat_id: expected a chat id"):
+        parse_config({"telegram": {"default_chat_id": True}}, ENV)
+
+
+def test_a_watch_without_chat_id_posts_to_the_admin_chat_until_a_default_chat_is_set(tmp_path: Path):
+    db = tmp_path / "s.db"
+    with WatchStore(db) as store:
+        store.set_chat_setting("admin_chat_id", 2)
+        store.import_sections({"mydealz": MD})
+    config = parse_config({}, ENV)
+    s = load_sources(config, db)
+    assert s.mydealz is not None and {w.chat_id for w in s.mydealz.watches} == {2}
+    from md_crawler.posting import chat_uses
+
+    assert [(u.chat_id, u.target) for u in chat_uses(s.mydealz)] == [(2, True)]  # one check per chat
+    with WatchStore(db) as store:
+        store.set_chat_setting("default_chat_id", 9)
+    s = load_sources(config, db)
+    assert s.mydealz is not None and {w.chat_id for w in s.mydealz.watches} == {9}
+    assert with_chats(config, s.chats).default_chat_id == 9
+
+
+def test_a_watch_without_chat_id_and_no_chat_at_all_is_a_config_error(tmp_path: Path):
+    with pytest.raises(ConfigError, match="no 'chat_id'"):
+        load_sources(parse_config({"mydealz": MD}, ENV), tmp_path / "s.db")
+
+
+def test_an_existing_state_file_without_chat_settings_keeps_working(tmp_path: Path):
+    import sqlite3
+
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    con.executescript(
+        "CREATE TABLE source_settings (source TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1,"
+        " settings TEXT NOT NULL DEFAULT '{}');"
+        "CREATE TABLE watches (source TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL,"
+        " body TEXT NOT NULL, PRIMARY KEY (source, name));"
+        "INSERT INTO source_settings (source) VALUES ('mydealz');"
+        "INSERT INTO watches VALUES ('mydealz', 'tv', 0, '{\"name\": \"tv\", \"chat_id\": 4}');")
+    con.commit()
+    con.close()
+    s = load_sources(sources_config(), db)
+    assert s.mydealz is not None and s.mydealz.watches[0].chat_id == 4
+    with WatchStore(db) as store:  # the file, imported once into the new table
+        assert store.chat_settings() == {"admin_chat_id": 2, "default_chat_id": 1}

@@ -19,6 +19,7 @@ from watchconfig import ConfigError
 
 from .config import (
     SourceConfigs, WatcherConfig, import_pending, load_config, load_sources, parse_source,
+    with_chats,
 )
 from .logsetup import setup_logging
 from .orchestrator import Orchestrator
@@ -89,6 +90,7 @@ def main(
         # the database is only read here: the one-time import of the YAML sections waits for
         # the Telegram check (the state file must not exist before it passes)
         configs = load_sources(config, args.db, read_only=args.once)
+        config = with_chats(config, configs.chats)  # the Admin chat and default chat of the database
         sources = build_sources(config, configs, transport)
         if args.source is not None:
             names = [s.name for s in sources]
@@ -112,7 +114,8 @@ def main(
                     db_path=args.db, http=http, stop=stop,
                     before_prepare=lambda: import_pending(configs, args.db),
                     source_builder=source_builder(config, transport),
-                    start_warning=ignored_sections_warning(configs.ignored_yaml, args.config),
+                    start_warning=ignored_sections_warning(
+                        configs.ignored_yaml, args.config, configs.chats.ignored),
                 ).run()
         finally:
             for sig, handler in old.items():
@@ -126,14 +129,17 @@ def main(
     return 0
 
 
-def ignored_sections_warning(ignored: tuple[str, ...], config_path: Path) -> str | None:
-    """The one Admin chat message of a start whose config file still has Source sections."""
-    if not ignored:
+def ignored_sections_warning(
+    ignored: tuple[str, ...], config_path: Path, ignored_chats: tuple[str, ...] = ()
+) -> str | None:
+    """The one Admin chat message of a start whose config file still has Source sections or
+    chat ids that were imported on an earlier start."""
+    if not ignored and not ignored_chats:
         return None
-    names = ", ".join(f"{n}:" for n in ignored)
+    names = ", ".join([f"{n}:" for n in ignored] + list(ignored_chats))
     return (
-        f"{config_path} still has the Source section(s) {names}. They are ignored: the Watches "
-        "live in the database now (imported on an earlier start). Remove them from the file."
+        f"{config_path} still has {names}. They are ignored: the Watches and chats live in the "
+        "database now (imported on an earlier start). Remove them from the file."
     )
 
 

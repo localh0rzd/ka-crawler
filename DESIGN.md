@@ -15,13 +15,13 @@ Status: design agreed 2026-12-02, not yet implemented.
   `restart: unless-stopped`). Home IPs are far less likely to be
   blocked than VPS/datacenter IPs.
 - Bot token from env var (`TELEGRAM_BOT_TOKEN`), never in the config file.
-- Config changes to `telegram:` require a restart (no hot reload). Watches and Source settings live in the SQLite state file (ADR 0002; imported once from the YAML Source sections), not in the file, and apply live: the Orchestrator (`changed(source, *changes)`) starts a Source that should now run (Telegram check + `prepare` in its own thread), stops one that should not after its current cycle, and hands a running Source's session the new section plus one-shot `Change`s (`Reseed`, `Forget`, ...) between two cycles (`SourceSession.apply_changes`).
+- `config.yaml` is optional (ADR 0003): without it the process starts from the token and the state file. The Admin chat and default chat (`telegram.admin_chat_id` / `default_chat_id`) live in the state file (`chat_settings` table), imported once from the file when the database has none; later starts ignore the file's keys with a warning. A Watch without `chat_id` posts to the default chat, or to the Admin chat when none is set. Watches and Source settings live in the SQLite state file (ADR 0002; imported once from the YAML Source sections), not in the file, and apply live: the Orchestrator (`changed(source, *changes)`) starts a Source that should now run (Telegram check + `prepare` in its own thread), stops one that should not after its current cycle, and hands a running Source's session the new section plus one-shot `Change`s (`Reseed`, `Forget`, ...) between two cycles (`SourceSession.apply_changes`).
 - `--once` flag: run one poll cycle as a dry run, printing matches instead of sending (no token
   needed; if one is set, the startup validation below runs first).
 - **Startup validation** (`telegram_check.py`; with `--once` only if `TELEGRAM_BOT_TOKEN` is
   set, else a warning): right after the config is loaded, before any Kleinanzeigen request or
   opening the state file, `getMe`, `getWebhookInfo` and, per distinct chat (default, search and
-  admin chats), `getChat` plus a rights check (`sendChatAction` for private chats,
+  admin chats, read from the database; the file only seeds it once), `getChat` plus a rights check (`sendChatAction` for private chats,
   `getChatMember` for channels and groups; for a channel target also its discussion group) must
   pass, else exit 2. Token, reachability and webhook problems abort at once; chat problems are
   collected and reported together. Nothing is sent.

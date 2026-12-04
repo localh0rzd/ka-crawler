@@ -37,7 +37,11 @@ its dry run needs no preparation (without a token, Telegram is not checked).
 The token is only ever read from the `TELEGRAM_BOT_TOKEN` environment variable, never from the
 config file.
 
-## 2. Write the config
+## 2. Write the config (optional)
+
+**The config file is optional.** Without one the process starts from `TELEGRAM_BOT_TOKEN` and
+the SQLite state file (`--db`); the Admin chat, the default chat, the Watches and the Source
+settings all live in that state file. Use a file to seed a first start, as below.
 
 ```sh
 cp config.example.yaml config.yaml
@@ -47,9 +51,11 @@ Edit `config.yaml`. It has a `telegram:` section for the one bot all Sources sha
 first start, one section per Source. **The Source sections are imported into the SQLite state
 file once**, on the first start with a database that has no Watches yet; from then on the
 database holds the Watches and Source settings, and any Source section left in `config.yaml` is
-ignored (with a warning in the log on every start). Only `telegram:` is read from the file on
-every start. A Source without a section does not run; with no section at all the process
-starts and does nothing yet. Put your chat id into `telegram.default_chat_id` and `telegram.admin_chat_id` (the
+ignored (with a warning in the log on every start). **`telegram.admin_chat_id` and
+`telegram.default_chat_id` are imported once too**, each when the database has no such chat yet;
+later starts ignore them (log warning, plus one warning in the Admin chat). A Source without a
+section does not run; with no section at all the process starts and does nothing yet. Put your
+chat id into `telegram.default_chat_id` and `telegram.admin_chat_id` (the
 admin chat gets warnings when a Source is blocked, the site layout changes or a Source crashes,
 at most once per hour per Source), and define your searches under `kleinanzeigen:`:
 
@@ -195,11 +201,13 @@ Every key the config accepts, with its default. Keys marked *required* must be p
 a Source section that you use); everything else may be left out. Unknown keys stop the program
 at startup. The Source sections are only read on the first start, to be imported into the
 database (see above). The bot token is never in the file: set `TELEGRAM_BOT_TOKEN` in the environment.
+The whole file is optional.
 
 ```yaml
-telegram:                           # required
+telegram:                           # optional; both keys are imported into the database once
   default_chat_id: 123456789        # optional; number, negative channel id or "@channelname".
-                                    # Needed unless every search / watch sets its own chat_id
+                                    # Watches without chat_id post here; without a default chat
+                                    # they post to the Admin chat
   admin_chat_id: 123456789          # optional; gets block / layout / crash warnings (max hourly
                                     # per Source). Without it warnings are only logged
 
@@ -313,7 +321,7 @@ thread (where "Leave a comment" sits):
 1. Create the channel and link a discussion group to it (channel settings, **Discussion**).
 2. Add your bot to the channel as an **administrator** with the **Post messages** right.
 3. Add your bot to the discussion group as an **administrator** too, so it may write there.
-4. Use the channel's id (negative, like `-1001234567890`) as `telegram.default_chat_id` or as a
+4. Use the channel's id (negative, like `-1001234567890`) as `telegram.default_chat_id` (imported once) or as a
    search's `chat_id`.
 5. Make sure the bot has no webhook set (`curl "https://api.telegram.org/bot<TOKEN>/deleteWebhook"`
    removes one): the crawler reads the forwarded posts with `getUpdates`, which Telegram refuses
@@ -420,7 +428,8 @@ echo 'TELEGRAM_BOT_TOKEN=123456789:AA...' > .env.watcher
 chmod 600 .env.watcher
 ```
 
-`compose.yaml` mounts `./config.yaml` read-only, keeps the SQLite state in the named volume
+`compose.yaml` can mount `./config.yaml` read-only (optional: a fresh install needs only the
+token and the state volume; remove the mount line to start without a file), keeps the SQLite state in the named volume
 `watcher-state` (which now also holds your Watches and Source settings: back it up), reads the token from `.env.watcher` and restarts the container
 automatically (`restart: unless-stopped`), including after a reboot.
 
@@ -442,7 +451,7 @@ docker compose logs -f        # one summary line per search per cycle
 Common operations:
 
 ```sh
-docker compose restart                 # after editing telegram: in config.yaml
+docker compose restart                 # after changing the token or the config file
 docker compose up -d --build           # after updating the code (git pull)
 docker compose down                    # stop (state volume is kept)
 docker compose down -v                 # stop and forget all seen listings AND all Watches
@@ -508,7 +517,7 @@ from the repository root again and restart the service.
 
 ## Admin chat
 
-`telegram.admin_chat_id` (a numeric chat id, quoted or not; a `@channelname` cannot be matched against Telegram updates, so commands stay disabled and the start logs a warning) is the chat the watcher takes commands from. It also
+The Admin chat (`telegram.admin_chat_id` on the first start, imported into the database once and read from there afterwards; a numeric chat id, quoted or not; a `@channelname` cannot be matched against Telegram updates, so commands stay disabled and the start logs a warning) is the chat the watcher takes commands from. It also
 receives the warnings (blocked, layout changed, crash). **Anyone in that chat may use the
 commands and change things**, so use a private chat with the bot or a group of people you trust.
 Messages and buttons from every other chat are ignored. Without an `admin_chat_id` the watcher
@@ -523,7 +532,7 @@ a few seconds, independent of how often the Sources poll.
 | `/add <source>` | Adds a Watch (`/add kleinanzeigen` or `/add mydealz`). Send the Watch as YAML on the lines below the command, or attach a `.yaml` file with `/add <source>` as its caption; the YAML is one entry of the config's `searches:` / `watches:` list. It is checked like at startup, including the network checks (Kleinanzeigen: the location lookup and the category ids, through the running Source, so a Source the site blocks refuses; Telegram: the bot's rights in a chat no Watch uses yet). Only if everything passes is it saved; the reply says what was found (e.g. `Leipzig → 4233 (Leipzig - Sachsen)`, `chat -100123 OK`) or why not, and then nothing has changed. Names are unique per Source. The Watch starts like a first run at the Source's next cycle: silent seeding, or the backfill if it has `backfill: true`. |
 | `/edit <name>` | Replies with the Watch's current YAML. Send `/edit <name>` followed by the complete changed YAML (or as an attached `.yaml` file) to save it; the same checks as `/add`. The name cannot be changed. Changing the filters (`match`, `private_only`, `chat_id`, ...) applies to new items only. Changing what is fetched (Kleinanzeigen `term`, `location`, `location_id`, `radius_km`, `categories`) seeds the Watch again silently, like a first run; Hearted Posts are kept and still re-checked. If the name exists in both Sources: `/edit <source> <name>`. |
 | `/rename <old> <new>` | Renames a Watch and moves all its state with it in one step (seen items, Posts and their Message map, hearts, forward records): Hearted Posts keep being re-checked and edited under the new name, a heart on an old Post reaches the renamed Watch, and nothing is posted again. The Watch keeps its place in `/list` and its paused state. Names with spaces go in double quotes (`/rename tv "big tv"`); if the name exists in both Sources: `/rename <source> <old> <new>`. Refused, changing nothing, when the new name is invalid or already used in that Source. While the Source runs, the rename happens between two cycles (never inside one) and a pending *Post current matches* follows the new name. |
-| `/import` / `/import replace` | Imports Source sections from a YAML block under the command or an attached `.yaml` file, in the layout `/export` writes (and the old config used). A `telegram:` section is rejected: chat ids and the bot token stay in the config file. Everything is validated first, with the parser and the same network checks as `/add` and `/edit` for each added or changed Watch (unchanged ones are not checked again); one error rejects the whole file and changes nothing. Then a summary per Source (`Kleinanzeigen: adds 2, changes 1, removes 0`, plus `settings changed`) comes with **Confirm** / **Cancel**; nothing changes before Confirm. *Merge* (`/import`): Watches matched by name are replaced (as `/edit`: a changed fetch key seeds that Watch again silently), new ones are added, others stay. *Replace* (`/import replace`): Watches of a Source in the file that the file lacks are removed with all their state (as the Remove button; Posts stay in their chats). **`/import replace` removes Watches only within the Sources the file contains**: a Source section that is missing from the file is never touched, whatever it holds. In a file, `paused: true` / `paused: false` on a Watch pauses or resumes it (it is a flag of the file, not part of the Watch's config); without the key a stored Watch keeps its pause state, and a new Watch starts running. Settings are replaced only when the file's section lists some. A Source that is switched off keeps its switch: the changes are saved and apply when you switch it on; a Source not stored yet is created and starts. A file that changes nothing (an export imported again) says `changes 0` and has no buttons. The pending import is kept in memory, one at a time, with a token of its own: a newer `/import`, Cancel, a second press, a restart or 15 minutes make an old button answer "expired" and change nothing, and if what the import would do changed since the check (any Watch it touches differs from then), Confirm refuses. The whole import is written in one database transaction, so a failure part way changes nothing. |
+| `/import` / `/import replace` | Imports Source sections from a YAML block under the command or an attached `.yaml` file, in the layout `/export` writes (and the old config used). A `telegram:` section is rejected: chat ids are not part of an import (the Admin chat and default chat are stored settings) and the bot token stays in the environment. Everything is validated first, with the parser and the same network checks as `/add` and `/edit` for each added or changed Watch (unchanged ones are not checked again); one error rejects the whole file and changes nothing. Then a summary per Source (`Kleinanzeigen: adds 2, changes 1, removes 0`, plus `settings changed`) comes with **Confirm** / **Cancel**; nothing changes before Confirm. *Merge* (`/import`): Watches matched by name are replaced (as `/edit`: a changed fetch key seeds that Watch again silently), new ones are added, others stay. *Replace* (`/import replace`): Watches of a Source in the file that the file lacks are removed with all their state (as the Remove button; Posts stay in their chats). **`/import replace` removes Watches only within the Sources the file contains**: a Source section that is missing from the file is never touched, whatever it holds. In a file, `paused: true` / `paused: false` on a Watch pauses or resumes it (it is a flag of the file, not part of the Watch's config); without the key a stored Watch keeps its pause state, and a new Watch starts running. Settings are replaced only when the file's section lists some. A Source that is switched off keeps its switch: the changes are saved and apply when you switch it on; a Source not stored yet is created and starts. A file that changes nothing (an export imported again) says `changes 0` and has no buttons. The pending import is kept in memory, one at a time, with a token of its own: a newer `/import`, Cancel, a second press, a restart or 15 minutes make an old button answer "expired" and change nothing, and if what the import would do changed since the check (any Watch it touches differs from then), Confirm refuses. The whole import is written in one database transaction, so a failure part way changes nothing. |
 | `/export` | Sends `watcher-config.yaml`: every Source section with its settings and Watches, in the config file layout. This is the **backup**: paste it into a config file (minus the `paused:` keys) or import it again unchanged; paused Watches carry `paused: true`. |
 
 The reply to `/add` (without `backfill`) and to `/edit` carries a **Post current matches** button. Pressing it makes the Watch's next cycle post the matches currently online that have no Post yet, through the normal send path (Kleinanzeigen: the pages a seeding reads; mydealz: page 1 of `/alles`, plus `/hot` when `min_temperature` is set). Items already posted are not posted again, and pressing it twice does not post twice. The request is kept in memory only, so a restart of the process before that cycle drops it.
@@ -560,10 +569,11 @@ at all and then only answers the Admin chat.
 
 **Changes apply live.** A changed setting or Watch list is picked up by the affected Source between
 two cycles (never in the middle of one, never while it is sending); no restart is needed. Only
-`telegram:` in the config file (chat ids, the bot token in the environment) needs a restart.
+The bot token (environment) needs a restart.
 
-If the config file still contains Source sections that are ignored (the Watches live in the
-database since the first start imported them), the Admin chat gets one warning at each start.
+If the config file still contains Source sections or `telegram:` chat ids that are ignored (they
+live in the database since the first start imported them), the Admin chat gets one warning at
+each start.
 
 ## How it behaves
 

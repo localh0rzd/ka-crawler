@@ -191,6 +191,14 @@ class Store:
             "AND last_check IS NOT NULL AND last_check <= ?", (now - 2 * interval,)
         ).fetchone()[0])
 
+    def make_rechecks_due(self) -> None:
+        """At service start every Hearted Thread is re-checked (in RECHECK_LIMIT-sized passes, as
+        usual), however recently it was checked before. Clearing `last_check` also keeps the
+        overdue warning (`overdue_rechecks` ignores NULL) from firing spuriously."""
+        self._db.execute(
+            "UPDATE md_hearted SET last_check = NULL WHERE hearted = 1 AND stopped = 0")
+        self._db.commit()
+
     def stop_long_expired(self, expired_before: float) -> None:
         """No longer re-check Threads that have been Expired since `expired_before` or earlier."""
         self._db.execute(

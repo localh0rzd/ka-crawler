@@ -52,7 +52,11 @@ class MydealzSource:
         for watch in self._config.watches:
             log.info("mydealz watch %s: %s", watch.name, watch.describe())
         self._http = self._client()
-        Store(db_path).close()  # create the tables before any thread uses them
+        store = Store(db_path)  # creates the tables before any thread uses them
+        try:
+            store.make_rechecks_due()  # once per service start, not per session
+        finally:
+            store.close()
 
     def close(self) -> None:
         if self._http is not None:

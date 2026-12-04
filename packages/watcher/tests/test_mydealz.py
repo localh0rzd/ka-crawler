@@ -10,6 +10,7 @@ import pytest
 from md_crawler.config import Config, Watch
 from md_crawler.testing import FakeMydealz, thread_json
 from md_crawler.cycle import backoff_delay
+from md_crawler.store import Store
 from tgpost import Post, PostKey
 from tgpost.testing import FakeClock
 
@@ -165,6 +166,24 @@ def test_a_hearted_thread_is_rechecked_by_the_session_and_an_unhearted_one_is_no
     session.recheck()
     assert tg.edits == []
     session.close()
+    source.close()
+
+
+def test_prepare_makes_a_recently_checked_hearted_thread_due_again(tmp_path: Path):
+    db = tmp_path / "s.db"
+    store = Store(db)
+    store.on_hearted(PostKey("mydealz", "w", "1"), True)
+    store.mark_checked("w", "1", 1_000.0)
+    assert store.due_rechecks(1_010.0, 3600.0, 10) == []
+    store.close()
+    site = FakeMydealz()
+    source = MydealzSource(
+        Config((Watch("w", 5),), 100.0, admin_chat_id=99), transport=site.transport
+    )
+    source.prepare(db, FakeClock().sleep)
+    store = Store(db)
+    assert store.due_rechecks(1_010.0, 3600.0, 10) == [("w", "1", None)]
+    store.close()
     source.close()
 
 

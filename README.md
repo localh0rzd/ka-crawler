@@ -152,8 +152,8 @@ read the Thread is not posted and not recorded, so the next cycle tries it again
 `/alles`; a page without a description is warned about like a layout change (see below).
 **Hearted Threads.** React with a heart to a mydealz Post (the bot must be admin of the chat to
 read reactions, as for Kleinanzeigen) and its Thread page is re-read once per
-`mydealz.recheck_interval` (default 1 h), at most 3 Threads per cycle, oldest check first. The
-Post is edited in place when the title, price, temperature, voucher code, image or description
+`mydealz.recheck_interval` (default 1 h), at most 3 Threads per cycle, oldest check first; after a
+service start every Hearted Thread is re-checked once. The Post is edited in place when the title, price, temperature, voucher code, image or description
 changed; a changed temperature alone edits the caption. A hearted Post is never deleted because the
 Thread no longer matches its Watch. Markers:
 

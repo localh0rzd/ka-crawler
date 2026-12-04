@@ -231,6 +231,22 @@ def test_the_recheck_interval_is_configurable(
     assert len(site.thread_requests) == 2
 
 
+def test_make_rechecks_due_has_a_recently_checked_thread_rechecked_but_not_a_stopped_one(
+    site: FakeMydealz, store: Store, poster: Poster, wall: Wall
+):
+    cfg = config()
+    post_threads(site, store, poster, cfg, 1, 2)
+    recheck(site, store, poster, cfg, wall)
+    assert len(site.thread_requests) == 2
+    store.stop_rechecking("all", "2")
+    recheck(site, store, poster, cfg, wall)
+    assert len(site.thread_requests) == 2  # not due yet
+    store.make_rechecks_due()  # a service start
+    recheck(site, store, poster, cfg, wall)
+    assert len(site.thread_requests) == 3  # thread 1 only; thread 2 stays stopped
+    assert store.due_rechecks(wall.now, HOUR, 10) == []
+
+
 def test_a_post_that_is_not_hearted_is_never_rechecked(
     site: FakeMydealz, store: Store, poster: Poster, wall: Wall
 ):

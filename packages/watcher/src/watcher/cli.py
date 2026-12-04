@@ -15,32 +15,26 @@ from typing import Any
 
 import httpx
 from tgpost import ChatLookupError, TelegramConfigError, check_telegram
-from ka_crawler.config import Config as KaConfig
-from md_crawler.config import Config as MdConfig
 from watchconfig import ConfigError
 
 from .config import (
     SourceConfigs, WatcherConfig, import_pending, load_config, load_sources, parse_source,
 )
-from .kleinanzeigen import KleinanzeigenSource
 from .logsetup import setup_logging
-from .mydealz import MydealzSource
 from .orchestrator import Orchestrator
 from .source import Source
+from .sources import SOURCES
 
 log = logging.getLogger(__name__)
 
 
 def _make_source(
-    config: WatcherConfig, name: str, parsed: KaConfig | MdConfig,
-    transport: httpx.BaseTransport | None,
+    config: WatcherConfig, name: str, parsed: Any, transport: httpx.BaseTransport | None,
 ) -> Source:
     def parse(section: Mapping[str, Any]) -> Any:
         return parse_source(config, name, section)
 
-    if isinstance(parsed, KaConfig):
-        return KleinanzeigenSource(parsed, transport=transport, parse=parse)
-    return MydealzSource(parsed, transport=transport, parse=parse)
+    return SOURCES[name].build(parsed, transport, parse)
 
 
 def source_builder(
@@ -55,8 +49,10 @@ def source_builder(
 def build_sources(
     config: WatcherConfig, configs: SourceConfigs, transport: httpx.BaseTransport | None
 ) -> list[Source]:
-    parsed = {"kleinanzeigen": configs.kleinanzeigen, "mydealz": configs.mydealz}
-    return [_make_source(config, name, c, transport) for name, c in parsed.items() if c is not None]
+    return [
+        _make_source(config, name, parsed, transport) for name in SOURCES
+        if (parsed := getattr(configs, name)) is not None
+    ]
 
 
 def main(

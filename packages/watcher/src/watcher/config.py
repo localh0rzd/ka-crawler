@@ -11,12 +11,11 @@ from typing import Any
 
 import yaml
 from ka_crawler.config import Config as KaConfig
-from ka_crawler.config import parse_kleinanzeigen
 from md_crawler.config import Config as MdConfig
-from md_crawler.config import parse_mydealz
 from watchconfig import ConfigError, parse_chat_id
 
-from .watchstore import WATCH_KEYS, WatchStore
+from .sources import SOURCES
+from .watchstore import WatchStore
 
 log = logging.getLogger(__name__)
 
@@ -85,7 +84,7 @@ def parse_config(raw: Any, env: Mapping[str, str], *, require_token: bool = True
             "Kleinanzeigen settings, under a 'kleinanzeigen:' section; the new layout is:\n\n"
             + NEW_LAYOUT
         )
-    unknown = sorted(set(data) - {"telegram", "kleinanzeigen", "mydealz"})
+    unknown = sorted(set(data) - {"telegram", *SOURCES})
     if unknown:
         raise ConfigError(f"config: unknown key(s) {', '.join(map(str, unknown))}")
     if "telegram" not in data:
@@ -109,7 +108,7 @@ def parse_config(raw: Any, env: Mapping[str, str], *, require_token: bool = True
     if require_token and token is None:
         raise ConfigError(f"environment variable {TOKEN_ENV} is not set")
 
-    sections = {name: data[name] for name in WATCH_KEYS if name in data}
+    sections = {name: data[name] for name in SOURCES if name in data}
     for name, section in sections.items():
         _section(name, section)
     return WatcherConfig(token, admin_chat, default_chat, sections)
@@ -118,20 +117,13 @@ def parse_config(raw: Any, env: Mapping[str, str], *, require_token: bool = True
 def parse_source(
     config: WatcherConfig, name: str, section: Any, *, require_watches: bool = False
 ) -> KaConfig | MdConfig:
-    """Validate one Source section (`name` is `kleinanzeigen` or `mydealz`): the one parser for
+    """Validate one Source section (`name` is a Source of the registry): the one parser for
     the config file, the database and the Admin chat. `ConfigError` when it is wrong."""
-    if name == "kleinanzeigen":
-        return parse_kleinanzeigen(
-            section, default_chat_id=config.default_chat_id,
-            admin_chat_id=config.admin_chat_id, bot_token=config.bot_token,
-            require_watches=require_watches,
-        )
-    if name == "mydealz":
-        return parse_mydealz(
-            section, default_chat_id=config.default_chat_id,
-            admin_chat_id=config.admin_chat_id, require_watches=require_watches,
-        )
-    raise ConfigError(f"unknown Source {name!r}")
+    spec = SOURCES.get(name)
+    if spec is None:
+        raise ConfigError(f"unknown Source {name!r}")
+    parsed: KaConfig | MdConfig = spec.parse(config, section, require_watches)
+    return parsed
 
 
 def _parse_sources(
@@ -139,17 +131,14 @@ def _parse_sources(
 ) -> SourceConfigs:
     """The Source sections of the file or the database, parsed; a Source without Watches is
     None."""
-    ka = md = None
-    if "kleinanzeigen" in sections:
-        ka = parse_source(config, "kleinanzeigen", sections["kleinanzeigen"],
-                          require_watches=require_watches)
-    if "mydealz" in sections:
-        md = parse_source(config, "mydealz", sections["mydealz"],
-                          require_watches=require_watches)
-    return SourceConfigs(
-        ka if isinstance(ka, KaConfig) and ka.searches else None,
-        md if isinstance(md, MdConfig) and md.watches else None,
-    )
+    parsed: dict[str, Any] = {}
+    for name, spec in SOURCES.items():
+        if name in sections:
+            config_of = parse_source(config, name, sections[name],
+                                     require_watches=require_watches)
+            if getattr(config_of, spec.watch_key):
+                parsed[name] = config_of
+    return SourceConfigs(**parsed)
 
 
 def load_sources(

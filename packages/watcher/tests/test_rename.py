@@ -143,12 +143,12 @@ def test_rename_while_the_source_runs_is_applied_between_cycles(tg: FakeTelegram
 
 def test_a_failed_rename_rolls_back_every_table(db: Path, monkeypatch: Any):
     seed_mydealz(db, "tv")
-    import watcher.state as state
+    import md_crawler.store as md_store
     before = (sections(db), state_rows(db, "tv"))
 
     def boom(*args: Any) -> None:  # the last table to move fails
         raise sqlite3.OperationalError("disk I/O error")
-    monkeypatch.setattr(state, "rename_mydealz_watch", boom)
+    monkeypatch.setattr(md_store, "rename_mydealz_watch", boom)
     with pytest.raises(sqlite3.OperationalError):
         rename_watch_state(db, "mydealz", "tv", "television")
     assert (sections(db), state_rows(db, "tv")) == before

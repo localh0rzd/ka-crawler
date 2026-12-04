@@ -93,3 +93,13 @@ def test_peek_reads_without_creating_or_changing_anything(tmp_path: Path):
     assert WatchStore.peek(path) is None  # empty
     store.import_sections({"mydealz": MD})
     assert WatchStore.peek(path) == {"mydealz": MD}
+
+
+def test_watches_of_a_source_in_order_with_paused_ones_and_empty_when_none(tmp_path: Path):
+    store = WatchStore(tmp_path / "s.db")
+    assert store.watches("mydealz") == []
+    store.import_sections({"kleinanzeigen": KA})
+    store.set_paused("kleinanzeigen", "rad", True)
+    assert store.watches("kleinanzeigen") == KA["searches"]
+    assert store.watches("mydealz") == []
+    assert store.watches("kleinanzeigen") == store.all_sections()["kleinanzeigen"]["searches"]

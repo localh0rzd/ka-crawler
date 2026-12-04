@@ -29,12 +29,12 @@ import yaml
 
 from .hub import TelegramHub
 from .source import SourceControl
-from .watchstore import WATCH_KEYS, WatchStore
+from .sources import SOURCES
+from .watchstore import WatchStore
 
 log = logging.getLogger(__name__)
 
 MAX_CALLBACK_DATA = 64  # bytes, Telegram's limit for an inline button's callback_data
-SOURCE_TITLES = {"kleinanzeigen": "Kleinanzeigen", "mydealz": "mydealz"}
 
 Button = tuple[str, str]  # (label, callback_data)
 
@@ -55,7 +55,10 @@ def find_watch(
     sections: Mapping[str, Mapping[str, Any]], source: str, token: str
 ) -> Mapping[str, Any] | None:
     """The raw Watch of `source` whose name has this token, if it still exists."""
-    for watch in sections.get(source, {}).get(WATCH_KEYS.get(source, ""), []):
+    spec = SOURCES.get(source)
+    if spec is None:
+        return None
+    for watch in sections.get(source, {}).get(spec.watch_key, []):
         if watch_token(watch["name"]) == token:
             return watch  # type: ignore[no-any-return]
     return None

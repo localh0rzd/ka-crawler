@@ -4,8 +4,8 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: paused Watch not polled and not re-checked, hearts on its Posts still recorded; resume does not re-seed; remove deletes all its state and no Telegram message; Cancel changes nothing
-- [ ] README: pause, resume, remove
-- [ ] No deprecated libraries or APIs
+- [x] Tests: paused Watch not polled and not re-checked, hearts on its Posts still recorded; resume does not re-seed; remove deletes all its state and no Telegram message; Cancel changes nothing
+- [x] README: pause, resume, remove
+- [x] No deprecated libraries or APIs

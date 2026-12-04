@@ -269,3 +269,33 @@ class PostStore:
             (channel_id, channel_msg_id),
         )
         self._db.commit()
+
+
+# ---- whole-Watch changes, for the Orchestrator: part of a larger transaction (no commit) ------
+def _table_exists(db: sqlite3.Connection, table: str) -> bool:
+    return db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone() is not None
+
+
+def forget_watch(db: sqlite3.Connection, source: str, watch: str) -> None:
+    """Delete the send progress, Message map rows, hearts and forward records of every Post of
+    the Watch. The Telegram messages themselves are not touched. Does not commit."""
+    if not _table_exists(db, "messages"):
+        return
+    mine = "(SELECT chat_id, message_id FROM messages WHERE source = ? AND watch = ?)"
+    db.execute(f"DELETE FROM heart_users WHERE (chat_id, message_id) IN {mine}", (source, watch))
+    db.execute(f"DELETE FROM forwards WHERE (channel_id, channel_msg_id) IN {mine}",
+               (source, watch))
+    db.execute("DELETE FROM messages WHERE source = ? AND watch = ?", (source, watch))
+    db.execute("DELETE FROM posts WHERE source = ? AND watch = ?", (source, watch))
+
+
+def rename_watch(db: sqlite3.Connection, source: str, old: str, new: str) -> None:
+    """Move every Post of the Watch to its new name (`posts` and `messages`; hearts and forward
+    records hang on message ids and need no change). Does not commit."""
+    if not _table_exists(db, "messages"):
+        return
+    for table in ("messages", "posts"):
+        db.execute(f"UPDATE {table} SET watch = ? WHERE source = ? AND watch = ?",
+                   (new, source, old))

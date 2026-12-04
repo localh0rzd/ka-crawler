@@ -23,7 +23,7 @@ from ka_crawler.store import Store
 from tgpost import ChatUse
 from watchconfig import ConfigError
 
-from .source import Change, Heart, PostCurrent, Reseed, SourceContext, SourceSession
+from .source import Change, Forget, Heart, PostCurrent, Reseed, Rename, SourceContext, SourceSession
 
 log = logging.getLogger(__name__)
 
@@ -149,8 +149,25 @@ class _Session:
             elif isinstance(change, PostCurrent):
                 self._state.post_current.add(change.watch)
                 self._wake(change.watch)
+            elif isinstance(change, Forget):
+                self._move_state(change.watch, None)
+            elif isinstance(change, Rename):
+                self._move_state(change.old, change.new)
             else:
                 log.warning("kleinanzeigen: %r is not supported yet", change)
+
+    def _move_state(self, old: str, new: str | None) -> None:
+        """What the session keeps for a search in memory follows a rename, or goes with a
+        removal (the stored state was changed by the Orchestrator already)."""
+        st = self._state
+        schedule = st.searches.pop(old, None)
+        if new is not None and schedule is not None:
+            st.searches[new] = schedule
+        for pending in (st.quiet, st.post_current):
+            if old in pending:
+                pending.discard(old)
+                if new is not None:
+                    pending.add(new)
 
     def _reseed(self, name: str) -> None:
         """Seed the search silently again at its next scan, like a first run."""

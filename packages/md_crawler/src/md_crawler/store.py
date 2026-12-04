@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Collection
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
-from tgpost import PostKey
+from tgpost import PostKey, forget_watch, rename_watch
 
 from .models import Thread
 from .posting import SOURCE
@@ -186,24 +187,30 @@ class Store:
         self._db.commit()
 
     def due_rechecks(
-        self, now: float, interval: float, limit: int
+        self, now: float, interval: float, limit: int, *, exclude: Collection[str] = ()
     ) -> list[tuple[str, str, float | None]]:
         """(watch, thread id, expired since) of up to `limit` Hearted Threads whose last check is
-        `interval` seconds ago or never, longest waiting first."""
+        `interval` seconds ago or never, longest waiting first. Not those of the Watches in
+        `exclude` (paused ones)."""
         rows = self._db.execute(
             "SELECT watch_name, thread_id, expired_since FROM md_hearted "
             "WHERE hearted = 1 AND stopped = 0 AND (last_check IS NULL OR last_check <= ?) "
+            f"AND watch_name NOT IN ({','.join('?' * len(exclude))}) "
             "ORDER BY COALESCE(last_check, 0), watch_name, thread_id LIMIT ?",
-            (now - interval, limit),
+            (now - interval, *exclude, limit),
         ).fetchall()
         return [(r[0], r[1], r[2]) for r in rows]
 
-    def overdue_rechecks(self, now: float, interval: float) -> int:
+    def overdue_rechecks(
+        self, now: float, interval: float, *, exclude: Collection[str] = ()
+    ) -> int:
         """How many Hearted Threads were last checked more than `interval` before they were due
         (never-checked ones have no schedule yet and do not count)."""
         return int(self._db.execute(
             "SELECT COUNT(*) FROM md_hearted WHERE hearted = 1 AND stopped = 0 "
-            "AND last_check IS NOT NULL AND last_check <= ?", (now - 2 * interval,)
+            "AND last_check IS NOT NULL AND last_check <= ? "
+            f"AND watch_name NOT IN ({','.join('?' * len(exclude))})",
+            (now - 2 * interval, *exclude),
         ).fetchone()[0])
 
     def make_rechecks_due(self) -> None:
@@ -242,3 +249,30 @@ class Store:
             (watch_name, thread_id),
         )
         self._db.commit()
+
+
+_WATCH_TABLES = ("md_watches", "md_thread_watch", "md_hearted")
+
+
+def _table_exists(db: sqlite3.Connection, table: str) -> bool:
+    return db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone() is not None
+
+
+def forget_mydealz_watch(db: sqlite3.Connection, name: str) -> None:
+    """Delete everything stored for the Watch, Posts included (their Telegram messages stay).
+    The Threads themselves are shared by all Watches and stay. Part of a larger transaction:
+    does not commit."""
+    for table in _WATCH_TABLES:
+        if _table_exists(db, table):
+            db.execute(f"DELETE FROM {table} WHERE watch_name = ?", (name,))
+    forget_watch(db, SOURCE, name)
+
+
+def rename_mydealz_watch(db: sqlite3.Connection, old: str, new: str) -> None:
+    """Move everything stored for the Watch to its new name. Does not commit."""
+    for table in _WATCH_TABLES:
+        if _table_exists(db, table):
+            db.execute(f"UPDATE {table} SET watch_name = ? WHERE watch_name = ?", (new, old))
+    rename_watch(db, SOURCE, old, new)

@@ -26,7 +26,8 @@ from .adminchat import Dispatcher
 from .commands import build_dispatcher
 from .hub import TelegramHub
 from .listener import AdminListener
-from .source import Change, Source, SourceBuilder, SourceContext, SourceSession
+from .source import Change, Forget, Rename, Source, SourceBuilder, SourceContext, SourceSession
+from .state import StateError, forget_watch_state, rename_watch_state
 from .watchstore import WATCH_KEYS, WatchStore
 
 log = logging.getLogger(__name__)
@@ -36,6 +37,14 @@ LISTEN_POLL = 2  # seconds one listener getUpdates waits; the hub lock is held m
 LISTEN_GAP = 0.1  # pause between two listener polls, so a waiting Source can take the lock
 ERROR_PAUSE = 5.0  # after a failed listener poll
 MAX_IDLE = 3600.0  # longest single wait of an idle Source thread
+
+
+@dataclass(frozen=True)
+class _Applied:
+    """A `Forget` / `Rename` whose state change is done but not yet handed to the session (a
+    crash in between must not run the state change again)."""
+
+    change: Forget | Rename
 
 
 @dataclass
@@ -48,7 +57,7 @@ class _Runner:
     wake: threading.Event = field(default_factory=threading.Event)  # leave the idle wait now
     lock: threading.Lock = field(default_factory=threading.Lock)
     dirty: bool = False  # the section in the store changed; reload before the next cycle
-    changes: list[Change] = field(default_factory=list)  # handed over with that reload
+    changes: list[Change | _Applied] = field(default_factory=list)  # handed over with that reload
 
 
 class Orchestrator:
@@ -200,26 +209,57 @@ class Orchestrator:
 
     # ---- live changes (SourceControl) --------------------------------------------------------
     def changed(self, source: str, *changes: Change) -> None:
-        with WatchStore(self._db_path) as store:
-            section = store.enabled_sections().get(source)
-        want = section is not None and bool(section.get(WATCH_KEYS[source]))
+        problems: list[str] = []
         with self._runners_lock:
             if self._stop.is_set() or self._hub is None:
                 return  # shutting down, or still starting up (the start reads the store anyway)
             runner = self._runners.get(source)
+            if runner is None:  # nothing runs that could be inside a cycle: do it now
+                for change in changes:
+                    if isinstance(change, Forget | Rename):
+                        self._change_state(source, change, problems)
+            with WatchStore(self._db_path) as store:
+                section = store.enabled_sections().get(source)
+            want = section is not None and bool(section.get(WATCH_KEYS[source]))
             if runner is None:
                 if want:
                     self._start_later(source, section or {})
-                return
-            if not want:
-                runner.off.set()  # the thread stops between cycles
+            elif not want:
+                with runner.lock:  # the thread stops; what is left is done when it has
+                    runner.changes.extend(changes)
+                runner.off.set()
                 runner.wake.set()
-                return
-            runner.off.clear()  # also takes back a stop it has not acted on yet
-            with runner.lock:
-                runner.dirty = True
-                runner.changes.extend(changes)
-            runner.wake.set()
+            else:
+                runner.off.clear()  # also takes back a stop it has not acted on yet
+                with runner.lock:
+                    runner.dirty = True
+                    runner.changes.extend(changes)
+                runner.wake.set()
+        for problem in problems:
+            self._warn_admin(problem)
+
+    def _change_state(
+        self, source: str, change: Forget | Rename, problems: list[str]
+    ) -> bool:
+        """Remove or rename a Watch in the state file (one transaction). Nothing may run inside
+        a cycle of this Source: callers are the Source's own thread between cycles, or have
+        checked that it does not run. On failure nothing changed and `problems` gets the text."""
+        try:
+            if isinstance(change, Forget):
+                forget_watch_state(self._db_path, source, change.watch)
+            else:
+                rename_watch_state(self._db_path, source, change.old, change.new)
+        except (StateError, sqlite3.Error) as exc:
+            what = (f"removing '{change.watch}'" if isinstance(change, Forget)
+                    else f"renaming '{change.old}' to '{change.new}'")
+            problems.append(f"{source}: {what} did not work ({exc}). Nothing was changed.")
+            return False
+        if self._hub is not None:  # hearts waiting for the Source still carry the old name
+            if isinstance(change, Forget):
+                self._hub.drop_hearts(source, change.watch)
+            else:
+                self._hub.rename_hearts(source, change.old, change.new)
+        return True
 
     def _start_later(self, name: str, section: Mapping[str, Any]) -> None:
         if self._builder is None:
@@ -316,8 +356,19 @@ class Orchestrator:
             self._close_once(source)
 
     def _forget(self, runner: _Runner) -> None:
-        if self._runners.get(runner.source.name) is runner:
-            del self._runners[runner.source.name]
+        """The thread ends (caller holds `_runners_lock`). Whole-Watch changes that reached it
+        too late for its last gap are done now: no cycle can be running."""
+        if self._runners.get(runner.source.name) is not runner:
+            return
+        del self._runners[runner.source.name]
+        with runner.lock:
+            left, runner.changes = runner.changes, []
+        problems: list[str] = []
+        for change in left:
+            if isinstance(change, Forget | Rename):
+                self._change_state(runner.source.name, change, problems)
+        for problem in problems:
+            self._warn_admin(problem)
 
     def _start_late(self, runner: _Runner) -> bool:
         """The startup steps for a Source that was switched on: its chats are checked, then it
@@ -375,27 +426,71 @@ class Orchestrator:
                 log.exception("closing the %s session failed", source.name)
 
     def _apply_pending(self, runner: _Runner, session: SourceSession) -> None:
-        """Hand a changed section (and the one-shot `Change`s) to the session, between cycles."""
+        """Hand a changed section (and the one-shot `Change`s) to the session, between cycles.
+        A `Forget` / `Rename` first changes the state file, then reaches the session with the
+        section as it is afterwards, so the session never sees a Watch half moved."""
         with runner.lock:
             if not runner.dirty:
                 return
-            changes, runner.changes, runner.dirty = runner.changes, [], False
+            queue, runner.changes, runner.dirty = runner.changes, [], False
         name = runner.source.name
         try:
-            with WatchStore(self._db_path) as store:
-                section = store.enabled_sections().get(name)
-            if section is None:
-                return  # switched off meanwhile: the loop stops at its next turn
-            session.apply_changes(section, changes)
+            while True:
+                at = next((i for i, c in enumerate(queue) if isinstance(c, Forget | Rename | _Applied)),
+                          None)
+                if at is None:
+                    self._reload(runner, session, [c for c in queue if not isinstance(c, _Applied)])
+                    queue = []
+                    return
+                if at:  # what came before it is done against the section as it was
+                    self._reload(runner, session, [c for c in queue[:at] if not isinstance(c, _Applied)])
+                    queue = queue[at:]
+                head = queue[0]
+                if not isinstance(head, _Applied):
+                    assert isinstance(head, Forget | Rename)
+                    problems: list[str] = []
+                    if not self._change_state(name, head, problems):
+                        queue.pop(0)
+                        for problem in problems:
+                            self._warn_admin(problem)
+                        continue
+                    queue[0] = head = _Applied(head)
+                    self._after_state_change(name, head.change)
+                self._reload(runner, session, [head.change])
+                queue.pop(0)
         except ConfigError as exc:
             log.warning("%s: changed configuration not applied: %s", name, exc)
             self._warn_admin(f"{name}: the changed configuration was not applied ({exc}). "
                              "It keeps running with the previous one.")
         except BaseException:
-            with runner.lock:  # the restarted session gets them again
-                runner.changes[:0] = changes
+            with runner.lock:  # the restarted session gets what is left again
+                runner.changes[:0] = queue
                 runner.dirty = True
             raise
+
+    def _reload(
+        self, runner: _Runner, session: SourceSession, changes: Sequence[Change]
+    ) -> None:
+        name = runner.source.name
+        with WatchStore(self._db_path) as store:
+            section = store.enabled_sections().get(name)
+        if section is None:
+            return  # switched off meanwhile: the loop stops at its next turn
+        session.apply_changes(section, changes)
+        if not section.get(WATCH_KEYS[name]):
+            runner.off.set()  # the last Watch left (removed or paused): nothing to run
+
+    def _after_state_change(self, source: str, change: Forget | Rename) -> None:
+        """Tell the Admin chat that a change made between two cycles is done."""
+        text = (f"{source}: removed '{change.watch}' and its state." if isinstance(change, Forget)
+                else f"{source}: renamed '{change.old}' to '{change.new}'.")
+        if self._admin is None or self._hub is None:
+            log.info(text)
+            return
+        try:
+            self._hub.send_message(self._admin, text)
+        except TelegramError as exc:
+            log.error("could not confirm to the admin chat: %s (%s)", text, exc)
 
     def _hand_over_hearts(self, hub: TelegramHub, source: Source, session: SourceSession) -> None:
         """Give this Source the hearts the listener queued for it since its last cycle."""

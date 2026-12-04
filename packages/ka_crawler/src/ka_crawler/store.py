@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from tgpost import PostKey, PostStore
+from tgpost import PostKey, PostStore, forget_watch, rename_watch
 
 from .posting import SOURCE, post_key
 
@@ -219,3 +219,26 @@ class Store:
         ).fetchall()
         records = (self.get(search_name, row[0]) for row in ids)
         return [r for r in records if r is not None]
+
+
+def _table_exists(db: sqlite3.Connection, table: str) -> bool:
+    return db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone() is not None
+
+
+def forget_search(db: sqlite3.Connection, name: str) -> None:
+    """Delete everything stored for the search, Posts included (their Telegram messages stay).
+    Part of a larger transaction: does not commit."""
+    if _table_exists(db, "searches"):
+        db.execute("DELETE FROM searches WHERE search_name = ?", (name,))
+        db.execute("DELETE FROM listings WHERE search_name = ?", (name,))
+    forget_watch(db, SOURCE, name)
+
+
+def rename_search(db: sqlite3.Connection, old: str, new: str) -> None:
+    """Move everything stored for the search to its new name. Does not commit."""
+    if _table_exists(db, "searches"):
+        db.execute("UPDATE searches SET search_name = ? WHERE search_name = ?", (new, old))
+        db.execute("UPDATE listings SET search_name = ? WHERE search_name = ?", (new, old))
+    rename_watch(db, SOURCE, old, new)

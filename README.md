@@ -518,7 +518,7 @@ a few seconds, independent of how often the Sources poll.
 | Command   | What it does |
 | --------- | ------------ |
 | `/help`   | Lists the commands. |
-| `/list`   | One message per Source with a button per Watch (`(off)` marks a switched-off Source). Pressing a button shows that Watch as YAML, in the layout of its config entry. |
+| `/list`   | One message per Source with a button per Watch (`(off)` marks a switched-off Source, `(paused)` a paused Watch). Pressing a button shows that Watch as YAML, in the layout of its config entry, with **Pause** / **Resume** and **Remove** buttons. |
 | `/settings <source>` | Shows the Source's settings (`mydealz`: `interval`, `recheck_interval`, `expired_watch_days`; Kleinanzeigen has none) as YAML. Send `/settings mydealz` followed by the complete new YAML (on the next lines) to change them; the same checks as at startup apply, and nothing changes when one fails. Keys you leave out go back to their default. |
 | `/add <source>` | Adds a Watch (`/add kleinanzeigen` or `/add mydealz`). Send the Watch as YAML on the lines below the command, or attach a `.yaml` file with `/add <source>` as its caption; the YAML is one entry of the config's `searches:` / `watches:` list. It is checked like at startup, including the network checks (Kleinanzeigen: the location lookup and the category ids, through the running Source, so a Source the site blocks refuses; Telegram: the bot's rights in a chat no Watch uses yet). Only if everything passes is it saved; the reply says what was found (e.g. `Leipzig → 4233 (Leipzig - Sachsen)`, `chat -100123 OK`) or why not, and then nothing has changed. Names are unique per Source. The Watch starts like a first run at the Source's next cycle: silent seeding, or the backfill if it has `backfill: true`. |
 | `/edit <name>` | Replies with the Watch's current YAML. Send `/edit <name>` followed by the complete changed YAML (or as an attached `.yaml` file) to save it; the same checks as `/add`. The name cannot be changed. Changing the filters (`match`, `private_only`, `chat_id`, ...) applies to new items only. Changing what is fetched (Kleinanzeigen `term`, `location`, `location_id`, `radius_km`, `categories`) seeds the Watch again silently, like a first run; Hearted Posts are kept and still re-checked. If the name exists in both Sources: `/edit <source> <name>`. |
@@ -537,6 +537,17 @@ radius_km: 20
 match:
   none: [defekt]
 ```
+
+**Pause, resume, remove.** The buttons under a shown Watch. *Pause* stops polling it and
+re-checking its Hearted Posts; hearts on its Posts are still recorded, and its state (seen items, Message
+map) is kept. The paused flag is stored in the database, so it survives a restart. A Source whose
+Watches are all paused stops until one is resumed. *Resume* continues where it stopped, without seeding
+again: whatever appeared meanwhile is judged like any new item. `/export` writes paused Watches like any
+other (importing it resumes them). *Remove* asks **Confirm** / **Cancel**; on Confirm the Watch and all
+its state (seen items, Message map, hearts, forward records) are deleted, so a later Watch of the same name
+starts like a first run. Its Posts stay in their chats untouched. If the Source is running, the removal
+happens between two cycles (you get a message when it is done); a pending *Post current matches* or
+re-seed of that Watch goes with it.
 
 **Source on/off.** Every Source in `/list` has a *Switch off* / *Switch on* button. Switching off lets
 the Source finish the cycle it is in and then stops its thread; the Watches and all state are kept.

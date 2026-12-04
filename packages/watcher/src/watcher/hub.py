@@ -9,6 +9,7 @@ holding the lock.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import queue
 import threading
@@ -112,6 +113,19 @@ class TelegramHub:
         with self._hearts_lock:
             taken, self._hearts[source] = self._hearts[source], []
         return taken
+
+    def rename_hearts(self, source: str, old: str, new: str) -> None:
+        """A Watch was renamed: hearts read under the old name but not handed over yet."""
+        with self._hearts_lock:
+            self._hearts[source] = [
+                Heart(dataclasses.replace(h.key, watch=new), h.hearted) if h.key.watch == old else h
+                for h in self._hearts.get(source, [])
+            ]
+
+    def drop_hearts(self, source: str, watch: str) -> None:
+        """A Watch was removed: forget the hearts for it that were not handed over yet."""
+        with self._hearts_lock:
+            self._hearts[source] = [h for h in self._hearts.get(source, []) if h.key.watch != watch]
 
     def requeue_hearts(self, source: str, hearts: list[Heart]) -> None:
         """Hearts a Source could not apply: hand them over again next cycle."""

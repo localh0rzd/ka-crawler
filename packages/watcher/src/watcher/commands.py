@@ -19,7 +19,7 @@ from .adminchat import (
     watch_token,
     watch_yaml,
 )
-from .source import PostCurrent, Reseed
+from .source import Forget, PostCurrent, Reseed
 from .watchstore import FETCH_KEYS, WATCH_KEYS
 
 EXPORT_FILENAME = "watcher-config.yaml"
@@ -41,12 +41,15 @@ def build_dispatcher() -> Dispatcher:
         shown = False
         for source, section in sections.items():
             names = [w["name"] for w in section[WATCH_KEYS[source]]]
+            paused = ctx.store.paused_names(source)
             title = SOURCE_TITLES.get(source, source)
             on = source in enabled
             switch = ("Switch off", "off") if on else ("Switch on", "on")
-            rows = [[(name, encode_callback("show", source, watch_token(name)))] for name in names]
+            rows = [[(f"{name} (paused)" if name in paused else name,
+                      encode_callback("show", source, watch_token(name)))] for name in names]
             rows.append([(switch[0], encode_callback("source", source, switch[1]))])
             summary = (f"{len(names)} Watch{'es' if len(names) != 1 else ''}"
+                       f"{f', {len(paused)} paused' if paused else ''}"
                        if names else "no Watches")
             ctx.say(f"{title}{'' if on else ' (off)'}: {summary}", buttons=rows)
             shown = True
@@ -61,7 +64,56 @@ def build_dispatcher() -> Dispatcher:
         if watch is None:
             ctx.say("That Watch no longer exists.")
             return
-        ctx.say(f"<pre>{html.escape(watch_yaml(watch))}</pre>", html_text=True)
+        paused = watch["name"] in ctx.store.paused_names(source)
+        toggle = (("Resume", "resume") if paused else ("Pause", "pause"))
+        ctx.say(f"{'Paused. ' if paused else ''}<pre>{html.escape(watch_yaml(watch))}</pre>",
+                html_text=True,
+                buttons=[[(toggle[0], encode_callback(toggle[1], source, token)),
+                          ("Remove", encode_callback("remove", source, token))]])
+
+    @d.callback("pause")
+    def _pause(ctx: AdminContext, args: Sequence[str]) -> None:
+        _set_paused(ctx, args, True)
+
+    @d.callback("resume")
+    def _resume(ctx: AdminContext, args: Sequence[str]) -> None:
+        _set_paused(ctx, args, False)
+
+    @d.callback("remove")
+    def _remove(ctx: AdminContext, args: Sequence[str]) -> None:
+        source, token = args
+        watch = find_watch(ctx.store.all_sections(), source, token)
+        ctx.answer()
+        if watch is None:
+            ctx.say("That Watch no longer exists.")
+            return
+        ctx.say(f"Remove {SOURCE_TITLES.get(source, source)} Watch '{watch['name']}'? Its seen "
+                "items, Message map and hearts are deleted, so a Watch with this name starts "
+                "again like a first run. Its Posts stay in their chats. This cannot be undone.",
+                buttons=[[("Confirm", encode_callback("rmyes", source, token)),
+                          ("Cancel", encode_callback("rmno", source, token))]])
+
+    @d.callback("rmno")
+    def _remove_cancel(ctx: AdminContext, args: Sequence[str]) -> None:
+        ctx.answer()
+        ctx.say("Cancelled; nothing was changed.")
+
+    @d.callback("rmyes")
+    def _remove_confirmed(ctx: AdminContext, args: Sequence[str]) -> None:
+        source, token = args
+        watch = find_watch(ctx.store.all_sections(), source, token)
+        ctx.answer()
+        if watch is None:
+            ctx.say("That Watch no longer exists.")
+            return
+        name = watch["name"]
+        running = ctx.control.is_running(source)
+        ctx.control.changed(source, Forget(name))  # removes it and its state, between cycles
+        if not running and find_watch(ctx.store.all_sections(), source, token) is not None:
+            return  # it did not work; the Admin chat was told why
+        ctx.say(f"'{name}' is removed as soon as the current cycle of "
+                f"{SOURCE_TITLES.get(source, source)} has ended; you get a message then."
+                if running else f"Removed '{name}' and its state. Its Posts stay in their chats.")
 
     @d.callback("source")
     def _source_switch(ctx: AdminContext, args: Sequence[str]) -> None:
@@ -204,7 +256,9 @@ def build_dispatcher() -> Dispatcher:
         what = (f"{', '.join(fetch)} changed, so '{name}' is seeded again silently, like a first "
                 "run: what is online now is recorded without a Post." if fetch else
                 "Items already seen are not judged again; the new rules apply to new items.")
-        ctx.say(f"Changed '{name}'. {_when(ctx, source)}\n{what}{_result(lines)}",
+        paused = (" It is paused: Resume it in /list for this to take effect."
+                  if name in ctx.store.paused_names(source) else "")
+        ctx.say(f"Changed '{name}'. {_when(ctx, source)}{paused}\n{what}{_result(lines)}",
                 buttons=[_post_button(source, name)])
 
     @d.callback("postnow")
@@ -214,6 +268,8 @@ def build_dispatcher() -> Dispatcher:
         ctx.answer()
         if watch is None:
             ctx.say("That Watch no longer exists.")
+        elif watch["name"] in ctx.store.paused_names(source):
+            ctx.say(f"'{watch['name']}' is paused; resume it first.")
         elif not ctx.control.is_running(source):
             ctx.say(f"{SOURCE_TITLES.get(source, source)} is not running; switch it on in "
                     "/list and press the button again.")
@@ -223,6 +279,31 @@ def build_dispatcher() -> Dispatcher:
                     "yet at its next cycle.")
 
     return d
+
+
+def _set_paused(ctx: AdminContext, args: Sequence[str], paused: bool) -> None:
+    source, token = args
+    watch = find_watch(ctx.store.all_sections(), source, token)
+    ctx.answer()
+    if watch is None:
+        ctx.say("That Watch no longer exists.")
+        return
+    name = watch["name"]
+    if (name in ctx.store.paused_names(source)) == paused:
+        ctx.say(f"'{name}' is already {'paused' if paused else 'running'}.")
+        return
+    ctx.store.set_paused(source, name, paused)
+    ctx.control.changed(source)
+    title = SOURCE_TITLES.get(source, source)
+    if paused:
+        ctx.say(f"Paused '{name}': it is not polled and its Hearted Posts are not re-checked "
+                "(hearts on them are still recorded). Its state is kept; Resume in /list continues "
+                "where it stopped.")
+    elif not ctx.store.is_enabled(source):
+        ctx.say(f"Resumed '{name}'. {title} is switched off; switch it on in /list.")
+    else:
+        ctx.say(f"Resumed '{name}'. It continues without seeding again: what appeared while it "
+                "was paused is judged like any new item.")
 
 
 def _post_button(source: str, name: str) -> list[tuple[str, str]]:

@@ -14,7 +14,7 @@ from .post import (
     fit_caption,
     split_text,
 )
-from .store import PostStore
+from .store import PostStore, forget_watch, rename_watch
 from .telegram import (
     ChatLookupError,
     DiscussionAccessError,
@@ -26,6 +26,6 @@ __all__ = [
     "ALBUM_LIMIT", "ALLOWED_UPDATES", "CAPTION_LIMIT", "MESSAGE_LIMIT", "WARNING_INTERVAL",
     "AdminWarner",
     "ChatLookupError", "ChatUse", "CommentTarget", "DiscussionAccessError", "ForwardNotFound",
-    "Post", "PostKey", "PostSender", "PostStore", "Poster", "SendProgress", "SentMessage",
+    "Post", "PostKey", "PostSender", "PostStore", "forget_watch", "rename_watch", "Poster", "SendProgress", "SentMessage",
     "TelegramConfigError", "TelegramError", "check_telegram", "fit_caption", "split_text",
 ]

@@ -23,7 +23,7 @@ from watcher.kleinanzeigen import KleinanzeigenSource
 from watcher.mydealz import MydealzSource
 from watcher.adminchat import encode_callback
 from watcher.config import parse_config, parse_source
-from watcher.source import Forget, Reseed, Source, SourceContext
+from watcher.source import PostCurrent, Reseed, Source, SourceContext
 from watcher.testing import FakeSession, FakeSource, wait_until
 from watcher.watchstore import WatchStore
 
@@ -91,11 +91,11 @@ def test_changes_are_delivered_once_in_order(tg: FakeTelegram, db: Path):
     src = FakeSource("mydealz")
     with Running([src], tg, db, source_builder=Sources()) as run:  # type: ignore[list-item]
         wait_until(lambda: src.polls >= 1)
-        run.orchestrator.changed("mydealz", Reseed("tech"), Forget("tv"))
+        run.orchestrator.changed("mydealz", Reseed("tech"), PostCurrent("tv"))
         wait_until(lambda: bool(src.applied))
         run.orchestrator.changed("mydealz")
         wait_until(lambda: len(src.applied) == 2)
-    assert [c for _, c in src.applied] == [[Reseed("tech"), Forget("tv")], []]
+    assert [c for _, c in src.applied] == [[Reseed("tech"), PostCurrent("tv")], []]
 
 
 def test_an_invalid_reload_is_reported_and_the_source_keeps_running(tg: FakeTelegram, db: Path):

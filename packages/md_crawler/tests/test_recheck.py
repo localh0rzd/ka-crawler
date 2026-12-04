@@ -673,3 +673,19 @@ def test_the_fake_site_answers_410_for_a_thread_page_without_a_slug(site: FakeMy
     site.threads = [thread_json(1)]
     assert site.client.get("https://www.mydealz.de/deals/1").status_code == 410
     assert site.client.get("https://www.mydealz.de/deals/-1").status_code == 410
+
+
+def test_the_hearted_threads_of_a_skipped_watch_are_neither_checked_nor_stopped(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram, wall: Wall
+):
+    """A paused Watch is not in the config; its Hearted Threads wait for the resume."""
+    cfg = config()
+    post_threads(site, store, poster, cfg, 1)
+    n = len(tg.sent)
+    site.threads[0].update(title="Neuer Titel")
+    paused = run_recheck(cfg, store, site.client, poster=poster, now=wall,
+                         sleep=FakeClock().sleep, skip={"all"})
+    assert paused.checked == 0 and site.thread_requests == [] and len(tg.sent) == n
+    assert store.due_rechecks(wall(), HOUR, 10, exclude=()) != []  # still hearted, not stopped
+    resumed = recheck(site, store, poster, cfg, wall)  # resumed: the next pass edits it
+    assert resumed.checked == 1 and after(tg, n)[0].method == "editMessageCaption"

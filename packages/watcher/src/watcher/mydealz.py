@@ -19,7 +19,8 @@ from md_crawler.store import Store
 from tgpost import ChatUse
 from watchconfig import ConfigError
 
-from .source import Change, Heart, PostCurrent, Reseed, SourceContext, SourceSession
+from .source import Change, Forget, Heart, PostCurrent, Reseed, Rename, SourceContext, SourceSession
+from .watchstore import WatchStore
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +116,7 @@ class _Session:
         self._config, self._store, self._http = config, store, http
         self._schedule, self._ctx = schedule, ctx
         self._blocked = False  # the last poll was blocked: no re-check this cycle
+        self._paused = self._read_paused()
         self._client = MdClient(http, ctx.sleep)
 
     def due_at(self) -> float:
@@ -124,8 +126,15 @@ class _Session:
         for heart in hearts:
             self._store.on_hearted(heart.key, heart.hearted)
 
+    def _read_paused(self) -> frozenset[str]:
+        """The paused Watches are not in the config, but their Hearted Threads must not be
+        stopped for that (resuming brings them back): they are skipped, not re-checked."""
+        with WatchStore(self._ctx.db_path) as store:
+            return frozenset(store.paused_names("mydealz"))
+
     def apply_changes(self, section: Mapping[str, Any], changes: Sequence[Change]) -> None:
         self._config = self._source.reload(section)  # e.g. a new interval: used by the next poll
+        self._paused = self._read_paused()
         for change in changes:
             if isinstance(change, Reseed):
                 self._store.reseed(change.watch)  # the next poll records the Threads silently
@@ -134,8 +143,22 @@ class _Session:
             elif isinstance(change, PostCurrent):
                 self._schedule.state.post_current.add(change.watch)
                 self._wake()
+            elif isinstance(change, Forget):
+                self._move_state(change.watch, None)
+            elif isinstance(change, Rename):
+                self._move_state(change.old, change.new)
             else:
                 log.warning("mydealz: %r is not supported yet", change)
+
+    def _move_state(self, old: str, new: str | None) -> None:
+        """What the session keeps for a Watch in memory follows a rename, or goes with a
+        removal (the stored state was changed by the Orchestrator already)."""
+        state = self._schedule.state
+        for pending in (state.quiet, state.post_current):
+            if old in pending:
+                pending.discard(old)
+                if new is not None:
+                    pending.add(new)
 
     def _wake(self) -> None:
         """Poll at the next turn instead of at the interval (not while the site blocks us)."""
@@ -167,7 +190,7 @@ class _Session:
         report = run_recheck(
             self._config, self._store, self._http, poster=self._ctx.telegram, now=time.time,
             state=self._schedule.state, clock=self._ctx.clock, sleep=self._ctx.sleep,
-            rng=self._schedule.rng,
+            rng=self._schedule.rng, skip=self._paused,
         )
         if report.retry_after is not None:  # blocked: the list polls back off as well
             self._schedule.next_due = max(

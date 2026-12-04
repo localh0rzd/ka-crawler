@@ -38,23 +38,31 @@ CREATE TABLE IF NOT EXISTS watches (
     name TEXT NOT NULL,
     position INTEGER NOT NULL,
     body TEXT NOT NULL,
+    paused INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (source, name)
 );
 """
 
 
+def _has_paused(db: sqlite3.Connection) -> bool:
+    return any(row[1] == "paused" for row in db.execute("PRAGMA table_info(watches)"))
+
+
 def _read_sections(
-    db: sqlite3.Connection, *, enabled_only: bool = True
+    db: sqlite3.Connection, *, enabled_only: bool = True, with_paused: bool = False
 ) -> dict[str, dict[str, Any]]:
+    """`with_paused`: the paused Watches stay in their lists (what the Admin chat shows and
+    exports); without it they are left out, which is how a running Source stops polling them."""
     sections: dict[str, dict[str, Any]] = {}
     where = "WHERE enabled = 1" if enabled_only else ""
+    keep = "" if with_paused or not _has_paused(db) else "AND paused = 0"
     for source, settings in db.execute(
         f"SELECT source, settings FROM source_settings {where} ORDER BY rowid"
     ):
         section: dict[str, Any] = json.loads(settings)
         section[WATCH_KEYS[source]] = [
             json.loads(body) for (body,) in db.execute(
-                "SELECT body FROM watches WHERE source = ? ORDER BY position", (source,)
+                f"SELECT body FROM watches WHERE source = ? {keep} ORDER BY position", (source,)
             )
         ]
         sections[source] = section
@@ -69,6 +77,8 @@ class WatchStore:
         self._db = sqlite3.connect(str(path), timeout=30.0)
         self._db.execute("PRAGMA journal_mode=WAL")  # no-op for :memory:
         self._db.executescript(_SCHEMA)
+        if not _has_paused(self._db):  # a state file from before Watches could be paused
+            self._db.execute("ALTER TABLE watches ADD COLUMN paused INTEGER NOT NULL DEFAULT 0")
         self._db.commit()
 
     def close(self) -> None:
@@ -82,8 +92,8 @@ class WatchStore:
 
     @staticmethod
     def peek(path: Path | str) -> dict[str, dict[str, Any]] | None:
-        """The enabled sections of a state file, read-only and without creating anything.
-        None when the file is missing, has no Watch tables or holds no Watches or settings."""
+        """The enabled sections of a state file (paused Watches left out), read-only and without
+        creating anything. None when the file is missing, has no Watch tables or holds no Watches or settings."""
         path = Path(path)
         if not path.exists():
             return None
@@ -126,13 +136,27 @@ class WatchStore:
                     )
 
     def enabled_sections(self) -> dict[str, dict[str, Any]]:
-        """Settings and Watches of every enabled Source, in the layout of the config."""
+        """Settings and Watches of every enabled Source, in the layout of the config, without
+        the paused Watches: this is what a Source runs."""
         return _read_sections(self._db)
 
     def all_sections(self) -> dict[str, dict[str, Any]]:
-        """Like `enabled_sections`, but including the Sources that are switched off (what an
-        export writes, so that a backup keeps them)."""
-        return _read_sections(self._db, enabled_only=False)
+        """Like `enabled_sections`, but including the Sources that are switched off and the
+        paused Watches (what `/list` shows and an export writes, so that a backup keeps
+        them; importing one resumes the paused Watches)."""
+        return _read_sections(self._db, enabled_only=False, with_paused=True)
+
+    def paused_names(self, source: str) -> set[str]:
+        return {name for (name,) in self._db.execute(
+            "SELECT name FROM watches WHERE source = ? AND paused = 1", (source,))}
+
+    def set_paused(self, source: str, name: str, paused: bool) -> bool:
+        """False when there is no such Watch."""
+        with self._db:
+            return self._db.execute(
+                "UPDATE watches SET paused = ? WHERE source = ? AND name = ?",
+                (int(paused), source, name),
+            ).rowcount > 0
 
     def is_enabled(self, source: str) -> bool:
         row = self._db.execute(
@@ -181,3 +205,23 @@ class WatchStore:
             return self._db.execute(
                 "DELETE FROM watches WHERE source = ? AND name = ?", (source, name)
             ).rowcount > 0
+
+
+def remove_watch_row(db: sqlite3.Connection, source: str, name: str) -> None:
+    """Part of a larger transaction (no commit): see `watcher.state`."""
+    db.execute("DELETE FROM watches WHERE source = ? AND name = ?", (source, name))
+
+
+def rename_watch_row(db: sqlite3.Connection, source: str, old: str, new: str) -> bool:
+    """Part of a larger transaction (no commit). The Watch keeps its place in the list and its
+    paused flag. False when there is no Watch `old`; raises `sqlite3.IntegrityError` when `new`
+    exists."""
+    row = db.execute(
+        "SELECT body FROM watches WHERE source = ? AND name = ?", (source, old)).fetchone()
+    if row is None:
+        return False
+    body = json.loads(row[0])
+    body["name"] = new
+    db.execute("UPDATE watches SET name = ?, body = ? WHERE source = ? AND name = ?",
+               (new, json.dumps(body), source, old))
+    return True

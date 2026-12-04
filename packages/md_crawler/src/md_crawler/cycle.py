@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 import random
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
 
 import httpx
@@ -415,6 +415,7 @@ def run_recheck(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     rng: random.Random | None = None,
+    skip: Collection[str] = (),
 ) -> RecheckReport:
     """Re-check the Hearted Threads that are due and bring their Posts up to date.
 
@@ -431,7 +432,8 @@ def run_recheck(
       and the Thread no longer re-checked.
 
     A block stops the pass, backs off (`report.retry_after`) and warns the admin chat like a
-    block on a list page; the Thread stays due. Any other failure (fetch, Telegram, a Thread
+    block on a list page; the Thread stays due. Threads of the Watches in `skip` (paused ones) are
+    left alone, neither checked nor stopped. Any other failure (fetch, Telegram, a Thread
     page that does not read) is reported and the Thread waits for its next interval, so one
     broken Thread never starves the rest. Never raises for those."""
     report = RecheckReport()
@@ -442,9 +444,9 @@ def run_recheck(
     client = MdClient(http, sleep, rng)
     start = now()
     store.stop_long_expired(start - config.expired_watch_days * 86400.0)
-    _warn_overdue(store, state, clock(), start, config.recheck_interval)
+    _warn_overdue(store, state, clock(), start, config.recheck_interval, skip)
     for watch_name, thread_id, expired_since in store.due_rechecks(
-        start, config.recheck_interval, RECHECK_LIMIT
+        start, config.recheck_interval, RECHECK_LIMIT, exclude=skip
     ):
         watch = next((w for w in config.watches if w.name == watch_name), None)
         if watch is None:  # the Watch left the config: its Posts have no chat to be edited in
@@ -490,11 +492,12 @@ def run_recheck(
 
 
 def _warn_overdue(
-    store: Store, state: MdState, clock_now: float, now: float, interval: float
+    store: Store, state: MdState, clock_now: float, now: float, interval: float,
+    skip: Collection[str] = (),
 ) -> None:
     """Log (at most hourly) that Hearted Threads wait longer than one `interval` beyond their
     due time: more of them than `RECHECK_LIMIT` per cycle can serve."""
-    overdue = store.overdue_rechecks(now, interval)
+    overdue = store.overdue_rechecks(now, interval, exclude=skip)
     last = state.last_warning.get(OVERDUE_WARNING)
     if not overdue or (last is not None and clock_now - last < OVERDUE_WARNING_EVERY):
         return

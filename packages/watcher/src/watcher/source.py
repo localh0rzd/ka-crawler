@@ -46,9 +46,22 @@ class Reseed:
 
 @dataclass(frozen=True)
 class Forget:
-    """This Watch was removed: delete its state (seen items, Hearts; tickets 06 and 07)."""
+    """Remove this Watch: the Orchestrator deletes it from the store and all its state (seen
+    items, Message map, hearts), between two cycles of the Source; the session only drops what it
+    keeps in memory for the Watch (a pending `Reseed` / `PostCurrent`, its schedule)."""
 
     watch: str
+
+
+@dataclass(frozen=True)
+class Rename:
+    """Rename a Watch: the Orchestrator moves it and all its state to the new name in one
+    transaction, between two cycles of the Source; the session moves what it keeps in memory
+    (a pending `Reseed` / `PostCurrent`, its schedule). Reaches the session with the section
+    already carrying the new name."""
+
+    old: str
+    new: str
 
 
 @dataclass(frozen=True)
@@ -60,9 +73,9 @@ class PostCurrent:
     watch: str
 
 
-Change = Reseed | Forget | PostCurrent
+Change = Reseed | Forget | PostCurrent | Rename
 """A one-shot instruction to a running Source, on top of the new section it reloads. Add new
-kinds here (a rename, "post current matches") and handle them in the sessions' `apply_changes`."""
+kinds here and handle them in the sessions' `apply_changes`."""
 
 
 class SourceControl(Protocol):

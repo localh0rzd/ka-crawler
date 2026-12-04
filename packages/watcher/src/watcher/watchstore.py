@@ -18,15 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-# the key of each Source's section that holds its Watches
-WATCH_KEYS = {"kleinanzeigen": "searches", "mydealz": "watches"}
-
-# the keys of a Watch that decide what its Source reads from the site: a change re-seeds the Watch
-# (mydealz reads the same pages for every Watch, so nothing there)
-FETCH_KEYS = {
-    "kleinanzeigen": ("term", "location", "location_id", "radius_km", "categories"),
-    "mydealz": (),
-}
+from .sources import SOURCES
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS source_settings (
@@ -85,7 +77,7 @@ def _read_sections(
             if paused:
                 watch["paused"] = True
             watches.append(watch)
-        section[WATCH_KEYS[source]] = watches
+        section[SOURCES[source].watch_key] = watches
         sections[source] = section
     return sections
 
@@ -144,7 +136,7 @@ class WatchStore:
             if not self.is_empty():
                 raise ValueError("the store is not empty")
             for source, section in sections.items():
-                watch_key = WATCH_KEYS[source]
+                watch_key = SOURCES[source].watch_key
                 settings = {k: v for k, v in section.items() if k != watch_key}
                 self._db.execute(
                     "INSERT INTO source_settings (source, enabled, settings) VALUES (?, 1, ?)",
@@ -170,6 +162,10 @@ class WatchStore:
         """`all_sections` as an export writes it: a paused Watch carries `paused: true`, so that
         restoring the file keeps it paused."""
         return _read_sections(self._db, enabled_only=False, mark_paused=True)
+
+    def watches(self, source: str) -> list[dict[str, Any]]:
+        """The Watches of the Source (paused ones included), in order; empty when it has none."""
+        return list(self.all_sections().get(source, {}).get(SOURCES[source].watch_key, []))
 
     def paused_names(self, source: str) -> set[str]:
         return {name for (name,) in self._db.execute(

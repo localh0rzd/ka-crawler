@@ -30,7 +30,8 @@ from .source import (
     Change, Forget, Reseed, Rename, Source, SourceBuilder, SourceContext, SourceSession,
 )
 from .state import StateError, forget_watch_state, rename_watch_state, reseed_watch_state
-from .watchstore import WATCH_KEYS, WatchStore
+from .sources import SOURCES
+from .watchstore import WatchStore
 
 log = logging.getLogger(__name__)
 
@@ -143,7 +144,7 @@ class Orchestrator:
             db.execute("PRAGMA journal_mode=WAL")
             hub = TelegramHub(
                 self._http, self._token, self._sleep, self._clock, PostStore(db),
-                [*WATCH_KEYS, *(s.name for s in self._sources)],  # hearts of a Source that is off wait
+                [*SOURCES, *(s.name for s in self._sources)],  # hearts of a Source that is off wait
             )
             hub.discover(u.chat_id for u in chats if u.target)
             self._hub = hub
@@ -234,11 +235,11 @@ class Orchestrator:
             if runner is None:  # nothing runs that could be inside a cycle: do it now
                 problems = self._apply_offline(source, changes)
                 section = self._section(source)
-                if section and section.get(WATCH_KEYS[source]):
+                if section and section.get(SOURCES[source].watch_key):
                     self._start_switched_on(source, section)
             else:
                 section = self._section(source)
-                want = bool(section and section.get(WATCH_KEYS[source]))
+                want = bool(section and section.get(SOURCES[source].watch_key))
                 with self._runners_lock:
                     with runner.lock:
                         mapped = _through_renames(runner.changes, changes)
@@ -526,7 +527,7 @@ class Orchestrator:
                     self._warn_all(self._apply_offline(name, [change]))
             return
         session.apply_changes(section, changes)
-        if not section.get(WATCH_KEYS[name]):
+        if not section.get(SOURCES[name].watch_key):
             runner.off.set()  # the last Watch left (removed or paused): nothing to run
 
     def _after_state_change(self, source: str, change: Forget | Rename) -> None:

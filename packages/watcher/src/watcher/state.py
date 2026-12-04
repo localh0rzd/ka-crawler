@@ -12,11 +12,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from ka_crawler.store import Store as KaStore
-from ka_crawler.store import forget_search, rename_search
-from md_crawler.store import Store as MdStore
-from md_crawler.store import forget_mydealz_watch, rename_mydealz_watch
-
+from .sources import SOURCES, SourceSpec
 from .watchstore import remove_watch_row, rename_watch_row
 
 
@@ -24,22 +20,11 @@ class StateError(Exception):
     """The change cannot be made; nothing was changed. The message is for the user."""
 
 
-def _forget(db: sqlite3.Connection, source: str, name: str) -> None:
-    if source == "kleinanzeigen":
-        forget_search(db, name)
-    elif source == "mydealz":
-        forget_mydealz_watch(db, name)
-    else:
+def _spec(source: str) -> SourceSpec:
+    spec = SOURCES.get(source)
+    if spec is None:
         raise StateError(f"unknown Source {source!r}")
-
-
-def _rename(db: sqlite3.Connection, source: str, old: str, new: str) -> None:
-    if source == "kleinanzeigen":
-        rename_search(db, old, new)
-    elif source == "mydealz":
-        rename_mydealz_watch(db, old, new)
-    else:
-        raise StateError(f"unknown Source {source!r}")
+    return spec
 
 
 def reseed_watch_state(db_path: Path, source: str, name: str) -> None:
@@ -54,20 +39,7 @@ def reseed_watch_state(db_path: Path, source: str, name: str) -> None:
         db.close()
     if not exists:
         return
-    if source == "kleinanzeigen":
-        ka = KaStore(db_path)
-        try:
-            ka.reseed(name)
-        finally:
-            ka.close()
-    elif source == "mydealz":
-        md = MdStore(db_path)
-        try:
-            md.reseed(name)
-        finally:
-            md.close()
-    else:
-        raise StateError(f"unknown Source {source!r}")
+    _spec(source).reseed(db_path, name)
 
 
 def _transaction(db_path: Path) -> sqlite3.Connection:
@@ -81,7 +53,7 @@ def forget_watch_state(db_path: Path, source: str, name: str) -> None:
     db = _transaction(db_path)
     try:
         remove_watch_row(db, source, name)
-        _forget(db, source, name)
+        _spec(source).forget(db, name)
         db.execute("COMMIT")
     except BaseException:
         db.execute("ROLLBACK")
@@ -99,10 +71,10 @@ def rename_watch_state(db_path: Path, source: str, old: str, new: str) -> None:
         if db.execute("SELECT 1 FROM watches WHERE source = ? AND name = ?",
                       (source, new)).fetchone():
             raise StateError(f"there is already a Watch '{new}'")
-        _forget(db, source, new)
+        _spec(source).forget(db, new)
         if not rename_watch_row(db, source, old, new):
             raise StateError(f"there is no Watch '{old}' any more")
-        _rename(db, source, old, new)
+        _spec(source).rename(db, old, new)
         db.execute("COMMIT")
     except BaseException:
         db.execute("ROLLBACK")

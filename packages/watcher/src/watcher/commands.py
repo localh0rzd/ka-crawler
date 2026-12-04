@@ -8,7 +8,7 @@ import sqlite3
 import shlex
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 import yaml
@@ -16,7 +16,6 @@ from tgpost import TelegramError
 from watchconfig import ConfigError
 
 from .adminchat import (
-    SOURCE_TITLES,
     AdminContext,
     Dispatcher,
     encode_callback,
@@ -24,8 +23,10 @@ from .adminchat import (
     watch_token,
     watch_yaml,
 )
+from .importplan import ImportPlan, parse_import, plan_import
 from .source import Change, Forget, PostCurrent, Rename, Reseed
-from .watchstore import FETCH_KEYS, WATCH_KEYS, SourceImport
+from .sources import SOURCES, source_title
+from .watchstore import SourceImport
 
 EXPORT_FILENAME = "watcher-config.yaml"
 
@@ -45,9 +46,9 @@ def build_dispatcher() -> Dispatcher:
         enabled = ctx.store.enabled_sections()
         shown = False
         for source, section in sections.items():
-            names = [w["name"] for w in section[WATCH_KEYS[source]]]
+            names = [w["name"] for w in section[SOURCES[source].watch_key]]
             paused = ctx.store.paused_names(source)
-            title = SOURCE_TITLES.get(source, source)
+            title = source_title(source)
             on = source in enabled
             switch = ("Switch off", "off") if on else ("Switch on", "on")
             rows = [[(f"{name} (paused)" if name in paused else name,
@@ -90,7 +91,7 @@ def build_dispatcher() -> Dispatcher:
             return
         source, watch = found
         token = args[1]
-        ctx.say(f"Remove {SOURCE_TITLES.get(source, source)} Watch '{watch['name']}'? Its seen "
+        ctx.say(f"Remove {source_title(source)} Watch '{watch['name']}'? Its seen "
                 "items, Message map and hearts are deleted, so a Watch with this name starts "
                 "again like a first run. Its Posts stay in their chats. This cannot be undone.",
                 buttons=[[("Confirm", encode_callback("rmyes", source, token)),
@@ -113,24 +114,24 @@ def build_dispatcher() -> Dispatcher:
         if not running and find_watch(ctx.store.all_sections(), source, args[1]) is not None:
             return  # it did not work; the Admin chat was told why
         ctx.say(f"'{name}' is removed as soon as the current cycle of "
-                f"{SOURCE_TITLES.get(source, source)} has ended; you get a message then."
+                f"{source_title(source)} has ended; you get a message then."
                 if running else f"Removed '{name}' and its state. Its Posts stay in their chats.")
 
     @d.callback("source")
     def _source_switch(ctx: AdminContext, args: Sequence[str]) -> None:
         source, state = args
-        if source not in WATCH_KEYS or state not in ("on", "off"):
+        if source not in SOURCES or state not in ("on", "off"):
             ctx.say("This button is no longer valid.")
             return
         on = state == "on"
         ctx.store.set_enabled(source, on)
         ctx.control.changed(source)
         ctx.answer()
-        title = SOURCE_TITLES.get(source, source)
+        title = source_title(source)
         if not on:
             ctx.say(f"{title} is switched off. It stops after its current cycle; its Watches "
                     "and state are kept.")
-        elif not ctx.store.all_sections()[source][WATCH_KEYS[source]]:
+        elif not ctx.store.watches(source):
             ctx.say(f"{title} is switched on, but has no Watches yet. It starts with the first one.")
         else:
             ctx.say(f"{title} is switched on. It starts now.")
@@ -138,12 +139,12 @@ def build_dispatcher() -> Dispatcher:
     @d.command("settings", "show or change a Source's settings: /settings <source> [YAML]")
     def _settings(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
         source, block = (args.split(None, 1) + [""])[:2] if args else ("", "")
-        if source not in WATCH_KEYS:
-            ctx.say(f"Usage: /settings <source> with <source> one of {', '.join(WATCH_KEYS)}. "
+        if source not in SOURCES:
+            ctx.say(f"Usage: /settings <source> with <source> one of {', '.join(SOURCES)}. "
                     "Add the new settings as a YAML block to change them.")
             return
-        title = SOURCE_TITLES.get(source, source)
-        watch_key = WATCH_KEYS[source]
+        title = source_title(source)
+        watch_key = SOURCES[source].watch_key
         section = ctx.store.all_sections().get(source, {watch_key: []})
         current = {k: v for k, v in section.items() if k != watch_key}
         if not block.strip():
@@ -180,11 +181,11 @@ def build_dispatcher() -> Dispatcher:
     def _export(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
         enabled = ctx.store.enabled_sections()
         # a Source without Watches is no valid config section (and nothing worth backing up)
-        sections = {src: s for src, s in ctx.store.export_sections().items() if s[WATCH_KEYS[src]]}
+        sections = {src: s for src, s in ctx.store.export_sections().items() if s[SOURCES[src].watch_key]}
         if not sections:
             ctx.say("Nothing to export: no Watches yet.")
             return
-        off = [SOURCE_TITLES.get(s, s) for s in sections if s not in enabled]
+        off = [source_title(s) for s in sections if s not in enabled]
         caption = ("Every Source in the layout of the old config file; a paused Watch carries "
                    "`paused: true`.")
         if off:
@@ -196,8 +197,8 @@ def build_dispatcher() -> Dispatcher:
     def _add(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
         words = args.split(None, 1)
         source, block = (words[0], words[1] if len(words) > 1 else "") if words else ("", "")
-        if source not in WATCH_KEYS:
-            ctx.say(f"Usage: /add <source> with <source> one of {', '.join(WATCH_KEYS)}, then "
+        if source not in SOURCES:
+            ctx.say(f"Usage: /add <source> with <source> one of {', '.join(SOURCES)}, then "
                     "the Watch as YAML (one entry of the config's list) in the same message, "
                     "or as an attached .yaml file with /add <source> as its caption.")
             return
@@ -207,7 +208,7 @@ def build_dispatcher() -> Dispatcher:
         name = watch["name"]
         if any(w["name"] == name for w in _watches(ctx, source)):
             ctx.say(f"Not added: there is already a Watch '{name}' in "
-                    f"{SOURCE_TITLES.get(source, source)}. Use /edit {name} to change it.")
+                    f"{source_title(source)}. Use /edit {name} to change it.")
             return
         lines = _check(ctx, source, watch, "Not added")
         if lines is None:
@@ -229,7 +230,7 @@ def build_dispatcher() -> Dispatcher:
             return
         source, old = found
         name = old["name"]
-        title = SOURCE_TITLES.get(source, source)
+        title = source_title(source)
         if not block.strip() and "document" not in message:
             ctx.say(f"{title} Watch '{name}', as it is now:\n<pre>{html.escape(watch_yaml(old))}"
                     f"</pre>\nTo change it, send /edit {name} with the complete new YAML "
@@ -249,7 +250,7 @@ def build_dispatcher() -> Dispatcher:
         lines = _check(ctx, source, new, "Not changed")
         if lines is None:
             return
-        fetch = [k for k in FETCH_KEYS[source] if old.get(k) != new.get(k)]
+        fetch = [k for k in SOURCES[source].fetch_keys if old.get(k) != new.get(k)]
         ctx.store.upsert_watch(source, new)
         if fetch:
             ctx.control.changed(source, Reseed(name))
@@ -270,24 +271,24 @@ def build_dispatcher() -> Dispatcher:
         except ValueError as exc:
             ctx.say(f"Not renamed: {exc}. Put names with spaces in double quotes.")
             return
-        only = words.pop(0) if len(words) == 3 and words[0] in WATCH_KEYS else None
+        only = words.pop(0) if len(words) == 3 and words[0] in SOURCES else None
         if len(words) != 2:
             ctx.say("Usage: /rename <old> <new>, with names that contain spaces in double quotes "
                     "(/rename <source> <old> <new> if the name exists in several Sources).")
             return
         old_name, new_name = words
-        hits = [(src, w) for src in WATCH_KEYS if only in (None, src)
+        hits = [(src, w) for src in SOURCES if only in (None, src)
                 for w in _watches(ctx, src) if w["name"] == old_name]
         if len(hits) > 1:
             ctx.say(f"Not renamed: '{old_name}' exists in several Sources; say which: /rename "
                     f"<source> {shlex.quote(old_name)} {shlex.quote(new_name)} with <source> one "
-                    f"of {', '.join(WATCH_KEYS)}.")
+                    f"of {', '.join(SOURCES)}.")
             return
         if not hits:
             ctx.say(f"Not renamed: there is no Watch '{old_name}'. /list shows the Watches.")
             return
         source, old = hits[0]
-        title = SOURCE_TITLES.get(source, source)
+        title = source_title(source)
         if new_name == old_name:
             ctx.say("Nothing changed: that is already its name.")
             return
@@ -295,7 +296,7 @@ def build_dispatcher() -> Dispatcher:
             ctx.say(f"Not renamed: there is already a Watch '{new_name}' in {title}.")
             return
         try:  # the parser decides which names are valid
-            ctx.control.check_section(source, {WATCH_KEYS[source]: [{**old, "name": new_name}]})
+            ctx.control.check_section(source, {SOURCES[source].watch_key: [{**old, "name": new_name}]})
         except ConfigError as exc:
             ctx.say(f"Not renamed: {exc}")
             return
@@ -321,7 +322,7 @@ def build_dispatcher() -> Dispatcher:
         if watch["name"] in ctx.store.paused_names(source):
             ctx.say(f"'{watch['name']}' is paused; resume it first.")
         elif not ctx.control.is_running(source):
-            ctx.say(f"{SOURCE_TITLES.get(source, source)} is not running; switch it on in "
+            ctx.say(f"{source_title(source)} is not running; switch it on in "
                     "/list and press the button again.")
         else:
             ctx.control.changed(source, PostCurrent(watch["name"]))  # pressing twice is one
@@ -339,10 +340,10 @@ def build_dispatcher() -> Dispatcher:
         text = _read_text(ctx, block, message, "Not imported", "the Source sections")
         if text is None:
             return
-        file = _parse_import(ctx, text)
+        file = parse_import(ctx, text)
         if file is None:
             return
-        plan = _plan(ctx, file, replace)
+        plan = plan_import(ctx, file, replace)
         if plan is None:
             return
         if not _validate_import(ctx, plan):
@@ -375,7 +376,7 @@ def build_dispatcher() -> Dispatcher:
             ctx.say("This import has expired or was already handled; nothing was changed. "
                     "Send /import again.")
             return
-        plan = _plan(ctx, job.file, job.replace)
+        plan = plan_import(ctx, job.file, job.replace)
         if plan is None or plan != job.plan:  # the stored Watches changed since the check
             if plan is not None:
                 ctx.say("The Watches changed since the import was checked; nothing was changed. "
@@ -392,7 +393,7 @@ def build_dispatcher() -> Dispatcher:
             changes: list[Change] = [Reseed(w["name"]) for w in sp.reseed]
             changes += [Forget(name) for name in sp.remove]
             ctx.control.changed(source, *changes)
-        notes = [f"{SOURCE_TITLES.get(src, src)} is switched off; the changes are saved and apply "
+        notes = [f"{source_title(src)} is switched off; the changes are saved and apply "
                  "when you switch it on in /list." for src, sp in plan.sources.items()
                  if sp.changes() and not ctx.store.is_enabled(src)]
         ctx.say("Imported: " + "; ".join(plan.summary()) + "." + "".join(f"\n{n}" for n in notes)
@@ -411,7 +412,7 @@ class _PendingImport:
     token: str
     replace: bool
     file: dict[str, dict[str, Any]]  # what was checked: source -> section
-    plan: _ImportPlan  # what it would do; the same plan again is needed to apply it
+    plan: ImportPlan  # what it would do; the same plan again is needed to apply it
     created: float
 
 
@@ -422,132 +423,7 @@ def _take(pending: list[_PendingImport], token: str) -> _PendingImport | None:
     return None
 
 
-@dataclass
-class _SourcePlan:
-    title: str
-    add: list[dict[str, Any]]
-    change: list[dict[str, Any]]
-    reseed: list[dict[str, Any]]  # the changed ones whose fetch keys changed
-    remove: list[str]
-    settings: dict[str, Any] | None  # the new settings, None when they stay
-    result: dict[str, Any]  # the section as it will be stored
-    paused: dict[str, bool] = field(default_factory=dict)  # pause flags this import sets
-
-    def changes(self) -> int:
-        return len(self.add) + len(self.change) + len(self.remove) + (self.settings is not None)
-
-
-@dataclass
-class _ImportPlan:
-    sources: dict[str, _SourcePlan]
-
-    def changes(self) -> int:
-        return sum(sp.changes() for sp in self.sources.values())
-
-    def summary(self) -> list[str]:
-        return [f"{sp.title}: adds {len(sp.add)}, changes {len(sp.change)}, "
-                f"removes {len(sp.remove)}" + ("; settings changed" if sp.settings is not None
-                                               else "") for sp in self.sources.values()]
-
-    def summary_lines(self) -> list[str]:
-        lines: list[str] = []
-        for sp, head in zip(self.sources.values(), self.summary(), strict=True):
-            lines.append(head)
-            for sign, names in (("+", [w["name"] for w in sp.add]),
-                                ("~", [w["name"] for w in sp.change]), ("-", sp.remove)):
-                if names:
-                    lines.append(f"  {sign} {', '.join(names)}")
-            for flag, word in ((True, "paused"), (False, "resumed")):
-                names = [n for n, paused in sp.paused.items() if paused is flag]
-                if names:
-                    lines.append(f"  {word}: {', '.join(names)}")
-            if sp.reseed:
-                lines.append("  seeded again silently: "
-                             + ", ".join(w["name"] for w in sp.reseed))
-        return lines
-
-
-def _parse_import(ctx: AdminContext, text: str) -> dict[str, dict[str, Any]] | None:
-    refusal = "Not imported"
-    try:
-        loaded = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        ctx.say(f"{refusal}: that is not valid YAML ({exc}).")
-        return None
-    if not isinstance(loaded, dict) or not loaded:
-        ctx.say(f"{refusal}: expected Source sections ({', '.join(WATCH_KEYS)}) like the file "
-                "/export sends.")
-        return None
-    if "telegram" in loaded:
-        ctx.say(f"{refusal}: a 'telegram:' section cannot be imported; the chat ids and the bot "
-                "token stay in the config file and the environment.")
-        return None
-    file: dict[str, dict[str, Any]] = {}
-    for source, section in loaded.items():
-        if source not in WATCH_KEYS:
-            ctx.say(f"{refusal}: unknown section '{source}'; expected {', '.join(WATCH_KEYS)}.")
-            return None
-        if section is None:
-            section = {}
-        if not isinstance(section, dict):
-            ctx.say(f"{refusal}: '{source}' must be key: value lines.")
-            return None
-        watches = section.get(WATCH_KEYS[source]) or []
-        if not isinstance(watches, list) or not all(
-                isinstance(w, dict) and isinstance(w.get("name"), str) and w["name"].strip()
-                for w in watches):
-            ctx.say(f"{refusal}: in '{source}', '{WATCH_KEYS[source]}' must be a list of "
-                    "Watches that each have a 'name'.")
-            return None
-        names = [w["name"] for w in watches]
-        if len(set(names)) != len(names):
-            dup = next(n for n in names if names.count(n) > 1)
-            ctx.say(f"{refusal}: in '{source}', the name '{dup}' is used twice.")
-            return None
-        bad = next((w["name"] for w in watches
-                    if "paused" in w and not isinstance(w["paused"], bool)), None)
-        if bad is not None:
-            ctx.say(f"{refusal}: in '{source}', '{bad}': 'paused' must be true or false.")
-            return None
-        file[source] = {**section, WATCH_KEYS[source]: watches}
-    return file
-
-
-def _plan(
-    ctx: AdminContext, file: Mapping[str, Mapping[str, Any]], replace: bool
-) -> _ImportPlan | None:
-    """What importing `file` would do to the stored Watches now. Never writes."""
-    stored = ctx.store.all_sections()
-    sources: dict[str, _SourcePlan] = {}
-    for source, section in file.items():
-        key = WATCH_KEYS[source]
-        current = stored.get(source, {})
-        have = {w["name"]: w for w in current.get(key, [])}
-        wanted = {w["name"]: {k: v for k, v in w.items() if k != "paused"}
-                  for w in section[key]}
-        flags = {w["name"]: w["paused"] for w in section[key] if "paused" in w}
-        was_paused = ctx.store.paused_names(source)
-        # absent `paused:` leaves a stored Watch as it is; a new Watch starts running
-        paused = {n: f for n, f in flags.items() if f != (n in have and n in was_paused)}
-        fetch = FETCH_KEYS[source]
-        add = [w for n, w in wanted.items() if n not in have]
-        change = [w for n, w in wanted.items() if n in have and (have[n] != w or n in paused)]
-        reseed = [w for w in change
-                  if any(have[w["name"]].get(k) != w.get(k) for k in fetch)]
-        remove = [n for n in have if n not in wanted] if replace else []
-        given = {k: v for k, v in section.items() if k != key}
-        old = {k: v for k, v in current.items() if k != key}
-        settings = given if given and given != old else None
-        merged = [wanted.get(n, w) for n, w in have.items() if n not in remove]
-        merged += add
-        result = {**(settings if settings is not None else old), key: merged}
-        sources[source] = _SourcePlan(
-            SOURCE_TITLES.get(source, source), add, change, reseed, remove, settings, result,
-            paused)
-    return _ImportPlan(sources)
-
-
-def _validate_import(ctx: AdminContext, plan: _ImportPlan) -> bool:
+def _validate_import(ctx: AdminContext, plan: ImportPlan) -> bool:
     """The parser over every resulting section and the network checks of every added or
     changed Watch, as /add and /edit do. Says what is wrong and returns False on the first
     problem: nothing is saved before all of it passed."""
@@ -575,7 +451,7 @@ def _set_paused(ctx: AdminContext, args: Sequence[str], paused: bool) -> None:
         return
     ctx.store.set_paused(source, name, paused)
     ctx.control.changed(source)
-    title = SOURCE_TITLES.get(source, source)
+    title = source_title(source)
     if paused:
         ctx.say(f"Paused '{name}': it is not polled and its Hearted Posts are not re-checked "
                 "(hearts on them are still recorded). Its state is kept; Resume in /list continues "
@@ -605,8 +481,8 @@ def _post_button(source: str, name: str) -> list[tuple[str, str]]:
     return [("Post current matches", encode_callback("postnow", source, watch_token(name)))]
 
 
-def _watches(ctx: AdminContext, source: str) -> list[Mapping[str, Any]]:
-    return list(ctx.store.all_sections().get(source, {}).get(WATCH_KEYS[source], []))
+def _watches(ctx: AdminContext, source: str) -> list[dict[str, Any]]:
+    return ctx.store.watches(source)
 
 
 def _find_by_name(ctx: AdminContext, text: str) -> tuple[str, Mapping[str, Any]] | str:
@@ -614,14 +490,14 @@ def _find_by_name(ctx: AdminContext, text: str) -> tuple[str, Mapping[str, Any]]
     if not text:
         return "Usage: /edit <name>. /list shows the Watches."
     words = text.split(None, 1)
-    wanted = [(None, text)] + ([(words[0], words[1])] if words[0] in WATCH_KEYS and len(words) > 1
+    wanted = [(None, text)] + ([(words[0], words[1])] if words[0] in SOURCES and len(words) > 1
                                else [])
     for only, name in wanted:
-        hits = [(src, w) for src in WATCH_KEYS if only in (None, src)
+        hits = [(src, w) for src in SOURCES if only in (None, src)
                 for w in _watches(ctx, src) if w["name"] == name]
         if len(hits) > 1:
             return (f"'{name}' exists in several Sources; say which: /edit <source> {name} "
-                    f"with <source> one of {', '.join(WATCH_KEYS)}.")
+                    f"with <source> one of {', '.join(SOURCES)}.")
         if hits:
             return hits[0]
     return f"There is no Watch '{text}'. /list shows the Watches."
@@ -681,14 +557,14 @@ def _check(
 ) -> list[str] | None:
     """The parser and the network checks; None after telling the user what failed."""
     try:
-        return ctx.control.check_watch(source, {WATCH_KEYS[source]: [dict(watch)]}, watch["name"])
+        return ctx.control.check_watch(source, {SOURCES[source].watch_key: [dict(watch)]}, watch["name"])
     except ConfigError as exc:
         ctx.say(f"{refusal}: {exc}")
         return None
 
 
 def _when(ctx: AdminContext, source: str) -> str:
-    title = SOURCE_TITLES.get(source, source)
+    title = source_title(source)
     if not ctx.store.is_enabled(source):
         return f"{title} is switched off; switch it on in /list for this to take effect."
     return ("It applies at the next cycle." if ctx.control.is_running(source)

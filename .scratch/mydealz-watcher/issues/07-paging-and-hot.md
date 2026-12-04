@@ -9,4 +9,5 @@
 - [ ] Fixtures: `/alles` page 2, `/hot`
 - [ ] Test: a Thread at 10° not posted, seen later on `/hot` at 200°, posted once
 - [ ] Test: downtime gap pages down and posts oldest first; limit warning
+- [ ] README: how downtime is caught up and that Threads getting hot later are still posted
 - [ ] No deprecated libraries or APIs

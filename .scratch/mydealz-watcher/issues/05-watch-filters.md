@@ -8,4 +8,5 @@
 
 - [ ] Unit tests per filter, including Threads without price, merchant or group
 - [ ] Fixture with a Voucher and a Discussion; Discussions skipped by default
+- [ ] README and `config.example.yaml`: every new Watch field with an example
 - [ ] No deprecated libraries or APIs

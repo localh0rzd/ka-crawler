@@ -10,4 +10,5 @@
 - [ ] Tests for each transition: change → edit, expired, reactivated (reply sent), 30 days expired → stop, deleted → stop, un-hearted → stop
 - [ ] Test: a temperature change alone edits the caption
 - [ ] Test: no more than the per-cycle limit of re-checks in one cycle
+- [ ] README and `config.example.yaml`: hearting mydealz Posts, `recheck_interval`, `expired_watch_days`, the ❌/✅ markers
 - [ ] No deprecated libraries or APIs

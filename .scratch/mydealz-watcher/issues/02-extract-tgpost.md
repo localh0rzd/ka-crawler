@@ -10,4 +10,5 @@
 - [ ] Send, comments mode, edit, album merge, undeletable-message and heart tests live in `tgpost` and test Posts
 - [ ] Every ka-crawler behaviour test still passes (import path changes only)
 - [ ] An existing state file from the current version migrates in place; a test covers it
+- [ ] README: nothing user-facing changes; only developer notes on where the Telegram code lives, if the README has any
 - [ ] No deprecated libraries or APIs

@@ -12,4 +12,5 @@
 - [ ] Config tests: missing sections, no Source at all, old ka layout, unknown keys
 - [ ] Kleinanzeigen runs under `watcher` with the same behaviour; `ka-crawler` command removed
 - [ ] systemd unit, Dockerfile, compose example and README renamed and updated
+- [ ] README: the `watcher` command, the new config layout with a before/after for converting an old ka config, the one-bot setup, `--once [--source X]`, and the renamed systemd unit, Docker image and compose file
 - [ ] No deprecated libraries or APIs

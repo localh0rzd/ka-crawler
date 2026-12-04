@@ -9,4 +9,5 @@
 - [ ] Fixtures: Deal page, Voucher page; parser returns plain-text description (HTML converted, entities unescaped)
 - [ ] Test: a Thread failing the price rule causes no Thread page request
 - [ ] Test: comments mode puts the description in the discussion group
+- [ ] README: `match` covers the full description; Posts carry the description (follow-up or comments mode)
 - [ ] No deprecated libraries or APIs

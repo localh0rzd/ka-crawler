@@ -9,4 +9,5 @@
 - [ ] Fixtures: a layout-broken page (derived), a challenge page if one can be captured, else a derived one documented as such
 - [ ] Test: normal `/alles` fixture is not detected as blocked
 - [ ] Test: mydealz blocked while Kleinanzeigen keeps polling
+- [ ] README: the warnings the admin chat gets for mydealz
 - [ ] No deprecated libraries or APIs

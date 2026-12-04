@@ -10,4 +10,5 @@
 - [ ] Parser seam: page → Threads with every field listed in the spec's facts table; an image URL built from `mainImage` and checked live
 - [ ] Primary-seam test: one cycle with `httpx.MockTransport` and a fake Telegram posts one Post per matching (Thread, Watch), none for known Threads, none on a silent first start
 - [ ] `watcher --once --source mydealz` prints matches against the live site
+- [ ] README and `config.example.yaml`: a `mydealz:` section with `interval`, a Watch with `match` (title only for now), `chat_id` and `backfill`
 - [ ] No deprecated libraries or APIs

@@ -307,9 +307,9 @@ class _ThreadPages:
         return result
 
     def _fetch(self, thread: Thread) -> str | None:
-        url = thread_page_url(thread.thread_id)
+        url = thread_page_url(thread.thread_id, thread.title_slug)
         try:
-            page = self._client.get_thread_page(thread.thread_id)
+            page = self._client.get_thread_page(thread.thread_id, thread.title_slug)
         except FetchError as exc:
             _report_error(self._report, str(exc))
             return None
@@ -436,9 +436,10 @@ def run_recheck(
             log.warning("watch %s is no longer configured; Thread %s is not re-checked",
                         watch_name, thread_id)
             continue
-        url = thread_page_url(thread_id)
+        slug = store.stored_slug(thread_id)
+        url = thread_page_url(thread_id, slug)
         try:
-            page = client.get_thread_page(thread_id)
+            page = client.get_thread_page(thread_id, slug)
         except FetchError as exc:
             _report_error(report, str(exc))
             store.mark_checked(watch_name, thread_id, now())

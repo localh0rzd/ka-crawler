@@ -91,6 +91,14 @@ class Store:
         ).fetchone()
         return (row[0], row[1]) if row else (None, None)
 
+    def stored_slug(self, thread_id: str) -> str | None:
+        """The Thread's `titleSlug` as last read from a list page, None if unknown or empty."""
+        row = self._db.execute(
+            "SELECT json_extract(data, '$.title_slug') FROM md_threads WHERE thread_id = ?",
+            (thread_id,),
+        ).fetchone()
+        return (row[0] or None) if row else None
+
     def is_seeded(self, watch_name: str) -> bool:
         return self._db.execute(
             "SELECT 1 FROM md_watches WHERE watch_name = ?", (watch_name,)

@@ -42,14 +42,14 @@ def test_an_empty_watch_matches_a_deal_and_the_title_rule_still_applies(thread: 
 
 
 def test_price_bounds_are_inclusive(thread: Thread):
-    assert matches(watch(price=PriceRange(51.99, 51.99)), thread)
-    assert not matches(watch(price=PriceRange(max=51.98)), thread)
-    assert not matches(watch(price=PriceRange(min=52)), thread)
+    assert matches(watch(match=MatchRule(price=PriceRange(51.99, 51.99))), thread)
+    assert not matches(watch(match=MatchRule(price=PriceRange(max=51.98))), thread)
+    assert not matches(watch(match=MatchRule(price=PriceRange(min=52))), thread)
 
 
 def test_a_thread_without_price_is_not_excluded_by_price(thread: Thread):
     free_text = replace(thread, price=None)
-    assert matches(watch(price=PriceRange(10, 20)), free_text)
+    assert matches(watch(match=MatchRule(price=PriceRange(10, 20))), free_text)
 
 
 # min_temperature -----------------------------------------------------------------------------
@@ -160,7 +160,7 @@ def test_exclude_local_skips_local_threads_unless_national(thread: Thread):
 
 
 def test_filters_combine_with_and(thread: Thread):
-    w = watch(price=PriceRange(max=60), min_temperature=10, groups=IncludeExclude(include=("elektronik",)))
+    w = watch(match=MatchRule(price=PriceRange(max=60)), min_temperature=10, groups=IncludeExclude(include=("elektronik",)))
     assert not matches(w, thread)  # 0 degrees
     assert matches(w, replace(thread, temperature=10))
 
@@ -175,7 +175,7 @@ def test_match_runs_over_title_plus_description(thread: Thread):
 
 def test_passes_list_rules_ignores_the_match_rule_but_not_the_other_rules(thread: Thread):
     assert passes_list_rules(watch(match=MatchRule(all=("steht nirgends",))), thread)
-    assert not passes_list_rules(watch(price=PriceRange(max=10)), thread)
+    assert not passes_list_rules(watch(match=MatchRule(price=PriceRange(max=10))), thread)
 
 
 def test_an_expired_thread_is_never_a_match(thread: Thread):

@@ -25,7 +25,7 @@ The mydealz Source polls `/alles` page 1 every 2 minutes (±20 %), reads the Thr
 |---|---|
 | New Threads | `GET /alles` → HTTP 200, 30 Threads, newest first. Each Thread is JSON in a `data-vue3='{"name":"ThreadMainListItemNormalizer","props":{"thread":{...}}}'` attribute (HTML-escaped). Fields: `threadId`, `title`, `titleSlug`, `type` (`Deal`, `Voucher`, `Discussion`), `price`, `nextBestPrice`, `percentage`, `shipping {isFree, price}`, `temperature`, `isHot`, `isExpired`, `isGone`, `deletedAt`, `publishedAt`, `merchant {merchantName}`, `mainGroup {threadGroupName, threadGroupUrlName}`, `mainImage {path, name, ext}`, `voucherCode`, `isLocal`, `selectedLocations.isNational`, `listCardDescription` (teaser only), `shareableLink`. |
 | Rate | About 30 Threads in 36 minutes. Older Thread ids also appear (reposted or bumped). |
-| Thread page | `GET /share-deal/<id>` redirects to `/deals/<slug>-<id>`. The page carries `window.__INITIAL_STATE__` with the full Thread data, including the description and the current temperature. |
+| Thread page | `GET /deals/<slug>-<id>` (a wrong slug is 301-redirected to the canonical one; `/deals/<id>` without a slug answers 410 even for a live Thread, so never build it). `/share-deal/<id>` is the Post link only: it redirects through a third-party tracker and is not fetched. The page carries `window.__INITIAL_STATE__` with the full Thread data, including the description and the current temperature. |
 | Hot page | `GET /hot` answers 301. Follow it and capture a fixture before relying on it. |
 | Captcha | Every page contains a reCAPTCHA sitekey (login widget). The word "captcha" alone does not mean blocked. |
 
@@ -52,7 +52,7 @@ To verify during implementation: page 2 URL of `/alles`, the image URL built fro
 
 13. As a user, I want named Watches under `mydealz.watches`, each with its own optional chat, so that different interests go to different chats.
 14. As a user, I want the same `match` block as Kleinanzeigen (`all`, `any`, `none`, `regex`; case-insensitive; title plus full description), so that I already know how to write them.
-15. As a user, I want `price: {min, max}`; a Thread without a price is not excluded by it.
+15. As a user, I want `match.price: {min, max}` (same shape as Kleinanzeigen); a Thread without a price is not excluded by it.
 16. As a user, I want `min_temperature`, so that I only see Deals the community likes.
 17. As a user, I want `groups: {include, exclude}` by group url name (e.g. `food`), validated against names seen on the site where possible, so that I can limit Watches to mydealz's own categories.
 18. As a user, I want `merchants: {include, exclude}` by merchant name (case-insensitive), so that I can follow or avoid shops.

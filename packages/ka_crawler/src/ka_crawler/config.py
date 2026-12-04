@@ -7,25 +7,16 @@ from typing import Any
 
 from watchconfig import (
     ConfigError,
-    PriceRange,
+    MatchRule,
     check_keys,
     flag,
     mapping,
     parse_chat_id,
     parse_include_exclude,
-    parse_price_range,
+    parse_match,
 )
-from watchconfig import MatchRule as TextRule
-from watchconfig import parse_match as parse_text_match
 
 VALID_RADII = (5, 10, 20, 30, 50, 100, 150, 200)
-
-
-@dataclass(frozen=True)
-class MatchRule(TextRule):
-    """The shared text rule plus an optional price range (a missing price is not excluded)."""
-
-    price: PriceRange | None = None
 
 
 @dataclass(frozen=True)
@@ -92,17 +83,6 @@ def _parse_categories(where: str, raw: Any) -> Categories:
         describe=lambda both: f"category id(s) {', '.join(map(str, sorted(both)))}",
     )
     return Categories(include=include, exclude=exclude)
-
-
-def parse_match(where: str, raw: Any) -> MatchRule:
-    """The shared text rule plus `price` (mydealz takes `price` as a Watch field instead)."""
-    if raw is None:
-        return MatchRule()
-    data = mapping(where, raw)
-    check_keys(where, data, {"all", "any", "none", "regex", "price"})
-    text = parse_text_match(where, {k: v for k, v in data.items() if k != "price"})
-    price = parse_price_range(f"{where}.price", data["price"]) if data.get("price") is not None else None
-    return MatchRule(all=text.all, any=text.any, none=text.none, regex=text.regex, price=price)
 
 
 def parse_kleinanzeigen(

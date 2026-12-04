@@ -76,9 +76,9 @@ def test_unknown_keys_and_bad_values_are_rejected():
         parse({"watches": [{"name": "a", "match": {"regex": "("}}]})
 
 
-def test_price_is_not_part_of_match_for_mydealz():
-    with pytest.raises(ConfigError, match="price is not supported in match"):
-        parse({"watches": [{"name": "a", "match": {"price": {"max": 5}}}]})
+def test_a_watch_level_price_is_an_unknown_key():
+    with pytest.raises(ConfigError, match="watch 'a': unknown key.*price"):
+        parse({"watches": [{"name": "a", "price": {"max": 5}}]})
 
 
 # --- the remaining Watch fields (all optional) -------------------------------------------------
@@ -91,7 +91,7 @@ def one(**fields: object):
 
 def test_an_empty_watch_has_no_filters_and_the_default_types():
     w = one()
-    assert w.price == PriceRange() and w.min_temperature is None
+    assert w.match.price is None and w.min_temperature is None
     assert w.groups.include == () and w.groups.exclude == ()
     assert w.merchants.include == () and w.merchants.exclude == ()
     assert w.types == frozenset({"deal", "voucher"})
@@ -99,27 +99,34 @@ def test_an_empty_watch_has_no_filters_and_the_default_types():
 
 
 def test_price_min_max_temperature_free_only_and_exclude_local_are_read():
-    w = one(price={"min": 5, "max": 20.5}, min_temperature=100, free_only=True,
+    w = one(match={"price": {"min": 5, "max": 20.5}}, min_temperature=100, free_only=True,
             exclude_local=True)
-    assert (w.price, w.min_temperature) == (PriceRange(5.0, 20.5), 100.0)
+    assert (w.match.price, w.min_temperature) == (PriceRange(5.0, 20.5), 100.0)
     assert w.free_only is True and w.exclude_local is True
 
 
 def test_price_may_have_only_one_bound_and_equal_bounds_are_fine():
-    assert one(price={"max": 9}).price == PriceRange(None, 9.0)
-    assert one(price={"min": 9}).price == PriceRange(9.0, None)
-    assert one(price={"min": 9, "max": 9}).price == PriceRange(9.0, 9.0)
+    assert one(match={"price": {"max": 9}}).match.price == PriceRange(None, 9.0)
+    assert one(match={"price": {"min": 9}}).match.price == PriceRange(9.0, None)
+    assert one(match={"price": {"min": 9, "max": 9}}).match.price == PriceRange(9.0, 9.0)
 
 
 def test_price_min_above_max_is_rejected():
-    with pytest.raises(ConfigError, match="watch 'a'.price: min is larger than max"):
-        one(price={"min": 10, "max": 5})
+    with pytest.raises(ConfigError, match="watch 'a'.match.price: min is larger than max"):
+        one(match={"price": {"min": 10, "max": 5}})
 
 
 @pytest.mark.parametrize("price", [{"min": "5"}, {"max": True}, {"min": -1}, {"cheap": 1}, 5])
 def test_a_bad_price_is_rejected(price: object):
-    with pytest.raises(ConfigError, match="watch 'a'.price"):
-        one(price=price)
+    with pytest.raises(ConfigError, match="watch 'a'.match.price"):
+        one(match={"price": price})
+
+
+def test_a_negative_price_bound_is_rejected():
+    with pytest.raises(ConfigError, match=r"watch 'a'.match.price.min: must not be below 0"):
+        one(match={"price": {"min": -1}})
+    with pytest.raises(ConfigError, match=r"watch 'a'.match.price.max: must not be below 0"):
+        one(match={"price": {"max": -0.5}})
 
 
 @pytest.mark.parametrize("value", ["hot", True, "100"])
@@ -169,9 +176,9 @@ def test_boolean_fields_must_be_booleans(field: str):
 
 def test_a_watch_describes_its_rules_for_the_startup_log():
     w = parse({"watches": [{
-        "name": "x", "price": {"max": 20}, "min_temperature": 50, "types": ["deal"],
+        "name": "x", "min_temperature": 50, "types": ["deal"],
         "free_only": True, "groups": {"include": ["food"]}, "merchants": {"exclude": ["Ebay"]},
-        "exclude_local": True, "match": {"any": ["sony"]}}]}).watches[0]
+        "exclude_local": True, "match": {"any": ["sony"], "price": {"max": 20}}}]}).watches[0]
     text = w.describe()
     for part in ("types=deal", "price<=20", "temperature>=50", "free_only",
                  "groups include=food", "merchants exclude=Ebay", "exclude_local",

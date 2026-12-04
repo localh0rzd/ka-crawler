@@ -291,7 +291,7 @@ def test_no_more_than_the_per_cycle_limit_are_rechecked_and_the_rest_follow_next
         report = recheck(site, store, poster, cfg, wall)
         new = site.thread_requests[before:]
         assert len(new) == report.checked <= RECHECK_LIMIT
-        seen += [r.url.path.rsplit("/", 1)[1] for r in new]
+        seen += [r.url.path.rsplit("-", 1)[1] for r in new]
     assert sorted(seen, key=int) == [str(i) for i in ids]  # each exactly once
     before = len(site.thread_requests)
     recheck(site, store, poster, cfg, wall)  # all done, none due yet
@@ -569,7 +569,7 @@ def test_a_failing_thread_page_is_reported_and_does_not_starve_the_others(
     assert len(report.errors) == 1 and report.retry_after is None
     before = len(site.thread_requests)
     recheck(site, store, poster, cfg, wall)
-    asked = [r.url.path.rsplit("/", 1)[1] for r in site.thread_requests[before:]]
+    asked = [r.url.path.rsplit("-", 1)[1] for r in site.thread_requests[before:]]
     assert asked == [str(ids[-1])]  # the failed one waits for its next interval
 
 
@@ -622,3 +622,38 @@ def test_the_recheck_schedule_survives_a_restart(
     first.close()
     recheck(site, Store(tmp_path / "s.db"), poster, cfg, wall)
     assert len(site.thread_requests) == 1
+
+
+# ---- the Thread page is requested directly, never through /share-deal/ -------------------------
+
+
+def test_a_recheck_requests_the_thread_page_with_the_stored_slug(
+    site: FakeMydealz, store: Store, poster: Poster, wall: Wall
+):
+    cfg = config()
+    post_threads(site, store, poster, cfg, 1, titleSlug="mein-slug")
+    recheck(site, store, poster, cfg, wall)
+    assert [r.url.path for r in site.requests] == ["/deals/mein-slug-1"]
+
+
+def test_a_recheck_without_a_stored_slug_uses_the_placeholder_and_is_not_marked_gone(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram, wall: Wall
+):
+    cfg = config()
+    post_threads(site, store, poster, cfg, 1)
+    store._db.execute("UPDATE md_threads SET data = json_remove(data, '$.title_slug')")
+    store._db.commit()
+    assert store.stored_slug("1") is None
+    n = len(tg.sent)
+    site.threads[0].update(title="Neuer Titel")
+    report = recheck(site, store, poster, cfg, wall)
+    assert site.thread_requests[0].url.path == "/deals/x-1"  # then 301 to the canonical address
+    [edit] = after(tg, n)
+    assert edit.method == "editMessageCaption" and caption(edit).startswith("Neuer Titel")
+    assert GONE not in caption(edit) and report.checked == 1
+
+
+def test_the_fake_site_answers_410_for_a_thread_page_without_a_slug(site: FakeMydealz):
+    site.threads = [thread_json(1)]
+    assert site.client.get("https://www.mydealz.de/deals/1").status_code == 410
+    assert site.client.get("https://www.mydealz.de/deals/-1").status_code == 410

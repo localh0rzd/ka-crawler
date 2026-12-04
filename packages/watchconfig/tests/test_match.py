@@ -26,7 +26,7 @@ def test_regex_is_compiled_case_insensitively():
     [
         ("text", "w: expected a mapping"),
         ({"regexp": "a"}, "w: unknown key.*regexp"),
-        ({"price": {"max": 1}}, "w: unknown key.*price"),
+        ({"price": 5}, r"w\.price: expected a mapping"),
         ({"regex": 5}, r"w\.regex: expected a string"),
         ({"regex": "("}, r"w\.regex: invalid regular expression"),
         ({"all": 5}, r"w\.all: expected a list of strings"),
@@ -68,3 +68,15 @@ def test_all_parts_are_combined():
     assert rule.matches("rad ovp 54")
     assert not rule.matches("rad ovp")
     assert not rule.matches("rad ovp 54 defekt")
+
+
+def test_parse_match_reads_a_price_range_and_its_minimum():
+    from watchconfig import PriceRange
+
+    assert parse_match("m", None).price is None
+    assert parse_match("m", {"price": {"min": 1, "max": 5}}).price == PriceRange(1.0, 5.0)
+    assert parse_match("m", {"price": {"min": -3}}).price == PriceRange(-3.0, None)  # default: any
+    with pytest.raises(ConfigError, match="m.price.min: must not be below 0"):
+        parse_match("m", {"price": {"min": -3}}, minimum_price=0)
+    with pytest.raises(ConfigError, match="m.price: min is larger than max"):
+        parse_match("m", {"price": {"min": 9, "max": 1}})

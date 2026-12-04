@@ -30,15 +30,31 @@ class ConfigError(Exception):
 
 
 @dataclass(frozen=True)
+class PriceRange:
+    """Inclusive price bounds, either may be missing."""
+
+    min: float | None = None
+    max: float | None = None
+
+    def contains(self, price: float | None) -> bool:
+        """A missing price is never outside the range."""
+        if price is None:
+            return True
+        return (self.min is None or price >= self.min) and (self.max is None or price <= self.max)
+
+
+@dataclass(frozen=True)
 class MatchRule:
     """The text filter of a Watch: `all` terms must all appear, `any` needs at least one, `none`
     must not appear (case-insensitive substrings), and `regex` (compiled case-insensitively)
-    must find something."""
+    must find something. `price` is a separate list-page rule, not part of `matches` (a missing
+    price is never excluded); a Source applies it where it knows the price."""
 
     all: tuple[str, ...] = ()
     any: tuple[str, ...] = ()
     none: tuple[str, ...] = ()
     regex: re.Pattern[str] | None = None
+    price: PriceRange | None = None
 
     def matches(self, text: str) -> bool:
         haystack = text.casefold()
@@ -58,20 +74,6 @@ class MatchRule:
         if self.regex is not None:
             parts.append(f"regex={self.regex.pattern}")
         return " ".join(parts)
-
-
-@dataclass(frozen=True)
-class PriceRange:
-    """Inclusive price bounds, either may be missing."""
-
-    min: float | None = None
-    max: float | None = None
-
-    def contains(self, price: float | None) -> bool:
-        """A missing price is never outside the range."""
-        if price is None:
-            return True
-        return (self.min is None or price >= self.min) and (self.max is None or price <= self.max)
 
 
 @dataclass(frozen=True)
@@ -127,12 +129,13 @@ def parse_chat_id(where: str, value: Any) -> int | str:
     return value
 
 
-def parse_match(where: str, raw: Any) -> MatchRule:
-    """Parse a `match:` block (`all` / `any` / `none` / `regex`); None gives the empty rule."""
+def parse_match(where: str, raw: Any, *, minimum_price: float | None = None) -> MatchRule:
+    """Parse a `match:` block (`all` / `any` / `none` / `regex` / `price`); None gives the empty
+    rule. `minimum_price` is the lowest value `price.min` / `price.max` may take (default: any)."""
     if raw is None:
         return MatchRule()
     data = mapping(where, raw)
-    check_keys(where, data, {"all", "any", "none", "regex"})
+    check_keys(where, data, {"all", "any", "none", "regex", "price"})
     regex: re.Pattern[str] | None = None
     if data.get("regex") is not None:
         if not isinstance(data["regex"], str):
@@ -141,7 +144,12 @@ def parse_match(where: str, raw: Any) -> MatchRule:
             regex = re.compile(data["regex"], re.IGNORECASE)
         except re.error as exc:
             raise ConfigError(f"{where}.regex: invalid regular expression: {exc}") from exc
+    price = (
+        parse_price_range(f"{where}.price", data["price"], minimum=minimum_price)
+        if data.get("price") is not None else None
+    )
     return MatchRule(
+        price=price,
         all=terms(f"{where}.all", data.get("all", [])),
         any=terms(f"{where}.any", data.get("any", [])),
         none=terms(f"{where}.none", data.get("none", [])),

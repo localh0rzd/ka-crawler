@@ -1,6 +1,6 @@
 # 05: All Watch filters
 
-**What to build:** The remaining Watch fields: `price {min, max}` (no price → not excluded), `min_temperature`, `groups {include, exclude}` by url name, `merchants {include, exclude}` (case-insensitive name), `types` (default `[deal, voucher]`), `free_only`, `exclude_local`. Every field optional. Startup logs each Watch's rules. Config errors for unknown types, the same value in include and exclude, min > max. Spec stories 15–21.
+**What to build:** The remaining Watch fields: `match.price {min, max}` (no price → not excluded), `min_temperature`, `groups {include, exclude}` by url name, `merchants {include, exclude}` (case-insensitive name), `types` (default `[deal, voucher]`), `free_only`, `exclude_local`. Every field optional. Startup logs each Watch's rules. Config errors for unknown types, the same value in include and exclude, min > max. Spec stories 15–21.
 
 **Blocked by:** 04
 

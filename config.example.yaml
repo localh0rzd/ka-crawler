@@ -61,12 +61,12 @@ mydealz:
       # chat_id: 123456789          # optional, defaults to telegram.default_chat_id (may be a channel id)
       backfill: false               # true: on the first run, also post matches already online
                                     # (false: the first run records what is there silently)
-      match:                        # every part optional; case-insensitive; the Thread title only
+      match:                        # every part optional; case-insensitive; title + full description
         all: ["kopfhörer"]          # every term must appear
         any: ["sony", "bose"]       # at least one must appear
         none: ["defekt"]            # reject if any appears
         regex: '\bANC\b'
-      price: {min: 10, max: 150}    # EUR; a Thread without a price is not excluded
+        price: {min: 10, max: 150}  # EUR, not below 0; a Thread without a price is not excluded
       min_temperature: 100          # only Threads with at least this many degrees
       groups:                       # group url names (mydealz.de/gruppe/<name>), case-insensitive;
                                     # a name never seen on the site is warned about in the log

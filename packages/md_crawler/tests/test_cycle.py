@@ -271,7 +271,7 @@ def test_discussions_are_skipped_by_default_and_watch_filters_pick_the_rest(
         thread_json(4, "Ohne Preis", price=None, type="Voucher"),
     ]
     cycle(site, store, poster,
-          watch("cheap", backfill=True, rules={"price": PriceRange(max=10)}),
+          watch("cheap", backfill=True, price=PriceRange(max=10)),
           watch("talk", backfill=True, rules={"types": frozenset({"discussion"})}))
     sent = sorted(r.media[0]["caption"].splitlines()[0] if r.media else r.text for r in tg.sent)
     assert sent == ["Billig", "Frage", "Ohne Preis"]
@@ -450,8 +450,9 @@ def test_the_description_is_the_posts_follow_up_message_as_plain_text(
     [album, body] = tg.sent
     assert album.method == "sendMediaGroup"
     assert body.method == "sendMessage" and body.text == "Erste & zweite\n\nZeile 1\nZeile 2"
-    assert [r.url.path for r in site.thread_requests] == ["/share-deal/1"]  # then redirected
-    assert any(r.url.path == "/deals/deal-1" for r in site.requests)
+    assert [r.url.path for r in site.thread_requests] == ["/deals/deal-1-1"]
+    assert {r.url.host for r in site.requests} == {"www.mydealz.de"}
+    assert all("share-deal" not in r.url.path for r in site.requests)
 
 
 def test_comments_mode_puts_the_description_in_the_discussion_group(
@@ -490,11 +491,11 @@ def test_match_hits_text_that_is_only_in_the_description(
 def test_a_thread_failing_the_price_rule_causes_no_thread_page_request(
     site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
 ):
-    rule = watch(rules={"price": PriceRange(max=10)})
+    rule = watch(price=PriceRange(max=10))
     seed(site, store, poster, rule)
     site.threads = [thread_json(1, price=19.99), thread_json(2, price=5)]
     cycle(site, store, poster, rule)
-    assert [r.url.path for r in site.thread_requests] == ["/share-deal/2"]  # only the cheap one
+    assert [r.url.path for r in site.thread_requests] == ["/deals/deal-2-2"]  # only the cheap one
     assert len(tg.sent) == 1
 
 

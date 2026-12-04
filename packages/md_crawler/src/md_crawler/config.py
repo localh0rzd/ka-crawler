@@ -9,7 +9,6 @@ from watchconfig import (
     ConfigError,
     IncludeExclude,
     MatchRule,
-    PriceRange,
     check_keys,
     flag,
     mapping,
@@ -17,7 +16,6 @@ from watchconfig import (
     parse_chat_id,
     parse_match,
     parse_names,
-    parse_price_range,
 )
 
 from .models import ThreadType
@@ -36,7 +34,6 @@ class Watch:
     chat_id: int | str
     match: MatchRule = field(default_factory=MatchRule)
     backfill: bool = False
-    price: PriceRange = field(default_factory=PriceRange)  # a Thread without a price passes
     min_temperature: float | None = None
     groups: IncludeExclude = field(default_factory=IncludeExclude)  # by group url name
     merchants: IncludeExclude = field(default_factory=IncludeExclude)
@@ -47,10 +44,11 @@ class Watch:
     def describe(self) -> str:
         """The rules in one line, for the startup log."""
         parts = ["types=" + ",".join(t for t in ThreadType if t in self.types)]
-        if self.price.min is not None:
-            parts.append(f"price>={self.price.min:g}")
-        if self.price.max is not None:
-            parts.append(f"price<={self.price.max:g}")
+        if (price := self.match.price) is not None:
+            if price.min is not None:
+                parts.append(f"price>={price.min:g}")
+            if price.max is not None:
+                parts.append(f"price<={price.max:g}")
         if self.min_temperature is not None:
             parts.append(f"temperature>={self.min_temperature:g}")
         for label, rule in (("groups", self.groups), ("merchants", self.merchants)):
@@ -99,10 +97,9 @@ def _expired_watch_days(value: Any) -> float:
 
 
 def _match(where: str, raw: Any) -> MatchRule:
-    """Same `all` / `any` / `none` / `regex` as Kleinanzeigen (shared in watchconfig)."""
-    if raw is not None and "price" in mapping(where, raw):
-        raise ConfigError(f"{where}: price is not supported in match for mydealz")
-    return parse_match(where, raw)
+    """Same `all` / `any` / `none` / `regex` / `price` as Kleinanzeigen (shared in watchconfig);
+    prices cannot be negative."""
+    return parse_match(where, raw, minimum_price=0)
 
 
 def _types(where: str, raw: Any) -> frozenset[ThreadType]:
@@ -149,7 +146,7 @@ def parse_mydealz(
             raise ConfigError(f"{where}: duplicate watch name")
         names.add(name)
         check_keys(where, w, {
-            "name", "chat_id", "match", "backfill", "price", "min_temperature", "groups",
+            "name", "chat_id", "match", "backfill", "min_temperature", "groups",
             "merchants", "types", "free_only", "exclude_local",
         })
         chat = (
@@ -163,7 +160,6 @@ def parse_mydealz(
             chat_id=chat,
             match=_match(f"{where}.match", w.get("match")),
             backfill=flag(f"{where}.backfill", w.get("backfill", False)),
-            price=parse_price_range(f"{where}.price", w.get("price"), minimum=0),
             min_temperature=(
                 number(f"{where}.min_temperature", w["min_temperature"])
                 if w.get("min_temperature") is not None else None

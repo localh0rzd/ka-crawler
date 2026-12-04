@@ -29,9 +29,17 @@ def alles_page_url(page: int) -> str:
     return ALLES_URL if page == 1 else f"{ALLES_URL}?page={page}"
 
 
-def thread_page_url(thread_id: str) -> str:
-    """The Thread page address; the site redirects it to `/deals/<slug>-<id>`."""
-    return f"{BASE_URL}/share-deal/{thread_id}"
+# The site ignores a wrong slug (301 to the canonical address) but answers 410, as if the Thread
+# were deleted, for `/deals/<id>` without a slug, even for a live Thread. So the slug must never be
+# empty: a Thread with no known slug is asked for with this placeholder.
+PLACEHOLDER_SLUG = "x"
+
+
+def thread_page_url(thread_id: str, slug: str | None = None) -> str:
+    """The Thread page address `/deals/<slug>-<id>`, requested directly (the `/share-deal/<id>`
+    link redirects through a third-party tracker). A wrong or placeholder slug is redirected by
+    the site to the canonical one; an empty slug is replaced, see `PLACEHOLDER_SLUG`."""
+    return f"{BASE_URL}/deals/{slug or PLACEHOLDER_SLUG}-{thread_id}"
 
 
 class FetchError(Exception):
@@ -70,12 +78,12 @@ class MdClient:
         self._sleep(self._rng.uniform(*DELAY_RANGE))
         return self.get_page(url)
 
-    def get_thread_page(self, thread_id: str) -> Page:
-        """The Thread page (`/share-deal/<id>`, the client follows the redirect to
-        `/deals/<slug>-<id>`), after a polite 2-5 s pause: the previous request, the list page
+    def get_thread_page(self, thread_id: str, slug: str | None = None) -> Page:
+        """The Thread page (`/deals/<slug>-<id>`; the client follows the site's 301 to the
+        canonical slug when `slug` is stale or unknown), after a polite 2-5 s pause: the previous request, the list page
         or another Thread page, was just before."""
         self._sleep(self._rng.uniform(*DELAY_RANGE))
-        return self.get_page(thread_page_url(thread_id))
+        return self.get_page(thread_page_url(thread_id, slug))
 
     def download(self, url: str) -> bytes:
         """Download an image (static image host, no list-page politeness needed)."""

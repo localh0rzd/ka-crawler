@@ -1,6 +1,6 @@
-"""Rule evaluation for a Watch on a Thread. Every rule but `match` needs only the list-page data
-(`passes_list_rules`); `match` reads title plus full description, which comes from the Thread
-page (`matches`)."""
+"""Rule evaluation for a Watch on a Thread. Every rule but the text part of `match` needs only
+the list-page data (`passes_list_rules`, which includes `match.price`); the text part of `match`
+reads title plus full description, which comes from the Thread page (`matches`)."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def _is_free(thread: Thread) -> bool:
 
 
 def passes_list_rules(watch: Watch, thread: Thread) -> bool:
-    """Every rule of the Watch except `match`, which needs the description. A Thread lacking the
+    """Every rule of the Watch except the text part of `match`, which needs the description. A Thread lacking the
     value a rule looks at (price, merchant, group) is excluded only by an `include` list or
     `free_only`. An Expired Thread (per the list data) never passes, so a cold Thread that is
     re-evaluated and crosses `min_temperature` after it expired is not posted."""
@@ -32,7 +32,7 @@ def passes_list_rules(watch: Watch, thread: Thread) -> bool:
         return False
     if thread.kind not in watch.types:
         return False
-    if not watch.price.contains(thread.price):
+    if watch.match.price is not None and not watch.match.price.contains(thread.price):
         return False
     if watch.min_temperature is not None and thread.temperature < watch.min_temperature:
         return False
@@ -48,7 +48,7 @@ def passes_list_rules(watch: Watch, thread: Thread) -> bool:
 
 
 def match_rule_passes(watch: Watch, thread: Thread, description: str) -> bool:
-    """The `match` rule alone, over the title plus the full description (the Thread page's, not
+    """The text part of `match` alone, over the title plus the full description (the Thread page's, not
     the list teaser)."""
     return watch.match.matches(f"{thread.title}\n{description}")
 

@@ -97,7 +97,7 @@ when it appeared and is later at 200 on `/hot` is posted then, once, if the Watc
 was already posted for a Watch is never posted again, whether it is bumped or reposted. A
 Thread the Source has never stored before and that only `/hot` shows (not `/alles`) is older than
 anything `/alles` showed, so it is recorded silently for every Watch instead of posted (this keeps
-the first `/hot` read after an upgrade from posting a day of hot Deals); a Watch with
+the first `/hot` read from posting a day of old hot Deals); a Watch with
 `backfill: true` that has never run still posts it. A Thread stored from `/alles` earlier and
 hot on `/hot` later is posted as described. Expired Threads (`isExpired` on the page) are never
 posted. After
@@ -121,7 +121,7 @@ mydealz:
       match:                   # every part optional; case-insensitive; title + full description
         any: ["sony", "bose"]
         none: ["defekt"]
-      price: {min: 10, max: 150}     # EUR; a Thread without a price is not excluded
+        price: {min: 10, max: 150}   # EUR, not below 0; a Thread without a price is not excluded
       min_temperature: 100           # only Threads with at least this many degrees
       groups:                        # group url names, e.g. from mydealz.de/gruppe/<name>
         include: ["elektronik", "gaming"]
@@ -134,16 +134,17 @@ mydealz:
       exclude_local: false           # true: skip local Threads that are not national
 ```
 
-`match` takes the same `all` / `any` / `none` / `regex` as Kleinanzeigen, here applied to the
-title plus the full description and without `price`. Without `backfill` the first
+`match` takes the same `all` / `any` / `none` / `regex` / `price` as Kleinanzeigen. The text
+parts are applied to the title plus the full description; `price` is checked against the list
+page, so it needs no Thread page request. Without `backfill` the first
 run of a Watch records the Threads that are online and posts nothing, so you only get new ones.
 
 The other fields are all optional and combine with AND; a Watch without any posts every new
 Thread of the default types (Deals and Vouchers, no Discussions). A Thread lacking the value a
 rule looks at is only excluded by `include` lists (merchant, group) and `free_only`, never by
-`price`. Group names are compared with the group url names of the Threads read so far: once at least 200 Threads are stored, a configured name that none of them had is logged as a warning (once per Watch and name per run), since it is most likely a typo. `free_only` counts a Deal with price 0 and a Voucher with price 0 as free, plus (an assumption, not yet seen in real data) a priceless Voucher worth 100 % off; a Discussion is never free. Config errors: an unknown type, a value in both `include` and `exclude` of one field, a
-`price` with `min` above `max`, an unknown key. Startup logs the rules of every Watch.
-The description is read from the Thread page (`/share-deal/<id>`), only for Threads that pass every
+`match.price`. Group names are compared with the group url names of the Threads read so far: once at least 200 Threads are stored, a configured name that none of them had is logged as a warning (once per Watch and name per run), since it is most likely a typo. `free_only` counts a Deal with price 0 and a Voucher with price 0 as free, plus (an assumption, not yet seen in real data) a priceless Voucher worth 100 % off; a Discussion is never free. Config errors: an unknown type, a value in both `include` and `exclude` of one field, a
+`match.price` with `min` above `max` or below 0, an unknown key (including a Watch-level `price`). Startup logs the rules of every Watch.
+The description is read from the Thread page (`/deals/<slug>-<id>`), only for Threads that pass every
 other rule of a Watch, at most once per Thread and cycle, with a 2-5 s pause before each request.
 A Watch that is seeding its first run silently reads no Thread page. If the Thread page cannot be
 read the Thread is not posted and not recorded, so the next cycle tries it again: a block (HTTP
@@ -234,13 +235,13 @@ mydealz:                            # optional Source section
       chat_id: 123456789            # optional; default telegram.default_chat_id
       backfill: false               # optional; true: on the first run also post matches already
                                     # online (default: record them silently)
-      match:                        # optional; same as Kleinanzeigen but without price;
+      match:                        # optional; same as Kleinanzeigen; the text parts are
                                     # applied to title + full description
         all: ["kopfhörer"]
         any: ["sony", "bose"]
         none: ["defekt"]
         regex: '\bANC\b'
-      price: {min: 10, max: 150}    # optional; EUR, min and max each optional, not below 0;
+        price: {min: 10, max: 150}  # optional; EUR, min and max each optional, not below 0;
                                     # a Thread without a price passes
       min_temperature: 100          # optional; minimum degrees. Only when some watch sets it is
                                     # /hot read each cycle, to catch Threads that get hot later
@@ -255,58 +256,6 @@ mydealz:                            # optional Source section
       free_only: false              # optional; true: only price 0 or a 100 % voucher
       exclude_local: false          # optional; true: skip local Threads that are not national
 ```
-
-### Converting an old ka-crawler config
-
-Older versions had a top-level `searches:` list and a `ka-crawler` command. `watcher` rejects
-that layout with an error that shows the new one. Convert it once: keep `telegram:` as it is
-and move `searches:` under a `kleinanzeigen:` section (one more indentation level).
-
-Before:
-
-```yaml
-telegram:
-  default_chat_id: 123456789
-searches:
-  - name: rennrad-leipzig
-    term: rennrad
-    radius_km: 10
-```
-
-After:
-
-```yaml
-telegram:
-  default_chat_id: 123456789
-kleinanzeigen:
-  searches:
-    - name: rennrad-leipzig
-      term: rennrad
-      radius_km: 10
-```
-
-### Upgrading from ka-crawler
-
-Your old SQLite state file works as it is and is migrated in place on the first start, so
-nothing is posted twice and existing posts stay hearted. Back it up first. The environment
-variables are now `WATCHER_CONFIG` and `WATCHER_DB` (formerly `KA_CRAWLER_CONFIG` and
-`KA_CRAWLER_DB`), and the config needs the new `telegram:` / `kleinanzeigen:` layout above.
-
-The state location and names changed too; unless you carry the old state over, the watcher
-starts with an empty database and sends every current match again:
-
-- **Docker compose:** the volume was renamed `ka-crawler-state` to `watcher-state`. Keep the
-  old volume: in your `compose.yaml` use `ka-crawler-state:/data` under `volumes:` (and the
-  top-level `volumes:` key), or `volumes: {watcher-state: {name: <project>_ka-crawler-state}}`.
-  Check the real name with `docker volume ls`. The service is now called `watcher` and reads
-  `.env.watcher` (rename `.env.ka-crawler`).
-- **systemd:** the state directory moved from `/var/lib/ka-crawler` to `/var/lib/watcher`.
-  Stop the old service, then
-  `sudo install -d -o watcher /var/lib/watcher && sudo mv /var/lib/ka-crawler/state.db* /var/lib/watcher/`
-  (and `chown watcher` the files), or keep the old path with `Environment=WATCHER_DB=/var/lib/ka-crawler/state.db`
-  in the unit (the unit's user must be able to write there). The unit file is now
-  `deploy/watcher.service`; the old `ka-crawler.service` must be disabled.
-- **Running by hand:** pass the old file with `--db` or `WATCHER_DB`.
 
 ### One bot for all Sources
 

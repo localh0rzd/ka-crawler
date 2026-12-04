@@ -60,8 +60,9 @@ class FakeMydealz:
     """Serves `/alles` from `threads` (or `body`) with `status`; `/alles?page=N` (N >= 2) from
     `older_pages[N - 2]` (an empty page beyond them); `/hot` (redirecting to `/trending` like the
     site) from `hot_threads` (default: the same as `threads`, so it adds nothing new); and
-    `/share-deal/<id>` (redirecting
-    to `/deals/<slug>-<id>` like the site) from `descriptions` (thread id -> description HTML;
+    `/deals/<slug>-<id>` (a slug other than the Thread's `titleSlug` is redirected with a 301 to
+    the canonical address like the site; `/deals/<id>` without a slug answers 410 like the site;
+    `/share-deal/` is not served: requesting it fails) from `descriptions` (thread id -> description HTML;
     default empty) and the Thread's current data (the one in `threads`, `older_pages` or
     `hot_threads`, or `thread_data[id]`), or `thread_body` with `thread_status` for all of them;
     a Thread id in `deleted` answers 410 with a page without Thread, like the site; records the
@@ -78,6 +79,8 @@ class FakeMydealz:
         self.deleted: set[str] = set()  # thread ids whose page answers 410
         self.thread_errors: dict[str, int] = {}  # thread id -> status to answer (no page)
         self.requests: list[httpx.Request] = []
+        self._target_ids: set[int] = set()  # ids of the requests that followed a 301
+        self._redirect_targets: set[str] = set()
         self.status = 200
         self.body: str | None = None  # serve this page instead of the built one
         self.thread_status = 200
@@ -92,8 +95,10 @@ class FakeMydealz:
 
     @property
     def thread_requests(self) -> list[httpx.Request]:
-        """The `/share-deal/<id>` requests (the redirect targets are not counted)."""
-        return [r for r in self.requests if r.url.path.startswith("/share-deal/")]
+        """The `/deals/<slug>-<id>` requests as the crawler made them (the canonical address a
+        301 led to is not counted)."""
+        return [r for r in self.requests
+                if r.url.path.startswith("/deals/") and id(r) not in self._target_ids]
 
     def _handle(self, req: httpx.Request) -> httpx.Response:
         self.requests.append(req)
@@ -111,13 +116,22 @@ class FakeMydealz:
         if path == "/trending":
             hot = self.threads if self.hot_threads is None else self.hot_threads
             return httpx.Response(self.hot_status, text=alles_page(*hot))
-        if path.startswith("/share-deal/"):
-            thread_id = path.rsplit("/", 1)[1]
-            return httpx.Response(302, headers={"location": f"/deals/deal-{thread_id}"})
+        assert not path.startswith("/share-deal/"), f"{path} redirects to a tracker, not served"
         assert path.startswith("/deals/"), path
-        thread_id = path.rsplit("-", 1)[1]
+        if path in self._redirect_targets:
+            self._redirect_targets.discard(path)  # the canonical address after a 301
+            self._target_ids.add(id(req))
+        name = path[len("/deals/"):]
+        slug, _, thread_id = name.rpartition("-")
+        if not slug:  # `/deals/<id>` or `/deals/-<id>`: the site answers 410 even for live Threads
+            return httpx.Response(410, text="<html><script>window.__INITIAL_STATE__ = {};</script>")
         if thread_id in self.deleted:
             return httpx.Response(410, text="<html><script>window.__INITIAL_STATE__ = {};</script>")
+        canonical = (self._thread(thread_id) or {}).get("titleSlug", f"deal-{thread_id}")
+        if slug != canonical:
+            target = f"/deals/{canonical}-{thread_id}"
+            self._redirect_targets.add(target)
+            return httpx.Response(301, headers={"location": target})
         if thread_id in self.thread_errors:
             return httpx.Response(self.thread_errors[thread_id], text="")
         text = (self.thread_body if self.thread_body is not None

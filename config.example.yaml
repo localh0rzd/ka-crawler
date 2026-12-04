@@ -1,7 +1,11 @@
 # watcher example configuration. Copy to config.yaml and adjust.
 # The bot token is NOT stored here: set TELEGRAM_BOT_TOKEN in the environment.
-# Config changes take effect after a restart.
-# One section per Source; a Source without a section does not run (at least one is required).
+# Changes to telegram: take effect after a restart.
+# The Source sections below (kleinanzeigen:, mydealz:) are imported ONCE into the SQLite state
+# file, on the first start with a database that has no Watches yet. After that the database is
+# the source of truth: Source sections left in this file are ignored (with a log warning on
+# every start). Back up the state file (Docker volume watcher-state) to keep your Watches.
+# A Source without a section does not run; with no section at all the process starts idle.
 
 telegram:
   default_chat_id: 123456789

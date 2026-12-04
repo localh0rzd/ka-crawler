@@ -91,13 +91,18 @@ def parse_kleinanzeigen(
     default_chat_id: int | str | None,
     admin_chat_id: int | str | None,
     bot_token: str | None,
+    require_watches: bool = True,
 ) -> Config:
     """Validate the `kleinanzeigen:` section of the config. The chats and the token belong to
-    the shared `telegram:` section; they are passed in and kept on the returned Config."""
+    the shared `telegram:` section; they are passed in and kept on the returned Config.
+    `require_watches=False` accepts an empty list (a Source whose Watches live in the database
+    and were all removed)."""
     data = mapping("kleinanzeigen", raw if raw is not None else {})
     check_keys("kleinanzeigen", data, {"searches"})
     raw_searches = data.get("searches")
-    if not isinstance(raw_searches, list) or not raw_searches:
+    if raw_searches is None and not require_watches:
+        raw_searches = []
+    if not isinstance(raw_searches, list) or (require_watches and not raw_searches):
         raise ConfigError("kleinanzeigen.searches: at least one search is required")
     searches: list[Search] = []
     names: set[str] = set()

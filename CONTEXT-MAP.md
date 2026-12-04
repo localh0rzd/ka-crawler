@@ -13,6 +13,13 @@
 One watched website (Kleinanzeigen, mydealz) and the code that polls it, matches its items and builds Posts. A Source never talks to Telegram itself.
 _Avoid_: crawler, scraper, plugin
 
+**Watch**:
+A named set of filter rules plus a target chat, belonging to one Source. On Kleinanzeigen a Watch is configured under `searches:` and may be called a "search" there; everywhere else, including the Admin chat, it is a Watch.
+_Avoid_: search (outside Kleinanzeigen), filter, alert
+
+**Admin chat**:
+The one Telegram chat that receives warnings and from which Watches and Source settings are added, edited, removed, imported and exported. Anyone in it may change them.
+
 **Orchestrator**:
 The single running process. It runs every configured Source on its own schedule and owns the one Telegram bot: sending Posts, reading hearts, editing Posts.
 

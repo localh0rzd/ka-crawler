@@ -12,11 +12,11 @@ from dataclasses import dataclass, field, replace
 import httpx
 from tgpost import AdminWarner, PostSender, TelegramError
 
-from .client import ALLES_URL, HOT_URL, FetchError, MdClient, alles_page_url, thread_page_url
+from .client import ALLES_URL, HOT_URL, FetchError, MdClient, alles_page_url
 from .config import Config, Watch
 from .detect import Verdict, classify, classify_thread_page
 from .matcher import match_rule_passes, passes_list_rules
-from .models import Thread
+from .models import Thread, thread_page_url
 from .posting import (
     GONE_PREFIX,
     EXPIRED_MARKER,

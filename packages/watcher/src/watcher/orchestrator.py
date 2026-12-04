@@ -24,7 +24,8 @@ class Orchestrator:
     """Runs every Source in its own thread on its own schedule and owns the one bot.
 
     `sleep` must return early when `stop` is set (e.g. `stop.wait`). `clock`, `sleep` and
-    `restart_pause` are injectable for tests.
+    `restart_pause` are injectable for tests. `before_prepare` runs once after the Telegram
+    check and before the state file is first opened (the one-time import of the YAML Watches).
     """
 
     def __init__(
@@ -39,6 +40,7 @@ class Orchestrator:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] | None = None,
         restart_pause: float = RESTART_PAUSE,
+        before_prepare: Callable[[], None] | None = None,
     ) -> None:
         self._sources = list(sources)
         self._token = token
@@ -49,6 +51,7 @@ class Orchestrator:
         self._clock = clock
         self._sleep: Callable[[float], None] = sleep if sleep is not None else self._wait
         self._restart_pause = restart_pause
+        self._before_prepare = before_prepare
         self._last_report: dict[str, float] = {}
         self._hub: TelegramHub | None = None
 
@@ -60,6 +63,8 @@ class Orchestrator:
         TelegramError) are raised before any thread runs."""
         chats = [use for s in self._sources for use in s.chat_uses()]
         check_telegram(self._token, chats, self._http, self._sleep)
+        if self._before_prepare is not None:
+            self._before_prepare()
         db: sqlite3.Connection | None = None
         try:
             for source in self._sources:

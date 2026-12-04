@@ -15,7 +15,7 @@ Status: design agreed 2026-12-02, not yet implemented.
   `restart: unless-stopped`). Home IPs are far less likely to be
   blocked than VPS/datacenter IPs.
 - Bot token from env var (`TELEGRAM_BOT_TOKEN`), never in the config file.
-- Config changes require a restart (no hot reload).
+- Config changes to `telegram:` require a restart (no hot reload). Watches and Source settings live in the SQLite state file (ADR 0002; imported once from the YAML Source sections), not in the file.
 - `--once` flag: run one poll cycle as a dry run, printing matches instead of sending (no token
   needed; if one is set, the startup validation below runs first).
 - **Startup validation** (`telegram_check.py`; with `--once` only if `TELEGRAM_BOT_TOKEN` is

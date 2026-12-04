@@ -1,9 +1,11 @@
-"""The one YAML config: `telegram:` (the shared bot) and one section per Source."""
+"""The one YAML config: `telegram:` (the shared bot), plus Source sections that are imported
+into the state file once (ADR 0002); after that the database is the source of truth."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +16,14 @@ from md_crawler.config import Config as MdConfig
 from md_crawler.config import parse_mydealz
 from watchconfig import ConfigError, parse_chat_id
 
-__all__ = ["ConfigError", "TOKEN_ENV", "WatcherConfig", "load_config", "parse_config"]
+from .watchstore import WATCH_KEYS, WatchStore
+
+log = logging.getLogger(__name__)
+
+__all__ = [
+    "ConfigError", "TOKEN_ENV", "SourceConfigs", "WatcherConfig", "import_pending", "load_config", "load_sources",
+    "parse_config",
+]
 
 TOKEN_ENV = "TELEGRAM_BOT_TOKEN"
 
@@ -22,6 +31,7 @@ NEW_LAYOUT = """\
 telegram:
   default_chat_id: 123456789
   admin_chat_id: 123456789
+# Source sections are optional: they are imported into the database once, on the first start
 kleinanzeigen:
   searches:
     - name: rennrad-leipzig
@@ -37,14 +47,26 @@ mydealz:
 
 @dataclass(frozen=True)
 class WatcherConfig:
-    """`bot_token` is None only for a dry run without TELEGRAM_BOT_TOKEN. Each Source section
-    that is absent is None; at least one is present."""
+    """`bot_token` is None only for a dry run without TELEGRAM_BOT_TOKEN. `sections` are the
+    Source sections found in the file, not yet validated: see `load_sources`."""
 
     bot_token: str | None
     admin_chat_id: int | str | None
     default_chat_id: int | str | None
-    kleinanzeigen: KaConfig | None
+    sections: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SourceConfigs:
+    """The Source configs a run starts with; a Source that is off, unknown or without Watches
+    is None. `ignored_yaml` names the YAML Source sections that were not used because the
+    database already holds the Watches (the Admin chat is told once, later). `pending_import`
+    is the validated YAML to store once the Telegram setup checked out (`import_pending`)."""
+
+    kleinanzeigen: KaConfig | None = None
     mydealz: MdConfig | None = None
+    ignored_yaml: tuple[str, ...] = ()
+    pending_import: Mapping[str, Any] | None = None
 
 
 def _section(where: str, value: Any) -> Mapping[str, Any]:
@@ -87,24 +109,80 @@ def parse_config(raw: Any, env: Mapping[str, str], *, require_token: bool = True
     if require_token and token is None:
         raise ConfigError(f"environment variable {TOKEN_ENV} is not set")
 
+    sections = {name: data[name] for name in WATCH_KEYS if name in data}
+    for name, section in sections.items():
+        _section(name, section)
+    return WatcherConfig(token, admin_chat, default_chat, sections)
+
+
+def _parse_sources(
+    config: WatcherConfig, sections: Mapping[str, Any], *, require_watches: bool
+) -> SourceConfigs:
+    """The one parse path for Source sections, whether they come from the file, the database
+    or (later) the Admin chat."""
     ka: KaConfig | None = None
-    if "kleinanzeigen" in data:
+    if "kleinanzeigen" in sections:
         ka = parse_kleinanzeigen(
-            data["kleinanzeigen"],
-            default_chat_id=default_chat, admin_chat_id=admin_chat, bot_token=token,
+            sections["kleinanzeigen"], default_chat_id=config.default_chat_id,
+            admin_chat_id=config.admin_chat_id, bot_token=config.bot_token,
+            require_watches=require_watches,
         )
     md: MdConfig | None = None
-    if "mydealz" in data:
+    if "mydealz" in sections:
         md = parse_mydealz(
-            data["mydealz"], default_chat_id=default_chat, admin_chat_id=admin_chat
+            sections["mydealz"], default_chat_id=config.default_chat_id,
+            admin_chat_id=config.admin_chat_id, require_watches=require_watches,
         )
-    if ka is None and md is None:
-        raise ConfigError(
-            "no Source is configured: add at least one Source section "
-            "(kleinanzeigen: or mydealz:); "
-            "the layout is:\n\n" + NEW_LAYOUT
+    return SourceConfigs(
+        ka if ka is not None and ka.searches else None,
+        md if md is not None and md.watches else None,
+    )
+
+
+def load_sources(
+    config: WatcherConfig, db_path: Path, *, read_only: bool = False
+) -> SourceConfigs:
+    """The Source configs for this run. Reads the database without creating or writing it
+    (the state file must not exist before the Telegram setup is checked). When it has no
+    Watches and no Source settings, the YAML sections are validated (a config error stops the
+    start) and come back as `pending_import`; the caller stores them with `import_pending`.
+    Afterwards the database is used and YAML sections are ignored, with a warning.
+
+    `read_only` (a dry run) never imports: without Watches in the database it simply uses the
+    YAML sections."""
+    stored = WatchStore.peek(db_path)
+    if stored is not None:
+        return _use_database(config, stored)
+    parsed = _parse_sources(config, config.sections, require_watches=True)
+    if read_only or not config.sections:
+        return parsed
+    return SourceConfigs(parsed.kleinanzeigen, parsed.mydealz, (), config.sections)
+
+
+def import_pending(configs: SourceConfigs, db_path: Path) -> None:
+    """Store the YAML sections that `load_sources` validated, in one transaction. A no-op when
+    nothing is pending."""
+    if configs.pending_import is None:
+        return
+    store = WatchStore(db_path)
+    try:
+        store.import_sections(configs.pending_import)
+    finally:
+        store.close()
+    log.info("imported the Source section(s) %s of the config file into the database",
+             ", ".join(configs.pending_import))
+
+
+def _use_database(config: WatcherConfig, stored: Mapping[str, Any]) -> SourceConfigs:
+    ignored = tuple(config.sections)
+    if ignored:
+        log.warning(
+            "ignored the Source section(s) %s of the config file: the Watches live in the "
+            "database now (they were imported on an earlier start). Remove them from the file.",
+            ", ".join(ignored),
         )
-    return WatcherConfig(token, admin_chat, default_chat, ka, md)
+    parsed = _parse_sources(config, stored, require_watches=False)
+    return SourceConfigs(parsed.kleinanzeigen, parsed.mydealz, ignored)
 
 
 def load_config(path: Path, env: Mapping[str, str], *, require_token: bool = True) -> WatcherConfig:

@@ -116,10 +116,12 @@ def _types(where: str, raw: Any) -> frozenset[ThreadType]:
 
 
 def parse_mydealz(
-    raw: Any, *, default_chat_id: int | str | None, admin_chat_id: int | str | None = None
+    raw: Any, *, default_chat_id: int | str | None, admin_chat_id: int | str | None = None,
+    require_watches: bool = True,
 ) -> Config:
     """Validate the `mydealz:` section. `default_chat_id` / `admin_chat_id` are the `telegram.`
-    ones."""
+    ones. `require_watches=False` accepts an empty list (all Watches removed from the
+    database)."""
     data = mapping("mydealz", raw if raw is not None else {})
     check_keys("mydealz", data, {"interval", "recheck_interval", "expired_watch_days", "watches"})
     interval = _interval(data["interval"]) if "interval" in data else DEFAULT_INTERVAL
@@ -132,7 +134,9 @@ def parse_mydealz(
         if "expired_watch_days" in data else DEFAULT_EXPIRED_WATCH_DAYS
     )
     raw_watches = data.get("watches")
-    if not isinstance(raw_watches, list) or not raw_watches:
+    if raw_watches is None and not require_watches:
+        raw_watches = []
+    if not isinstance(raw_watches, list) or (require_watches and not raw_watches):
         raise ConfigError("mydealz.watches: at least one watch is required")
     watches: list[Watch] = []
     names: set[str] = set()

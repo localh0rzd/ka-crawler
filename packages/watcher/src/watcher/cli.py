@@ -15,7 +15,7 @@ import httpx
 from tgpost import ChatLookupError, TelegramConfigError, check_telegram
 from watchconfig import ConfigError
 
-from .config import WatcherConfig, load_config
+from .config import SourceConfigs, WatcherConfig, import_pending, load_config, load_sources
 from .kleinanzeigen import KleinanzeigenSource
 from .logsetup import setup_logging
 from .mydealz import MydealzSource
@@ -26,13 +26,13 @@ log = logging.getLogger(__name__)
 
 
 def build_sources(
-    config: WatcherConfig, transport: httpx.BaseTransport | None
+    configs: SourceConfigs, transport: httpx.BaseTransport | None
 ) -> list[Source]:
     sources: list[Source] = []
-    if config.kleinanzeigen is not None:
-        sources.append(KleinanzeigenSource(config.kleinanzeigen, transport=transport))
-    if config.mydealz is not None:
-        sources.append(MydealzSource(config.mydealz, transport=transport))
+    if configs.kleinanzeigen is not None:
+        sources.append(KleinanzeigenSource(configs.kleinanzeigen, transport=transport))
+    if configs.mydealz is not None:
+        sources.append(MydealzSource(configs.mydealz, transport=transport))
     return sources
 
 
@@ -53,7 +53,8 @@ def main(
     parser.add_argument(
         "--once", action="store_true",
         help="dry run: one cycle of every Source (or of --source), print matches, nothing "
-             "sent, no state written; the Telegram setup is checked only if "
+             "sent, no state written; Watches come from --db, or from the config file when "
+             "the database is missing or empty; the Telegram setup is checked only if "
              "TELEGRAM_BOT_TOKEN is set",
     )
     parser.add_argument(
@@ -66,13 +67,16 @@ def main(
     setup_logging()
     try:
         config = load_config(args.config, os.environ, require_token=not args.once)
-        sources = build_sources(config, transport)
+        # the database is only read here: the one-time import of the YAML sections waits for
+        # the Telegram check (the state file must not exist before it passes)
+        configs = load_sources(config, args.db, read_only=args.once)
+        sources = build_sources(configs, transport)
         if args.source is not None:
             names = [s.name for s in sources]
             if args.source not in names:
                 raise ConfigError(
                     f"--source {args.source}: not a configured Source "
-                    f"(configured: {', '.join(names)})"
+                    f"(configured: {', '.join(names) or 'none'})"
                 )
             sources = [s for s in sources if s.name == args.source]
         if args.once:
@@ -87,6 +91,7 @@ def main(
                 Orchestrator(
                     sources, token=config.bot_token, admin_chat_id=config.admin_chat_id,
                     db_path=args.db, http=http, stop=stop,
+                    before_prepare=lambda: import_pending(configs, args.db),
                 ).run()
         finally:
             for sig, handler in old.items():

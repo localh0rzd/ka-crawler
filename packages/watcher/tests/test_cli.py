@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -68,3 +69,108 @@ def test_a_dry_run_of_the_mydealz_source_prints_matches_without_telegram(
     out = capsys.readouterr().out
     assert "[tech] MATCH Sony Kopfhörer" in out
     assert "Philips" not in out
+
+
+# ---- Watches live in the database ---------------------------------------------------------------
+
+import logging  # noqa: E402
+
+from watcher.watchstore import WatchStore  # noqa: E402
+
+MYDEALZ = (
+    "telegram:\n  default_chat_id: 1\nmydealz:\n  watches:\n"
+    "    - name: tech\n      match: {any: [sony]}\n"
+)
+
+
+class FakeOrchestrator:
+    """Stands in for the real one: records the Sources it was given, runs nothing."""
+
+    started: list[list[str]] = []
+
+    def __init__(self, sources: list, *, before_prepare: Callable[[], None], **_: object) -> None:
+        self.names = [s.name for s in sources]
+        self.before_prepare = before_prepare
+
+    def run(self) -> None:
+        self.before_prepare()  # as the real one, after the Telegram check
+        FakeOrchestrator.started.append(self.names)
+
+
+def test_a_start_imports_the_yaml_once_and_later_starts_use_the_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:T")
+    monkeypatch.setattr("watcher.cli.Orchestrator", FakeOrchestrator)
+    FakeOrchestrator.started = []
+    cfg, db = tmp_path / "c.yaml", tmp_path / "s.db"
+    cfg.write_text(MYDEALZ, encoding="utf-8")
+    assert main(["-c", str(cfg), "--db", str(db)]) == 0
+    assert WatchStore.peek(db) == {"mydealz": {"watches": [
+        {"name": "tech", "match": {"any": ["sony"]}}]}}
+    store = WatchStore(db)
+    store.set_enabled("mydealz", False)
+    store.close()
+    with caplog.at_level(logging.WARNING, logger="watcher.config"):
+        assert main(["-c", str(cfg), "--db", str(db)]) == 0
+    assert FakeOrchestrator.started == [["mydealz"], []]  # off in the database: YAML ignored
+    assert "mydealz" in caplog.text
+
+
+def test_an_invalid_section_on_the_first_start_exits_with_2_and_imports_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:T")
+    monkeypatch.setattr("watcher.cli.Orchestrator", FakeOrchestrator)
+    cfg, db = tmp_path / "c.yaml", tmp_path / "s.db"
+    cfg.write_text("telegram:\n  default_chat_id: 1\nmydealz:\n  interval: 1\n", encoding="utf-8")
+    assert main(["-c", str(cfg), "--db", str(db)]) == 2
+    assert "mydealz" in capsys.readouterr().err
+    assert WatchStore(db).is_empty()
+
+
+def test_a_start_with_telegram_only_runs_with_no_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:T")
+    monkeypatch.setattr("watcher.cli.Orchestrator", FakeOrchestrator)
+    FakeOrchestrator.started = []
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("telegram:\n  default_chat_id: 1\n", encoding="utf-8")
+    assert main(["-c", str(cfg), "--db", str(tmp_path / "s.db")]) == 0
+    assert FakeOrchestrator.started == [[]]
+
+
+def test_a_dry_run_reads_the_watches_from_the_database_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+):
+    from md_crawler.testing import FakeMydealz, thread_json
+
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    site = FakeMydealz()
+    site.threads = [thread_json(1, "Sony Kopfhörer"), thread_json(2, "Bose Kopfhörer")]
+    cfg, db = tmp_path / "c.yaml", tmp_path / "s.db"
+    cfg.write_text("telegram:\n  default_chat_id: 1\n", encoding="utf-8")  # no Source section
+    store = WatchStore(db)
+    store.import_sections({"mydealz": {"watches": [{"name": "audio", "match": {"any": ["bose"]}}]}})
+    store.close()
+    before = db.read_bytes()
+    assert main(["--once", "-c", str(cfg), "--db", str(db)], transport=site.transport) == 0
+    out = capsys.readouterr().out
+    assert "[audio] MATCH Bose Kopfhörer" in out and "Sony" not in out
+    assert db.read_bytes() == before
+
+
+def test_a_dry_run_without_a_database_uses_the_yaml_and_creates_no_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+):
+    from md_crawler.testing import FakeMydealz, thread_json
+
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    site = FakeMydealz()
+    site.threads = [thread_json(1, "Sony Kopfhörer")]
+    cfg, db = tmp_path / "c.yaml", tmp_path / "s.db"
+    cfg.write_text(MYDEALZ, encoding="utf-8")
+    assert main(["--once", "-c", str(cfg), "--db", str(db)], transport=site.transport) == 0
+    assert "[tech] MATCH Sony Kopfhörer" in capsys.readouterr().out
+    assert not db.exists()

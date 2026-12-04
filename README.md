@@ -43,9 +43,13 @@ config file.
 cp config.example.yaml config.yaml
 ```
 
-Edit `config.yaml`. It has a `telegram:` section for the one bot all Sources share and one
-section per Source; a Source without a section does not run, and at least one section is
-required. Put your chat id into `telegram.default_chat_id` and `telegram.admin_chat_id` (the
+Edit `config.yaml`. It has a `telegram:` section for the one bot all Sources share and, for the
+first start, one section per Source. **The Source sections are imported into the SQLite state
+file once**, on the first start with a database that has no Watches yet; from then on the
+database holds the Watches and Source settings, and any Source section left in `config.yaml` is
+ignored (with a warning in the log on every start). Only `telegram:` is read from the file on
+every start. A Source without a section does not run; with no section at all the process
+starts and does nothing yet. Put your chat id into `telegram.default_chat_id` and `telegram.admin_chat_id` (the
 admin chat gets warnings when a Source is blocked, the site layout changes or a Source crashes,
 at most once per hour per Source), and define your searches under `kleinanzeigen:`:
 
@@ -189,7 +193,8 @@ once per hour for the mydealz Source (without an admin chat it is only logged):
 
 Every key the config accepts, with its default. Keys marked *required* must be present (within
 a Source section that you use); everything else may be left out. Unknown keys stop the program
-at startup. The bot token is never in the file: set `TELEGRAM_BOT_TOKEN` in the environment.
+at startup. The Source sections are only read on the first start, to be imported into the
+database (see above). The bot token is never in the file: set `TELEGRAM_BOT_TOKEN` in the environment.
 
 ```yaml
 telegram:                           # required
@@ -198,7 +203,7 @@ telegram:                           # required
   admin_chat_id: 123456789          # optional; gets block / layout / crash warnings (max hourly
                                     # per Source). Without it warnings are only logged
 
-kleinanzeigen:                      # optional Source section (at least one Source is required)
+kleinanzeigen:                      # optional Source section, imported once into the database
   searches:                         # required, at least one
     - name: rennrad-leipzig         # required, unique; used in logs and state
       term: rennrad                 # required; the search term
@@ -329,8 +334,14 @@ posts in the channel. `--once` (dry run) sends nothing and needs no token: with
 the Telegram setup was not checked.
 
 See `config.example.yaml` for all options. Invalid values (unknown city, bad radius, broken
-regex, missing fields or token) stop the program at startup with a clear error. Config changes
-take effect after a restart.
+regex, missing fields or token) stop the program at startup with a clear error. A change to
+`telegram:` takes effect after a restart. Watches and Source settings are not read from the
+file after the first start: they live in the state file, so **back up the state file** (the
+`watcher-state` volume with Docker, `/var/lib/watcher/state.db` with systemd) along with
+`config.yaml`.
+
+`--once` (dry run) reads the Watches from the database (`--db`, read-only), or from the config
+file when the database is missing or has no Watches yet.
 
 **First run:** a new search silently marks all listings currently online as seen, so you are
 not flooded. You only get messages for listings that appear afterwards, unless the search has
@@ -410,7 +421,7 @@ chmod 600 .env.watcher
 ```
 
 `compose.yaml` mounts `./config.yaml` read-only, keeps the SQLite state in the named volume
-`watcher-state`, reads the token from `.env.watcher` and restarts the container
+`watcher-state` (which now also holds your Watches and Source settings: back it up), reads the token from `.env.watcher` and restarts the container
 automatically (`restart: unless-stopped`), including after a reboot.
 
 Try your filters first with a dry run. It runs one cycle against the live site and prints the
@@ -431,10 +442,10 @@ docker compose logs -f        # one summary line per search per cycle
 Common operations:
 
 ```sh
-docker compose restart                 # after editing config.yaml
+docker compose restart                 # after editing telegram: in config.yaml
 docker compose up -d --build           # after updating the code (git pull)
 docker compose down                    # stop (state volume is kept)
-docker compose down -v                 # stop and forget all seen listings
+docker compose down -v                 # stop and forget all seen listings AND all Watches
 ```
 
 The image runs as a non-root user. Inside the container `WATCHER_CONFIG=/config/config.yaml`
@@ -487,7 +498,7 @@ Common operations:
 
 ```sh
 journalctl -u watcher -f                       # follow the logs
-sudo systemctl restart watcher                 # after editing /etc/watcher/config.yaml
+sudo systemctl restart watcher                 # after editing telegram: in /etc/watcher/config.yaml
 sudo systemctl stop watcher                    # stop
 ```
 
@@ -553,8 +564,8 @@ uv run mypy            # strict
 The repo is a [uv](https://docs.astral.sh/uv/) workspace with five packages; the root
 `pyproject.toml` holds the shared dev tooling config.
 
-- `packages/watcher/` is the program: the `watcher` command, the config (`telegram:` plus one
-  section per Source), the Source interface and the Orchestrator that runs one thread per
+- `packages/watcher/` is the program: the `watcher` command, the config (`telegram:`; Source sections are
+  imported once into the database, `watchstore.py`), the Source interface and the Orchestrator that runs one thread per
   Source and owns the one bot (all Telegram calls are serialised and paced together).
 - `packages/ka_crawler/` is the Kleinanzeigen Source (a library, no command of its own): search
   and listing parsing, matching, the cycle and the SQLite state of searches and listings. It turns a listing into a

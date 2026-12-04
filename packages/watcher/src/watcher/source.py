@@ -51,7 +51,16 @@ class Forget:
     watch: str
 
 
-Change = Reseed | Forget
+@dataclass(frozen=True)
+class PostCurrent:
+    """Post what is online now and has no Post yet, at the Watch's next cycle, through the
+    normal send path (the "Post current matches" button; ticket 09). Doing it twice is the
+    same as doing it once."""
+
+    watch: str
+
+
+Change = Reseed | Forget | PostCurrent
 """A one-shot instruction to a running Source, on top of the new section it reloads. Add new
 kinds here (a rename, "post current matches") and handle them in the sessions' `apply_changes`."""
 

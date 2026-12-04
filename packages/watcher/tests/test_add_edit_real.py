@@ -207,3 +207,28 @@ def test_a_filter_change_does_not_judge_the_seen_items_again(world: Any, db: Pat
         time.sleep(0.3)
     assert posts(world) == [] and len(world.listing_requests()) == n
     assert stored(db)["kleinanzeigen"]["searches"][0]["match"] == {"any": ["carbon"]}
+
+
+def test_the_button_posts_the_current_matches_once_through_the_normal_send_path(
+    world: Any, db: Path
+):
+    from watcher.adminchat import encode_callback, watch_token
+
+    ads = [("no_photos", "unbenutzt"), ("private_vb", "unbenutzt")]
+    for name, text in ads:
+        world.add_listing(name, ka_world.with_description(ka_world.listing_html(name), text))
+    with Real(world, db) as r:
+        wait_until(lambda: r.seeded("rad"))
+        r.say("/edit rad\nname: rad\nterm: rennrad\nlocation_id: 4233\nradius_km: 10\n"
+              "match:\n  all: [unbenutzt]\n")
+        assert posts(world) == []
+        data = encode_callback("postnow", "kleinanzeigen", watch_token("rad"))
+        world.press(ADMIN, data, query_id="1")
+        world.press(ADMIN, data, query_id="2")  # twice
+        wait_until(lambda: len([p for p in posts(world) if p.method == "sendMessage"]) == 2)
+        time.sleep(0.3)
+        world.press(ADMIN, data, query_id="3")  # and again later
+        wait_until(lambda: len(world.sent and [q for q in world.sent
+                                               if q.method == "answerCallbackQuery"]) == 3)
+        time.sleep(0.3)
+    assert len([p for p in posts(world) if p.method == "sendMessage"]) == 2

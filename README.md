@@ -524,6 +524,8 @@ a few seconds, independent of how often the Sources poll.
 | `/edit <name>` | Replies with the Watch's current YAML. Send `/edit <name>` followed by the complete changed YAML (or as an attached `.yaml` file) to save it; the same checks as `/add`. The name cannot be changed. Changing the filters (`match`, `private_only`, `chat_id`, ...) applies to new items only. Changing what is fetched (Kleinanzeigen `term`, `location`, `location_id`, `radius_km`, `categories`) seeds the Watch again silently, like a first run; Hearted Posts are kept and still re-checked. If the name exists in both Sources: `/edit <source> <name>`. |
 | `/export` | Sends `watcher-config.yaml`: every Source section with its settings and Watches, in the config file layout. This is the **backup**: paste it into a config file or import it again unchanged. |
 
+The reply to `/add` (without `backfill`) and to `/edit` carries a **Post current matches** button. Pressing it makes the Watch's next cycle post the matches currently online that have no Post yet, through the normal send path (Kleinanzeigen: the pages a seeding reads; mydealz: page 1 of `/alles`, plus `/hot` when `min_temperature` is set). Items already posted are not posted again, and pressing it twice does not post twice. The request is kept in memory only, so a restart of the process before that cycle drops it.
+
 Example:
 
 ```

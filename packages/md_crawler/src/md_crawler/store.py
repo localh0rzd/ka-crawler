@@ -136,6 +136,13 @@ class Store:
             (watch_name, thread_id),
         ).fetchone() is not None
 
+    def posted(self, watch_name: str, thread_id: str) -> bool:
+        """The Watch has sent a Post for this Thread."""
+        return self._db.execute(
+            "SELECT 1 FROM md_thread_watch WHERE watch_name = ? AND thread_id = ? "
+            "AND notified = 1", (watch_name, thread_id),
+        ).fetchone() is not None
+
     def record(self, watch_name: str, thread_id: str, *, matched: bool, notified: bool) -> None:
         """`matched`: the Thread passed the Watch's list-page rules (so the decision is final,
         see `handled`); `notified`: it was posted."""

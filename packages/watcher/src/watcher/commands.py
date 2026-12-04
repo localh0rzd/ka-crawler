@@ -19,7 +19,7 @@ from .adminchat import (
     watch_token,
     watch_yaml,
 )
-from .source import Reseed
+from .source import PostCurrent, Reseed
 from .watchstore import FETCH_KEYS, WATCH_KEYS
 
 EXPORT_FILENAME = "watcher-config.yaml"
@@ -163,7 +163,8 @@ def build_dispatcher() -> Dispatcher:
         ctx.say(f"Added '{name}'. {_when(ctx, source)}\nIt starts like a first run: "
                 + ("it posts the current matches (backfill)." if watch.get("backfill")
                    else "the current items are only recorded, nothing is posted for them.")
-                + _result(lines))
+                + _result(lines),
+                buttons=[] if watch.get("backfill") else [_post_button(source, name)])
 
     @d.command("edit", "change a Watch: /edit <name>, then send the changed YAML")
     def _edit(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
@@ -203,9 +204,29 @@ def build_dispatcher() -> Dispatcher:
         what = (f"{', '.join(fetch)} changed, so '{name}' is seeded again silently, like a first "
                 "run: what is online now is recorded without a Post." if fetch else
                 "Items already seen are not judged again; the new rules apply to new items.")
-        ctx.say(f"Changed '{name}'. {_when(ctx, source)}\n{what}{_result(lines)}")
+        ctx.say(f"Changed '{name}'. {_when(ctx, source)}\n{what}{_result(lines)}",
+                buttons=[_post_button(source, name)])
+
+    @d.callback("postnow")
+    def _post_now(ctx: AdminContext, args: Sequence[str]) -> None:
+        source, token = args
+        watch = find_watch(ctx.store.all_sections(), source, token)
+        ctx.answer()
+        if watch is None:
+            ctx.say("That Watch no longer exists.")
+        elif not ctx.control.is_running(source):
+            ctx.say(f"{SOURCE_TITLES.get(source, source)} is not running; switch it on in "
+                    "/list and press the button again.")
+        else:
+            ctx.control.changed(source, PostCurrent(watch["name"]))  # pressing twice is one
+            ctx.say(f"'{watch['name']}' posts the matches that are online now and have no Post "
+                    "yet at its next cycle.")
 
     return d
+
+
+def _post_button(source: str, name: str) -> list[tuple[str, str]]:
+    return [("Post current matches", encode_callback("postnow", source, watch_token(name)))]
 
 
 def _watches(ctx: AdminContext, source: str) -> list[Mapping[str, Any]]:

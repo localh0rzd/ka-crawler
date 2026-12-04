@@ -23,7 +23,7 @@ from ka_crawler.store import Store
 from tgpost import ChatUse
 from watchconfig import ConfigError
 
-from .source import Change, Heart, Reseed, SourceContext, SourceSession
+from .source import Change, Heart, PostCurrent, Reseed, SourceContext, SourceSession
 
 log = logging.getLogger(__name__)
 
@@ -146,6 +146,9 @@ class _Session:
         for change in changes:
             if isinstance(change, Reseed):
                 self._reseed(change.watch)
+            elif isinstance(change, PostCurrent):
+                self._state.post_current.add(change.watch)
+                self._wake(change.watch)
             else:
                 log.warning("kleinanzeigen: %r is not supported yet", change)
 

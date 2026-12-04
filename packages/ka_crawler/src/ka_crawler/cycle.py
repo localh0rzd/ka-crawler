@@ -55,6 +55,7 @@ class RuntimeState:
     searches: dict[str, SearchState] = field(default_factory=dict)
     last_warning: dict[str, float] = field(default_factory=dict)
     quiet: set[str] = field(default_factory=set)  # seed these searches silently, `backfill` or not
+    post_current: set[str] = field(default_factory=set)  # post the current matches that have no Post
 
     def for_search(self, name: str) -> SearchState:
         return self.searches.setdefault(name, SearchState())
@@ -216,6 +217,7 @@ class _Runner:
             if page.no_results:
                 self.store.mark_seeded(search.name)
                 self.state.quiet.discard(search.name)
+                self.state.post_current.discard(search.name)  # nothing online to post
                 return True
             self.warn(
                 "layout",
@@ -227,7 +229,10 @@ class _Runner:
 
         stubs = list(page.stubs)
         seeding = not self.dry_run and not self.store.is_seeded(search.name)
-        if seeding:
+        # "Post current matches": read what a seeding reads, judge every listing that has no
+        # Post yet (whatever was decided before), through the normal send path
+        forced = not self.dry_run and search.name in self.state.post_current
+        if seeding or forced:
             for n in range(2, SEED_PAGES + 1):
                 more = parse_search_page(self.ka.get_page(search_url(search, n)))
                 if not more.stubs:
@@ -238,7 +243,7 @@ class _Runner:
             self._read_until_known(search, page.stubs, stubs, report)
         report.seen = len(stubs)
 
-        if seeding and (not search.backfill or search.name in self.state.quiet):
+        if seeding and not forced and (not search.backfill or search.name in self.state.quiet):
             for stub in stubs:
                 if self.store.get(search.name, stub.ad_id) is None:  # a Hearted listing keeps its record
                     self.store.save(
@@ -256,7 +261,7 @@ class _Runner:
             if self.should_stop():
                 break
             try:
-                if not self._handle(search, stub, report, fetched):
+                if not self._handle(search, stub, report, fetched, force=forced):
                     ok = False
                     break
             except FetchError as exc:
@@ -265,6 +270,8 @@ class _Runner:
         if seeding:
             self.store.mark_seeded(search.name)
             self.state.quiet.discard(search.name)
+        if forced and ok and not self.should_stop():
+            self.state.post_current.discard(search.name)  # an interrupted pass stays pending
         return ok
 
     def _tail_is_known(self, search: Search, page_stubs: Sequence[ListingStub]) -> bool:
@@ -310,9 +317,11 @@ class _Runner:
 
     def _handle(
         self, search: Search, stub: ListingStub, report: SearchReport,
-        fetched: set[str] | None = None,
+        fetched: set[str] | None = None, *, force: bool = False,
     ) -> bool:
-        """Process one stub. Returns False when the search should stop (Telegram down)."""
+        """Process one stub. Returns False when the search should stop (Telegram down).
+        `force`: judge it again even if the teaser (or the description) is unchanged; what
+        has a Post stays as it is."""
         teaser_hash = _hash(stub.title, stub.teaser)
         rec = self.store.get(search.name, stub.ad_id)
         if rec is not None and rec.watched and not self.dry_run:
@@ -331,12 +340,12 @@ class _Runner:
         if rec is not None:
             if rec.notified:
                 return True
-            if rec.matched is not True and rec.teaser_hash == teaser_hash:
+            if rec.matched is not True and rec.teaser_hash == teaser_hash and not force:
                 return True
         listing = self._fetch(stub.url)
         report.opened += 1
         desc_hash = _hash(listing.title, listing.description, listing.price_text)
-        if rec is not None and rec.matched is False and rec.desc_hash == desc_hash:
+        if rec is not None and rec.matched is False and rec.desc_hash == desc_hash and not force:
             self._save(search, stub.ad_id, teaser_hash, desc_hash, False, False)
             return True  # only the teaser moved: title, description and price are as before
         is_match = matches(search, listing)

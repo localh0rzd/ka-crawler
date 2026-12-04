@@ -879,3 +879,39 @@ def test_a_reseeded_watch_records_what_is_online_silently_and_never_reposts(
     cycle(site, store, poster, watch(backfill=True))
     [_, new] = tg.sent  # only what appears afterwards
     assert new.media[0]["caption"].endswith("/deals/deal-3-3")
+
+
+def test_post_current_posts_the_matches_without_a_post_once(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    site.threads = [thread_json(2), thread_json(1)]
+    state = MdState()
+    cfg = Config((watch(),))
+
+    def run() -> None:
+        run_cycle(cfg, store, site.client, poster=poster, sleep=FakeClock().sleep, state=state)
+
+    run()
+    assert tg.sent == []  # seeded silently
+    state.post_current.add("all")
+    run()
+    assert len(tg.sent) == 2 and not state.post_current
+    state.post_current.add("all")  # pressed again
+    run()
+    assert len(tg.sent) == 2
+
+
+def test_post_current_stays_pending_after_a_failed_send(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    site.threads = [thread_json(1)]
+    state = MdState()
+    cfg = Config((watch(),))
+    run_cycle(cfg, store, site.client, poster=poster, sleep=FakeClock().sleep, state=state)
+    state.post_current.add("all")
+    tg.tg_script = lambda req, n: httpx.Response(400, json={"ok": False, "description": "no"})
+    run_cycle(cfg, store, site.client, poster=poster, sleep=FakeClock().sleep, state=state)
+    assert "all" in state.post_current
+    tg.tg_script = lambda req, n: None
+    run_cycle(cfg, store, site.client, poster=poster, sleep=FakeClock().sleep, state=state)
+    assert len(tg.sent) == 1 and not state.post_current

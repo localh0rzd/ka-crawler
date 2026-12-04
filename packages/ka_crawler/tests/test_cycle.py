@@ -1668,3 +1668,59 @@ def test_two_threads_share_one_client_one_request_at_a_time():
     for t in threads:
         t.join()
     assert not overlapped
+
+
+# ---- "Post current matches" -------------------------------------------------------------------
+def _post_now_world() -> World:
+    w = World()
+    w.set_search(item("no_photos"), item("private_vb"))
+    w.add_listing("no_photos", with_description(listing_html("no_photos"), "unbenutzt"))
+    w.add_listing("private_vb", with_description(listing_html("private_vb"), "unbenutzt"))
+    return w
+
+
+def test_post_current_posts_the_matches_that_have_no_post_once(store: Store, clock: FakeClock):
+    w = _post_now_world()
+    cfg = make_config(make_search(match={"all": ["unbenutzt"]}))
+    state = RuntimeState()
+    cycle(w, clock, store, cfg, state=state)  # the first run records them silently
+    assert w.nothing_sent()
+    state.post_current.add("rad")
+    state.for_search("rad").next_due = 0
+    cycle(w, clock, store, cfg, state=state)
+    assert len([r for r in w.sent if r.method == "sendMessage"]) == 2
+    assert "rad" not in state.post_current
+    # pressing again: what has a Post is not posted again
+    state.post_current.add("rad")
+    state.for_search("rad").next_due = 0
+    cycle(w, clock, store, cfg, state=state)
+    assert len([r for r in w.sent if r.method == "sendMessage"]) == 2
+
+
+def test_post_current_judges_by_the_new_rule_what_was_turned_down_before(
+    store: Store, clock: FakeClock
+):
+    w = _post_now_world()
+    state = RuntimeState()
+    cycle(w, clock, store, make_config(make_search(match={"all": ["nichtda"]})), state=state)
+    state.for_search("rad").next_due = 0
+    cycle(w, clock, store, make_config(make_search(match={"all": ["nichtda"]})), state=state)
+    assert w.nothing_sent()  # judged and turned down
+    cfg = make_config(make_search(match={"all": ["unbenutzt"]}))  # the edited rule
+    state.post_current.add("rad")
+    state.for_search("rad").next_due = 0
+    cycle(w, clock, store, cfg, state=state)
+    assert len([r for r in w.sent if r.method == "sendMessage"]) == 2
+
+
+def test_an_interrupted_post_current_stays_pending(store: Store, clock: FakeClock):
+    w = _post_now_world()
+    cfg = make_config(make_search(match={"all": ["unbenutzt"]}))
+    state = RuntimeState()
+    cycle(w, clock, store, cfg, state=state)
+    state.post_current.add("rad")
+    state.for_search("rad").next_due = 0
+    w.search_status = 429
+    cycle(w, clock, store, cfg, state=state)
+    assert "rad" in state.post_current
+    assert [r for r in w.sent if str(r.chat_id) == str(CHAT)] == []  # (the admin got a warning)

@@ -4,8 +4,8 @@
 
 **Blocked by:** 05
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: matches without a Post are posted once; already-posted items are not posted again; pressing twice does not double-post
-- [ ] README: the button
-- [ ] No deprecated libraries or APIs
+- [x] Tests: matches without a Post are posted once; already-posted items are not posted again; pressing twice does not double-post
+- [x] README: the button
+- [x] No deprecated libraries or APIs

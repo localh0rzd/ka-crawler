@@ -19,7 +19,7 @@ from md_crawler.store import Store
 from tgpost import ChatUse
 from watchconfig import ConfigError
 
-from .source import Change, Heart, Reseed, SourceContext, SourceSession
+from .source import Change, Heart, PostCurrent, Reseed, SourceContext, SourceSession
 
 log = logging.getLogger(__name__)
 
@@ -130,6 +130,9 @@ class _Session:
             if isinstance(change, Reseed):
                 self._store.reseed(change.watch)  # the next poll records the Threads silently
                 self._schedule.state.quiet.add(change.watch)
+                self._wake()
+            elif isinstance(change, PostCurrent):
+                self._schedule.state.post_current.add(change.watch)
                 self._wake()
             else:
                 log.warning("mydealz: %r is not supported yet", change)

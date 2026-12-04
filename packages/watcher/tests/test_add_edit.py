@@ -350,3 +350,61 @@ def test_the_database_is_unchanged_when_the_listener_is_asked_twice_the_same(
         wait_until(lambda: len(texts(tg)) == 2)
     assert names(db) == ["tech", "tv", "gpu"] and "already" in texts(tg)[1]
     assert not by_method(tg, "answerCallbackQuery")
+
+
+# ---- "Post current matches" ------------------------------------------------------------------
+def post_button(db: Path, tg: FakeTelegram, message: str, live: FakeSource) -> str:
+    """Run `message`, give back the callback data of its "Post current matches" button."""
+    from .test_admin import buttons
+
+    with Running([live], tg, db, source_builder=Sources()):  # type: ignore[list-item]
+        tg.message(ADMIN, message)
+        wait_until(lambda: bool(texts(tg)))
+    [(label, data)] = buttons(by_method(tg, "sendMessage")[-1])
+    assert label == "Post current matches"
+    return data
+
+
+def test_add_and_edit_offer_the_button_but_an_add_with_backfill_does_not(
+    tg: FakeTelegram, db: Path
+):
+    post_button(db, tg, f"/add mydealz\n{GPU}", FakeSource("mydealz"))
+    tg.sent.clear()
+    post_button(db, tg, "/edit tech\nname: tech\nmatch:\n  any: [lg]\n", FakeSource("mydealz"))
+    tg.sent.clear()
+    with Running([], tg, db, source_builder=Sources()):
+        tg.message(ADMIN, "/add mydealz\nname: gpu2\nbackfill: true\n")
+        wait_until(lambda: bool(texts(tg)))
+    req = by_method(tg, "sendMessage")[-1]
+    assert "added" in texts(tg)[-1].lower()
+    assert req.json is not None and "reply_markup" not in req.json
+
+
+def test_the_button_hands_the_watch_to_the_source_and_twice_is_once(tg: FakeTelegram, db: Path):
+    from watcher.source import PostCurrent
+
+    src = FakeSource("mydealz")
+    sources = Sources()
+    sources.made["mydealz"] = src
+    with Running([src], tg, db, source_builder=sources) as run:  # type: ignore[list-item]
+        tg.message(ADMIN, f"/add mydealz\n{GPU}")
+        wait_until(lambda: bool(texts(tg)))
+        from .test_admin import buttons
+
+        [(_, data)] = buttons(by_method(tg, "sendMessage")[0])
+        tg.press(ADMIN, data, query_id="a")
+        tg.press(ADMIN, data, query_id="b")
+        wait_until(lambda: len(by_method(tg, "answerCallbackQuery")) == 2)
+        wait_until(lambda: any(PostCurrent("gpu") in c for _, c in src.applied))
+    assert "next cycle" in texts(tg)[-1]
+    assert len(data.encode()) <= 64
+
+
+def test_the_button_of_a_source_that_is_not_running_says_so(tg: FakeTelegram, db: Path):
+    from watcher.adminchat import encode_callback, watch_token
+
+    with Running([], tg, db, source_builder=Sources()):
+        tg.press(ADMIN, encode_callback("postnow", "mydealz", watch_token("tech")))
+        tg.press(ADMIN, encode_callback("postnow", "mydealz", watch_token("gone")))
+        wait_until(lambda: len(texts(tg)) == 2)
+    assert "not running" in texts(tg)[0] and "no longer exists" in texts(tg)[1]

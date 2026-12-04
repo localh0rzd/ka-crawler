@@ -62,6 +62,7 @@ class MdState:
     recheck_failures: int = 0  # consecutive blocked re-check passes (a clean poll must not reset it)
     last_warning: dict[str, float] = field(default_factory=dict)
     quiet: set[str] = field(default_factory=set)  # seed these Watches silently, `backfill` or not
+    post_current: set[str] = field(default_factory=set)  # post the current matches that have no Post
 
 
 @dataclass
@@ -183,9 +184,17 @@ def run_cycle(
     backfilling = {w.name for w in config.watches
                    if w.backfill and w.name not in quiet and not store.is_seeded(w.name)}
     pages = _ThreadPages(client, report, state, warner, failures_before, blocked)
+    # "Post current matches": these Watches judge every Thread online that has no Post yet,
+    # whatever they decided before, and never record silently
+    forced = set() if dry_run else {w.name for w in config.watches if w.name in state.post_current}
     for thread in ordered:
         store.save_thread(thread)
         for watch in config.watches:
+            if watch.name in forced:
+                if store.posted(watch.name, thread.thread_id):
+                    continue
+                _decide(watch, thread, store, poster, False, dry_run, out, report, pages)
+                continue
             if store.handled(watch.name, thread.thread_id):
                 continue
             silent = watch.name in quiet or (
@@ -194,6 +203,10 @@ def run_cycle(
     for watch in config.watches:
         store.mark_seeded(watch.name)
         state.quiet.discard(watch.name)
+    if forced and report.retry_after is None and report.seen > 0 and not any(
+        e.startswith("telegram:") for e in report.errors
+    ):
+        state.post_current -= forced  # done; after a block or a failed send it stays pending
     if not dry_run:
         _warn_unknown_groups(config, store)
     log.info(report.line())

@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 from md_crawler.client import MdClient
 from md_crawler.config import Config
-from md_crawler.cycle import run_cycle
+from md_crawler.cycle import MdState, run_cycle
 from md_crawler.posting import SOURCE, chat_uses
 from md_crawler.store import Store
 from tgpost import ChatUse
@@ -26,6 +26,7 @@ JITTER = 0.2  # each wait is the interval +-20 %
 @dataclass
 class _Schedule:
     next_due: float = 0.0  # survives a restart of the session
+    state: MdState = field(default_factory=MdState)  # block back-off, warning times: ditto
     rng: random.Random = field(default_factory=random.Random)
 
 
@@ -88,12 +89,18 @@ class _Session:
 
     def poll(self) -> None:
         cfg = self._config
+        retry_after: float | None = None
         try:
-            run_cycle(cfg, self._store, self._http, poster=self._ctx.telegram)
-        finally:  # whatever happened, the next poll is one (jittered) interval away
-            self._schedule.next_due = self._ctx.clock() + cfg.interval * self._schedule.rng.uniform(
-                1 - JITTER, 1 + JITTER
-            )
+            retry_after = run_cycle(
+                cfg, self._store, self._http, poster=self._ctx.telegram,
+                state=self._schedule.state, clock=self._ctx.clock,
+            ).retry_after
+        finally:  # whatever happened, the next poll is one (jittered) interval away,
+            # or the block back-off away when the site refused us
+            wait = cfg.interval * self._schedule.rng.uniform(1 - JITTER, 1 + JITTER)
+            if retry_after is not None:
+                wait = max(wait, retry_after)
+            self._schedule.next_due = self._ctx.clock() + wait
 
     def recheck(self) -> None:
         """Nothing yet (Hearted Threads: later ticket)."""

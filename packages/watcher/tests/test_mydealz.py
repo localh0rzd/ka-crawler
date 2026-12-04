@@ -9,7 +9,7 @@ import pytest
 
 from md_crawler.config import Config, Watch
 from md_crawler.testing import FakeMydealz, thread_json
-from tgpost import Post, PostKey
+from tgpost import Post, PostKey, backoff_delay
 from tgpost.testing import FakeClock
 
 from watcher.mydealz import MydealzSource
@@ -19,13 +19,19 @@ from watcher.source import SourceContext
 class RecordingTelegram:
     def __init__(self) -> None:
         self.posts: list[tuple[int | str, PostKey, Post]] = []
+        self.warnings: list[tuple[int | str, str]] = []
+
+    def send_warning(self, chat_id: int | str, text: str) -> None:
+        self.warnings.append((chat_id, text))
 
     def send_post(self, chat_id, key, post, on_progress=lambda p: None):  # type: ignore[no-untyped-def]
         self.posts.append((chat_id, key, post))
 
 
 def make(tmp_path: Path, site: FakeMydealz, *, interval: float = 100.0):
-    source = MydealzSource(Config((Watch("w", 5),), interval), transport=site.transport)
+    source = MydealzSource(
+        Config((Watch("w", 5),), interval, admin_chat_id=99), transport=site.transport
+    )
     clock, tg = FakeClock(), RecordingTelegram()
     source.prepare(tmp_path / "s.db", clock.sleep)
     ctx = SourceContext(tmp_path / "s.db", tg, clock, clock.sleep, lambda: False)  # type: ignore[arg-type]
@@ -90,4 +96,35 @@ def test_startup_logs_the_rules_of_every_watch(tmp_path: Path, caplog: pytest.Lo
         source, session, *_ = make(tmp_path, site)
     assert "mydealz watch w: types=deal,voucher" in caplog.text
     session.close()
+    source.close()
+
+
+def test_a_block_pushes_the_next_poll_out_exponentially_and_warns_the_admin_once(tmp_path: Path):
+    site = FakeMydealz()
+    site.status = 429
+    source, session, clock, tg = make(tmp_path, site, interval=100.0)
+    session.poll()
+    assert session.due_at() - clock() == backoff_delay(1)
+    session.poll()
+    assert session.due_at() - clock() == backoff_delay(2)
+    [(chat, text)] = tg.warnings
+    assert chat == 99 and "mydealz" in text
+    site.status, site.threads = 200, [thread_json(1)]
+    session.poll()  # back to normal: the interval again
+    assert session.due_at() - clock() <= 120
+    session.close()
+    source.close()
+
+
+def test_the_backoff_survives_a_restart_of_the_session(tmp_path: Path):
+    site = FakeMydealz()
+    site.status = 429
+    source, session, clock, tg = make(tmp_path, site)
+    session.poll()
+    session.close()
+    session2 = source.open(SourceContext(tmp_path / "s.db", tg, clock, clock.sleep, lambda: False))  # type: ignore[arg-type]
+    assert session2.due_at() - clock() == backoff_delay(1)
+    session2.poll()
+    assert session2.due_at() - clock() == backoff_delay(2)
+    session2.close()
     source.close()

@@ -83,7 +83,7 @@ MD = {"interval": 90, "watches": [{"name": "tech", "match": {"any": ["Sony"]}, "
 def test_a_mydealz_section_is_parsed_and_alone_is_enough():
     c = parse_config(cfg(mydealz=MD), ENV)
     assert c.kleinanzeigen is None and c.mydealz is not None
-    assert c.mydealz.interval == 90.0
+    assert c.mydealz.interval == 90.0 and c.mydealz.admin_chat_id == 2  # warnings go to the admin
     [w] = c.mydealz.watches
     assert (w.name, w.chat_id, w.backfill) == ("tech", 1, True)  # chat: telegram.default_chat_id
 

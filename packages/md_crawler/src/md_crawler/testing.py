@@ -39,12 +39,13 @@ def alles_page(*threads: dict[str, Any]) -> str:
 
 
 class FakeMydealz:
-    """Serves `/alles` from `threads`; records the requests."""
+    """Serves `/alles` from `threads` (or `body`) with `status`; records the requests."""
 
     def __init__(self) -> None:
         self.threads: list[dict[str, Any]] = []
         self.requests: list[httpx.Request] = []
         self.status = 200
+        self.body: str | None = None  # serve this page instead of the built one
         self.transport = httpx.MockTransport(self._handle)
         self.client = httpx.Client(transport=self.transport)
 
@@ -52,4 +53,5 @@ class FakeMydealz:
         self.requests.append(req)
         assert req.url.host == "www.mydealz.de", req.url
         assert req.url.path == "/alles"
-        return httpx.Response(self.status, text=alles_page(*self.threads))
+        text = self.body if self.body is not None else alles_page(*self.threads)
+        return httpx.Response(self.status, text=text)

@@ -9,6 +9,10 @@ from tgpost import PostKey
 import httpx
 from tgpost.testing import TOKEN, FakeTelegram, TgRequest
 
+from md_crawler.config import Config, Watch
+from md_crawler.testing import FakeMydealz
+
+from watcher.mydealz import MydealzSource
 from watcher.orchestrator import Orchestrator
 
 from watcher.testing import FakeSession, FakeSource, post_once, wait_until
@@ -182,3 +186,22 @@ def test_a_failing_session_close_does_not_mask_the_crash(tg: FakeTelegram, db: P
     warnings = [r for r in tg.sent if r.method == "sendMessage" and r.chat_id == ADMIN]
     assert len(warnings) == 1 and "boom" in warnings[0].text
     assert "close failed" not in warnings[0].text
+
+
+def test_a_blocked_mydealz_backs_off_alone_while_kleinanzeigen_keeps_polling(
+    tg: FakeTelegram, db: Path
+):
+    site = FakeMydealz()
+    site.status = 429
+    mydealz = MydealzSource(
+        Config((Watch("w", CHAT),), interval=0.005, admin_chat_id=ADMIN),
+        transport=site.transport,
+    )
+    kleinanzeigen = FakeSource("kleinanzeigen")
+    with Running([kleinanzeigen, mydealz], tg, db):  # type: ignore[list-item]
+        wait_until(lambda: len(site.requests) >= 1)
+        wait_until(lambda: kleinanzeigen.polls >= 20)  # keeps its own schedule meanwhile
+        wait_until(lambda: any(r.chat_id == ADMIN for r in tg.sent))
+    assert len(site.requests) == 1  # backed off for minutes: no second request
+    warnings = [r.text for r in tg.sent if r.chat_id == ADMIN]
+    assert len(warnings) == 1 and "mydealz" in warnings[0] and "kleinanzeigen" not in warnings[0]

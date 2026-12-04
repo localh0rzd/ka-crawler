@@ -121,6 +121,19 @@ rule looks at is only excluded by `include` lists (merchant, group) and `free_on
 Tune a Watch against the live site with `watcher --once --source mydealz` (prints matches, sends
 nothing, writes no state).
 
+**Warnings to the admin chat (`telegram.admin_chat_id`).** mydealz is judged on its own, so a
+problem there never slows Kleinanzeigen down and the other way round. Each kind is sent at most
+once per hour for the mydealz Source (without an admin chat it is only logged):
+
+- `mydealz: the site appears to block requests (HTTP 403 from <url>). Backing off.` (or `HTTP 429`,
+  or `challenge page`): HTTP 403/429, or a bot-protection page (e.g. "Just a moment...") instead of
+  the Threads. mydealz then backs off exponentially (5 min, 10 min, 20 min, ... up to 6 h) and
+  resets after the first normal page. The reCAPTCHA sitekey every normal mydealz page carries does
+  not count as a challenge.
+- `mydealz: /alles loaded but yielded no Threads. The site layout probably changed.`: the page
+  loaded but the parser found no Thread in it. mydealz keeps polling at its normal interval.
+- `mydealz: stopped with <Error>: <message>. Restarting in 60 s.`: the Source thread crashed.
+
 ### Converting an old ka-crawler config
 
 Older versions had a top-level `searches:` list and a `ka-crawler` command. `watcher` rejects

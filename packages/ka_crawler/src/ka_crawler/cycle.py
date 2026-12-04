@@ -9,7 +9,14 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 import httpx
-from tgpost import DiscussionAccessError, PostSender, Poster, TelegramError
+from tgpost import (
+    AdminWarner,
+    backoff_delay,
+    DiscussionAccessError,
+    PostSender,
+    Poster,
+    TelegramError,
+)
 
 from .client import Blocked, FetchError, KaClient, ListingGone, search_url
 from .config import Config, Search
@@ -30,9 +37,6 @@ log = logging.getLogger(__name__)
 
 POLL_INTERVAL = 300.0
 JITTER = 0.3
-BACKOFF_BASE = 300.0
-BACKOFF_MAX = 6 * 3600.0
-WARNING_INTERVAL = 3600.0
 SEED_PAGES = 3
 MAX_PAGES = 5  # result pages a normal poll reads while it has not reached a known listing
 
@@ -71,10 +75,6 @@ class SearchReport:
 
 def _hash(*parts: str) -> str:
     return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()
-
-
-def backoff_delay(failures: int) -> float:
-    return float(min(BACKOFF_BASE * 2 ** (failures - 1), BACKOFF_MAX))
 
 
 def _next_poll(clock: Callable[[], float], rng: random.Random) -> float:
@@ -173,25 +173,10 @@ class _Runner:
         self.should_stop = should_stop
 
     def warn(self, kind: str, text: str) -> None:
-        now = self.clock()
-        last = self.state.last_warning.get(kind)
-        if last is not None and now - last < WARNING_INTERVAL:
-            return
-        if self.dry_run:
-            self.state.last_warning[kind] = now
-            self.out(f"WARNING: {text}")
-            return
-        if self.poster is None or self.config.admin_chat_id is None:
-            self.state.last_warning[kind] = now
-            log.warning("no admin chat configured; warning not sent: %s", text)
-            return
-        try:
-            self.poster.send_warning(self.config.admin_chat_id, text)
-        except TelegramError as exc:
-            # not recorded: a failed send must not silence the warning for an hour
-            log.error("could not send admin warning: %s", exc)
-            return
-        self.state.last_warning[kind] = now
+        AdminWarner(
+            self.poster, self.config.admin_chat_id, self.clock, self.state.last_warning,
+            dry_run=self.dry_run, out=self.out,
+        ).warn(kind, text)
 
     def poll_reactions(self, read: Callable[[], None]) -> None:
         try:

@@ -3,6 +3,7 @@ fake Telegram, asserting which Posts go out."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import logging
@@ -12,10 +13,11 @@ import httpx
 import pytest
 from watchconfig import IncludeExclude, MatchRule, PriceRange
 from tgpost import Poster
-from tgpost.testing import FakeTelegram
+from tgpost import backoff_delay
+from tgpost.testing import FakeClock, FakeTelegram
 
 from md_crawler.config import Config, Watch
-from md_crawler.cycle import GROUP_CHECK_MIN_THREADS, run_cycle
+from md_crawler.cycle import GROUP_CHECK_MIN_THREADS, MdState, run_cycle
 from md_crawler.store import Store
 
 from md_crawler.testing import CHAT, FakeMydealz, thread_json
@@ -285,3 +287,113 @@ def test_group_names_are_not_checked_on_a_fresh_install(
     with caplog.at_level(logging.WARNING, logger="md_crawler.cycle"):
         cycle(site, store, poster, watch("g", rules={"groups": IncludeExclude(include=("typo",))}))
     assert caplog.records == []
+
+
+# ---- blocks and layout changes ------------------------------------------------------------
+
+ADMIN = 99
+
+
+def failing_cycle(site: FakeMydealz, store: Store, poster: Poster, state: MdState, clock: FakeClock):
+    return run_cycle(Config((watch(),), admin_chat_id=ADMIN), store, site.client, poster=poster,
+                     state=state, clock=clock)
+
+
+def admin_texts(tg: FakeTelegram) -> list[str]:
+    return [r.text for r in tg.sent if r.chat_id == ADMIN]
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_a_blocked_response_backs_off_and_warns_the_admin_naming_the_source(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram, status: int
+):
+    site.status = status
+    state, clock = MdState(), FakeClock()
+    report = failing_cycle(site, store, poster, state, clock)
+    assert report.blocked and report.retry_after == backoff_delay(1)
+    [text] = admin_texts(tg)
+    assert "mydealz" in text and "block" in text and str(status) in text
+
+
+def test_a_challenge_page_is_a_block(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram,
+    fixture_text: Callable[[str], str],
+):
+    site.body = fixture_text("challenge.html")  # derived, see the fixture's comment
+    report = failing_cycle(site, store, poster, MdState(), FakeClock())
+    assert report.blocked and len(admin_texts(tg)) == 1
+
+
+def test_the_normal_alles_page_is_not_blocked_and_warns_nobody(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram,
+    fixture_text: Callable[[str], str],
+):
+    site.body = fixture_text("alles.html")  # carries a reCAPTCHA sitekey, as every page does
+    report = failing_cycle(site, store, poster, MdState(), FakeClock())
+    assert not report.blocked and not report.layout_changed and report.seen == 30
+    assert admin_texts(tg) == []
+
+
+def test_repeated_blocks_back_off_exponentially_and_warn_at_most_hourly_then_again(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    site.status = 429
+    state, clock = MdState(), FakeClock()
+    delays = [failing_cycle(site, store, poster, state, clock).retry_after for _ in range(3)]
+    assert delays == [backoff_delay(1), backoff_delay(2), backoff_delay(3)]
+    assert len(admin_texts(tg)) == 1
+    clock.sleep(3601)
+    failing_cycle(site, store, poster, state, clock)
+    assert len(admin_texts(tg)) == 2
+
+
+def test_a_good_page_resets_the_backoff(
+    site: FakeMydealz, store: Store, poster: Poster
+):
+    state, clock = MdState(), FakeClock()
+    site.status = 429
+    failing_cycle(site, store, poster, state, clock)
+    failing_cycle(site, store, poster, state, clock)
+    site.status = 200
+    site.threads = [thread_json(1)]
+    ok = failing_cycle(site, store, poster, state, clock)
+    assert ok.retry_after is None and state.failures == 0
+    site.status = 429
+    assert failing_cycle(site, store, poster, state, clock).retry_after == backoff_delay(1)
+
+
+def test_a_page_without_threads_is_a_layout_change_warned_hourly_and_not_backed_off(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram,
+    fixture_text: Callable[[str], str],
+):
+    site.body = fixture_text("alles_layout_broken.html")  # derived from alles.html
+    state, clock = MdState(), FakeClock()
+    first = failing_cycle(site, store, poster, state, clock)
+    failing_cycle(site, store, poster, state, clock)
+    assert first.layout_changed and not first.blocked and first.retry_after is None
+    [text] = admin_texts(tg)
+    assert "mydealz" in text and "layout" in text
+    clock.sleep(3601)
+    failing_cycle(site, store, poster, state, clock)
+    assert len(admin_texts(tg)) == 2
+
+
+def test_blocked_and_layout_warnings_are_separate_kinds(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram,
+    fixture_text: Callable[[str], str],
+):
+    state, clock = MdState(), FakeClock()
+    site.status = 429
+    failing_cycle(site, store, poster, state, clock)
+    site.status, site.body = 200, fixture_text("alles_layout_broken.html")
+    failing_cycle(site, store, poster, state, clock)
+    assert len(admin_texts(tg)) == 2
+
+
+def test_other_http_errors_are_not_a_block(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    site.status = 500
+    report = failing_cycle(site, store, poster, MdState(), FakeClock())
+    assert not report.blocked and report.retry_after is None and report.errors
+    assert admin_texts(tg) == []

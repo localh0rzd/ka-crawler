@@ -95,7 +95,9 @@ def parse_config(raw: Any, env: Mapping[str, str], *, require_token: bool = True
         )
     md: MdConfig | None = None
     if "mydealz" in data:
-        md = parse_mydealz(data["mydealz"], default_chat_id=default_chat)
+        md = parse_mydealz(
+            data["mydealz"], default_chat_id=default_chat, admin_chat_id=admin_chat
+        )
     if ka is None and md is None:
         raise ConfigError(
             "no Source is configured: add at least one Source section "

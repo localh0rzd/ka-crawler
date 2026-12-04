@@ -66,6 +66,7 @@ class Watch:
 class Config:
     watches: tuple[Watch, ...]
     interval: float = DEFAULT_INTERVAL
+    admin_chat_id: int | str | None = None  # gets the warnings about blocks and layout changes
 
 
 def _interval(value: Any) -> float:
@@ -96,8 +97,11 @@ def _types(where: str, raw: Any) -> frozenset[ThreadType]:
     return frozenset(t for t in chosen if t is not None)
 
 
-def parse_mydealz(raw: Any, *, default_chat_id: int | str | None) -> Config:
-    """Validate the `mydealz:` section. `default_chat_id` is `telegram.default_chat_id`."""
+def parse_mydealz(
+    raw: Any, *, default_chat_id: int | str | None, admin_chat_id: int | str | None = None
+) -> Config:
+    """Validate the `mydealz:` section. `default_chat_id` / `admin_chat_id` are the `telegram.`
+    ones."""
     data = mapping("mydealz", raw if raw is not None else {})
     check_keys("mydealz", data, {"interval", "watches"})
     interval = _interval(data["interval"]) if "interval" in data else DEFAULT_INTERVAL
@@ -141,4 +145,4 @@ def parse_mydealz(raw: Any, *, default_chat_id: int | str | None) -> Config:
             free_only=flag(f"{where}.free_only", w.get("free_only", False)),
             exclude_local=flag(f"{where}.exclude_local", w.get("exclude_local", False)),
         ))
-    return Config(tuple(watches), interval)
+    return Config(tuple(watches), interval, admin_chat_id)

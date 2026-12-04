@@ -6,6 +6,7 @@ import logging
 
 import httpx
 
+from .detect import BLOCK_STATUSES
 from .models import BASE_URL
 
 log = logging.getLogger(__name__)
@@ -22,6 +23,10 @@ class FetchError(Exception):
     """A page could not be fetched (HTTP error status, network failure)."""
 
 
+class Blocked(FetchError):
+    """The site refused the request (HTTP 403/429)."""
+
+
 class MdClient:
     def __init__(self, http: httpx.Client) -> None:
         self._http = http
@@ -32,6 +37,8 @@ class MdClient:
             resp = self._http.get(url, headers=HEADERS)
         except httpx.HTTPError as exc:
             raise FetchError(f"{url}: {exc}") from exc
+        if resp.status_code in BLOCK_STATUSES:
+            raise Blocked(f"HTTP {resp.status_code} from {url}")
         if resp.status_code != 200:
             raise FetchError(f"HTTP {resp.status_code} from {url}")
         return resp.text

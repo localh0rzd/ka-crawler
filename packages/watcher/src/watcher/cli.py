@@ -13,8 +13,9 @@ from pathlib import Path
 
 import httpx
 from tgpost import ChatLookupError, TelegramConfigError, check_telegram
+from watchconfig import ConfigError
 
-from .config import ConfigError, WatcherConfig, load_config
+from .config import WatcherConfig, load_config
 from .kleinanzeigen import KleinanzeigenSource
 from .logsetup import setup_logging
 from .mydealz import MydealzSource

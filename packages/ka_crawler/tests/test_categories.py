@@ -11,7 +11,8 @@ import pytest
 
 from ka_crawler.categories import resolve_categories, resolve_search_categories
 from ka_crawler.client import KaClient, search_url
-from ka_crawler.config import Categories, Config, ConfigError
+from ka_crawler.config import Categories, Config
+from watchconfig import ConfigError
 from ka_crawler.cycle import SearchReport, run_cycle
 from ka_crawler.parser import ParseError, category_of_url, parse_category_tree
 from ka_crawler.posting import post_key

@@ -17,14 +17,13 @@ import yaml
 
 from ka_crawler.config import (
     Config,
-    ConfigError,
     MatchRule,
     Search,
-    parse_chat_id,
     parse_kleinanzeigen,
 )
 from ka_crawler.store import Store
 from tgpost.testing import TOKEN, FakeClock, FakeTelegram, TgRequest
+from watchconfig import ConfigError, parse_chat_id
 
 FIXTURES = Path(__file__).parent / "fixtures"
 CHAT = 111

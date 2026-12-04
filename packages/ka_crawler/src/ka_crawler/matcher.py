@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .config import MatchRule, Search
+from .config import Search
 from .models import Listing
 from .parser import category_of_url
 
@@ -12,15 +12,8 @@ def matches(search: Search, listing: Listing, *, check_category: bool = True) ->
         return False
     if check_category and not search.categories.allows(category_of_url(listing.url)):
         return False
-    rule: MatchRule = search.match
-    haystack = f"{listing.title}\n{listing.description}".casefold()
-    if any(term.casefold() not in haystack for term in rule.all):
-        return False
-    if rule.any and not any(term.casefold() in haystack for term in rule.any):
-        return False
-    if any(term.casefold() in haystack for term in rule.none):
-        return False
-    if rule.regex is not None and rule.regex.search(f"{listing.title}\n{listing.description}") is None:
+    rule = search.match
+    if not rule.matches(f"{listing.title}\n{listing.description}"):
         return False
     if rule.price is not None and listing.price_amount is not None:
         if rule.price.min is not None and listing.price_amount < rule.price.min:

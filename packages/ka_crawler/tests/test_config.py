@@ -7,7 +7,8 @@ import httpx
 import pytest
 
 from ka_crawler.client import KaClient
-from ka_crawler.config import Config, ConfigError
+from ka_crawler.config import Config
+from watchconfig import ConfigError
 from ka_crawler.location import resolve_locations
 
 from .conftest import World, load_config, parse_config

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from ka_crawler.config import ConfigError
+from watchconfig import ConfigError
 
 from md_crawler.config import DEFAULT_INTERVAL, parse_mydealz
 

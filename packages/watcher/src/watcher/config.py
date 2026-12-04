@@ -9,9 +9,10 @@ from typing import Any
 
 import yaml
 from ka_crawler.config import Config as KaConfig
-from ka_crawler.config import ConfigError, parse_chat_id, parse_kleinanzeigen
+from ka_crawler.config import parse_kleinanzeigen
 from md_crawler.config import Config as MdConfig
 from md_crawler.config import parse_mydealz
+from watchconfig import ConfigError, parse_chat_id
 
 __all__ = ["ConfigError", "TOKEN_ENV", "WatcherConfig", "load_config", "parse_config"]
 

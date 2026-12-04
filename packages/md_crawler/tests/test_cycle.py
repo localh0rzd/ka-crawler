@@ -9,7 +9,7 @@ import re
 
 import httpx
 import pytest
-from ka_crawler.config import MatchRule
+from watchconfig import MatchRule
 from tgpost import Poster
 from tgpost.testing import FakeTelegram
 

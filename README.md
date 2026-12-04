@@ -348,7 +348,7 @@ Requirements: Python 3.12 or newer with `venv`
 
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install ./packages/tgpost ./packages/ka_crawler ./packages/watcher
+.venv/bin/pip install ./packages/tgpost ./packages/watchconfig ./packages/ka_crawler ./packages/md_crawler ./packages/watcher
 export TELEGRAM_BOT_TOKEN='123456789:AA...'
 
 # dry run: one cycle, prints matches, sends nothing, writes no state
@@ -368,7 +368,7 @@ Run from the repository root:
 sudo useradd --system --home-dir /opt/watcher --shell /usr/sbin/nologin watcher
 sudo mkdir -p /opt/watcher /etc/watcher
 sudo python3 -m venv /opt/watcher/.venv
-sudo /opt/watcher/.venv/bin/pip install ./packages/tgpost ./packages/ka_crawler ./packages/watcher
+sudo /opt/watcher/.venv/bin/pip install ./packages/tgpost ./packages/watchconfig ./packages/ka_crawler ./packages/md_crawler ./packages/watcher
 
 sudo cp config.yaml /etc/watcher/config.yaml
 echo 'TELEGRAM_BOT_TOKEN=123456789:AA...' | sudo tee /etc/watcher/env > /dev/null
@@ -391,7 +391,7 @@ sudo systemctl stop watcher                    # stop
 ```
 
 pip copies the code into the venv, so the checkout is not needed at runtime. To update: pull
-the new version in the checkout, run `sudo /opt/watcher/.venv/bin/pip install ./packages/tgpost ./packages/ka_crawler ./packages/watcher`
+the new version in the checkout, run `sudo /opt/watcher/.venv/bin/pip install ./packages/tgpost ./packages/watchconfig ./packages/ka_crawler ./packages/md_crawler ./packages/watcher`
 from the repository root again and restart the service.
 
 ## How it behaves
@@ -449,7 +449,7 @@ uv run pytest          # Deprecation(Pending)Warnings fail the run (see pyprojec
 uv run mypy            # strict
 ```
 
-The repo is a [uv](https://docs.astral.sh/uv/) workspace with four packages; the root
+The repo is a [uv](https://docs.astral.sh/uv/) workspace with five packages; the root
 `pyproject.toml` holds the shared dev tooling config.
 
 - `packages/watcher/` is the program: the `watcher` command, the config (`telegram:` plus one
@@ -462,6 +462,9 @@ The repo is a [uv](https://docs.astral.sh/uv/) workspace with four packages; the
   `/alles` (`ThreadMainListItemNormalizer` JSON), keeps its state tables (`md_*`) in the state
   database and turns a Thread into a `Post`. Tests use pages saved from the live site in
   `packages/md_crawler/tests/fixtures/`.
+- `packages/watchconfig/` holds the Watch config both Sources share: `ConfigError`, chat id
+  parsing, the validation helpers and the text match rule (`all` / `any` / `none` / `regex`, with
+  `MatchRule.matches`). Sources depend on it, never on each other.
 - `packages/tgpost/` holds all Telegram code and knows nothing about Kleinanzeigen: sending
   Posts (albums, text, comments mode), the Message map (which Telegram messages belong to which
   Post), heart reactions, edits, deletes, the per-Post send progress, and the startup check.

@@ -6,8 +6,10 @@ import dataclasses
 import logging
 from urllib.parse import quote
 
+from watchconfig import ConfigError
+
 from .client import Blocked, FetchError, KaClient
-from .config import Config, ConfigError
+from .config import Config
 from .models import BASE_URL
 
 log = logging.getLogger(__name__)

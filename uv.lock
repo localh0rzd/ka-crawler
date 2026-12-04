@@ -12,6 +12,7 @@ members = [
     "ka-crawler-workspace",
     "md-crawler",
     "tgpost",
+    "watchconfig",
     "watcher",
 ]
 
@@ -173,6 +174,7 @@ dependencies = [
     { name = "httpx" },
     { name = "selectolax" },
     { name = "tgpost" },
+    { name = "watchconfig" },
 ]
 
 [package.metadata]
@@ -180,6 +182,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "selectolax", specifier = ">=1.0" },
     { name = "tgpost", editable = "packages/tgpost" },
+    { name = "watchconfig", editable = "packages/watchconfig" },
 ]
 
 [[package]]
@@ -317,17 +320,17 @@ version = "0.1.0"
 source = { editable = "packages/md_crawler" }
 dependencies = [
     { name = "httpx" },
-    { name = "ka-crawler" },
     { name = "selectolax" },
     { name = "tgpost" },
+    { name = "watchconfig" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
-    { name = "ka-crawler", editable = "packages/ka_crawler" },
     { name = "selectolax", specifier = ">=1.0" },
     { name = "tgpost", editable = "packages/tgpost" },
+    { name = "watchconfig", editable = "packages/watchconfig" },
 ]
 
 [[package]]
@@ -601,6 +604,11 @@ wheels = [
 ]
 
 [[package]]
+name = "watchconfig"
+version = "0.1.0"
+source = { editable = "packages/watchconfig" }
+
+[[package]]
 name = "watcher"
 version = "0.1.0"
 source = { editable = "packages/watcher" }
@@ -610,6 +618,7 @@ dependencies = [
     { name = "md-crawler" },
     { name = "pyyaml" },
     { name = "tgpost" },
+    { name = "watchconfig" },
 ]
 
 [package.metadata]
@@ -619,4 +628,5 @@ requires-dist = [
     { name = "md-crawler", editable = "packages/md_crawler" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "tgpost", editable = "packages/tgpost" },
+    { name = "watchconfig", editable = "packages/watchconfig" },
 ]

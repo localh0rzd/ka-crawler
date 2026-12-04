@@ -5,8 +5,10 @@ from __future__ import annotations
 import dataclasses
 import logging
 
+from watchconfig import ConfigError
+
 from .client import Blocked, FetchError, KaClient
-from .config import Categories, Config, ConfigError
+from .config import Categories, Config
 from .models import BASE_URL, Category
 from .parser import ParseError, parse_category_tree
 

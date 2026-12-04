@@ -9,12 +9,14 @@ description = "Kleinanzeigen search watcher with Telegram notifications"
 requires-python = ">=3.12"
 dependencies = [
     "tgpost",
+    "watchconfig",
     "httpx>=0.28",
     "selectolax>=1.0",
 ]
 
 [tool.uv.sources]
 tgpost = { workspace = true }
+watchconfig = { workspace = true }
 
 [tool.setuptools.packages.find]
 where = ["src"]

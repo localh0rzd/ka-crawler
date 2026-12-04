@@ -660,13 +660,39 @@ def test_a_reposted_thread_already_posted_for_a_watch_is_not_posted_again(
     assert posted_ids(tg) == ["1", "2"]
 
 
-def test_a_thread_new_on_hot_only_is_posted_like_any_new_thread(
+def test_a_thread_never_seen_before_that_only_hot_shows_is_recorded_silently(
     site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
 ):
+    # a store from before `/hot` was read: the first `/hot` must not flood the chat with old Deals
     seed(site, store, poster)
-    site.hot_threads = [thread_json(7, temperature=500)]
+    site.hot_threads = [thread_json(i, temperature=500) for i in range(500, 510)]
+    report = cycle(site, store, poster)
+    assert tg.sent == [] and report.posted == 0 and site.thread_requests == []
+    site.threads = [thread_json(7), thread_json(100)]  # a new Thread on /alles is posted
     cycle(site, store, poster)
     assert posted_ids(tg) == ["7"]
+
+
+def test_a_backfill_watch_that_never_ran_posts_hot_threads_too(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    site.threads = [thread_json(1)]
+    site.hot_threads = [thread_json(2, temperature=500)]
+    cycle(site, store, poster, watch(backfill=True))
+    assert sorted(posted_ids(tg)) == ["1", "2"]
+
+
+def test_a_thread_stored_from_alles_and_hot_later_is_still_posted_by_min_temperature(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    w = watch(**HOT)
+    seed(site, store, poster, w)
+    site.threads = [thread_json(1, temperature=10), thread_json(100)]
+    cycle(site, store, poster, w)  # story 26: stored from /alles, so it is no `/hot` newcomer
+    site.threads = [thread_json(2), thread_json(100)]
+    site.hot_threads = [thread_json(1, temperature=200)]
+    cycle(site, store, poster, w)
+    assert posted_ids(tg) == ["1"]
 
 
 def test_a_thread_on_alles_and_hot_is_evaluated_and_fetched_once(
@@ -760,4 +786,58 @@ def test_a_failing_hot_page_is_reported_and_the_rest_of_the_cycle_goes_on(
     site.hot_status = 500
     report = cycle(site, store, poster)
     assert report.errors and report.retry_after is None
+    assert posted_ids(tg) == ["1"]
+
+
+def test_a_persistent_block_on_hot_backs_off_exponentially(
+    site: FakeMydealz, store: Store, poster: Poster
+):
+    seed(site, store, poster)
+    site.hot_status = 429
+    state, clock = MdState(), FakeClock()
+    delays = [failing_cycle(site, store, poster, state, clock).retry_after for _ in range(4)]
+    assert delays == [backoff_delay(n) for n in (1, 2, 3, 4)]
+
+
+def test_a_persistent_block_on_an_older_alles_page_backs_off_exponentially(
+    site: FakeMydealz, store: Store, poster: Poster
+):
+    seed(site, store, poster)
+    site.older_status = {2: 429}
+    state, clock = MdState(), FakeClock()
+    delays = []
+    for i in range(3):  # no known Thread on page 1 (only new ones): pages down, blocked
+        site.threads = [thread_json(10 * i + 2), thread_json(10 * i + 1)]
+        delays.append(failing_cycle(site, store, poster, state, clock).retry_after)
+    assert delays == [backoff_delay(n) for n in (1, 2, 3)]
+
+
+def test_a_block_on_hot_followed_by_a_clean_cycle_starts_over(
+    site: FakeMydealz, store: Store, poster: Poster
+):
+    seed(site, store, poster)
+    state, clock = MdState(), FakeClock()
+    site.hot_status = 429
+    failing_cycle(site, store, poster, state, clock)
+    failing_cycle(site, store, poster, state, clock)
+    site.hot_status = 200
+    assert failing_cycle(site, store, poster, state, clock).retry_after is None
+    assert state.failures == 0
+    site.hot_status = 429
+    assert failing_cycle(site, store, poster, state, clock).retry_after == backoff_delay(1)
+
+
+def test_an_expired_thread_that_gets_hot_later_is_not_posted(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    w = watch(**HOT)
+    seed(site, store, poster, w)
+    site.threads = [thread_json(1, temperature=10), thread_json(100)]
+    cycle(site, store, poster, w)
+    site.threads = [thread_json(2), thread_json(100)]
+    site.hot_threads = [thread_json(1, temperature=300, isExpired=True)]
+    cycle(site, store, poster, w)
+    assert tg.sent == []
+    site.hot_threads = [thread_json(1, temperature=300)]  # reactivated: it counts again
+    cycle(site, store, poster, w)
     assert posted_ids(tg) == ["1"]

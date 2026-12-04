@@ -40,9 +40,17 @@ def alles_page(*threads: dict[str, Any]) -> str:
 
 
 def thread_page(description_html: str = "", thread: dict[str, Any] | None = None) -> str:
-    """A Thread page: the Thread's own data (`thread`, as on a list page) and its description sit
-    where the live site has them."""
+    """A Thread page: the Thread's own data (`thread`, given as the list JSON) and its description
+    sit where the live site has them. Like the live page it has no `mainGroup`: the group is the
+    `isDefault` entry of `groups`."""
     detail = {**(thread or {}), "threadDetails": {"preparedHtmlDescription": description_html}}
+    group = detail.pop("mainGroup", None)  # a Thread page has no `mainGroup`, only `groups`
+    if group:
+        detail["groups"] = [
+            {**group, "isDefault": True, "isDiscussion": False},
+            {"threadGroupName": "Sonstiges", "threadGroupUrlName": "sonstiges",
+             "isDefault": False, "isDiscussion": False},
+        ]
     state = {"threadDetail": detail}
     script = f"window.__INITIAL_STATE__ = {json.dumps(state)};"
     return f"<html><body><script>{script}</script></body></html>"

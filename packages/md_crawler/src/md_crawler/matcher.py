@@ -26,7 +26,10 @@ def _is_free(thread: Thread) -> bool:
 def passes_list_rules(watch: Watch, thread: Thread) -> bool:
     """Every rule of the Watch except `match`, which needs the description. A Thread lacking the
     value a rule looks at (price, merchant, group) is excluded only by an `include` list or
-    `free_only`."""
+    `free_only`. An Expired Thread (per the list data) never passes, so a cold Thread that is
+    re-evaluated and crosses `min_temperature` after it expired is not posted."""
+    if thread.is_expired:
+        return False
     if thread.kind not in watch.types:
         return False
     if not watch.price.contains(thread.price):

@@ -45,11 +45,24 @@ def _image(value: Any) -> ImageRef | None:
     return ImageRef(str(img["path"]), str(img["name"]))
 
 
+def _main_group(raw: dict[str, Any]) -> dict[str, Any]:
+    """The Thread's main group: `mainGroup` on a list page; on a Thread page, which has no such
+    key, the entry of `groups` marked `isDefault`."""
+    main = _mapping(raw.get("mainGroup"))
+    if main:
+        return main
+    groups = raw.get("groups")
+    for entry in groups if isinstance(groups, list) else ():
+        if isinstance(entry, dict) and entry.get("isDefault"):
+            return entry
+    return {}
+
+
 def _thread(raw: dict[str, Any]) -> Thread:
     try:
         shipping = _mapping(raw.get("shipping"))
         merchant = _mapping(raw.get("merchant"))
-        group = _mapping(raw.get("mainGroup"))
+        group = _main_group(raw)
         deleted_at = raw.get("deletedAt")
         return Thread(
             thread_id=str(raw["threadId"]),

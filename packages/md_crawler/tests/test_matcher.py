@@ -176,3 +176,8 @@ def test_match_runs_over_title_plus_description(thread: Thread):
 def test_passes_list_rules_ignores_the_match_rule_but_not_the_other_rules(thread: Thread):
     assert passes_list_rules(watch(match=MatchRule(all=("steht nirgends",))), thread)
     assert not passes_list_rules(watch(price=PriceRange(max=10)), thread)
+
+
+def test_an_expired_thread_is_never_a_match(thread: Thread):
+    assert matches(watch(), thread)
+    assert not matches(watch(), replace(thread, is_expired=True))

@@ -94,7 +94,13 @@ Thread is judged against each Watch again whenever it is seen and that Watch has
 (or recorded it silently, or turned it down on the `match` rule), so a Thread that was at 10 degrees
 when it appeared and is later at 200 on `/hot` is posted then, once, if the Watch has
 `min_temperature: 100`; the same goes for a price that changes. A Thread that
-was already posted for a Watch is never posted again, whether it is bumped or reposted. After
+was already posted for a Watch is never posted again, whether it is bumped or reposted. A
+Thread the Source has never stored before and that only `/hot` shows (not `/alles`) is older than
+anything `/alles` showed, so it is recorded silently for every Watch instead of posted (this keeps
+the first `/hot` read after an upgrade from posting a day of hot Deals); a Watch with
+`backfill: true` that has never run still posts it. A Thread stored from `/alles` earlier and
+hot on `/hot` later is posted as described. Expired Threads (`isExpired` on the page) are never
+posted. After
 downtime (the process was stopped, or the site unreachable) page 1 of `/alles` may hold no
 Thread the Source has seen before. It then reads page 2, 3, ... of `/alles` (2-5 s apart) until a
 page holds a known Thread, at most 5 pages per cycle, and posts what it found oldest first. If 5

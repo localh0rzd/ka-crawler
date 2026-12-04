@@ -4,6 +4,7 @@ asserting which Posts are edited, marked or replied to (spec stories 32-39)."""
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
@@ -16,7 +17,7 @@ from tgpost.testing import TOKEN, FakeClock, FakeTelegram, TgRequest
 from watchconfig import MatchRule
 
 from md_crawler.config import Config, Watch
-from md_crawler.cycle import RECHECK_LIMIT, MdState, RecheckReport, run_cycle, run_recheck
+from md_crawler.cycle import RECHECK_LIMIT, backoff_delay, MdState, RecheckReport, run_cycle, run_recheck
 from md_crawler.posting import post_key
 from md_crawler.store import Store
 from md_crawler.testing import CHAT, FakeMydealz, thread_json
@@ -104,6 +105,30 @@ def test_a_changed_title_and_price_edit_the_caption_in_place(
     assert edit.method == "editMessageCaption"
     assert caption(edit).startswith("Neuer Titel\n9,99 €") and report.checked == 1
     assert len(site.thread_requests) == 1
+
+
+def test_nothing_is_edited_when_the_realistic_thread_page_is_unchanged(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram, wall: Wall
+):
+    # the page has no `mainGroup` (as on the live site): the group must survive the re-check
+    cfg = config()
+    post_threads(site, store, poster, cfg, 1)
+    n = len(tg.sent)
+    report = recheck(site, store, poster, cfg, wall)
+    assert report.checked == 1 and after(tg, n) == []
+
+
+def test_a_page_without_any_default_group_keeps_the_group_of_the_list_page(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram, wall: Wall
+):
+    cfg = config()
+    post_threads(site, store, poster, cfg, 1)
+    n = len(tg.sent)
+    page = thread_json(1)
+    del page["mainGroup"]
+    site.thread_data["1"] = page  # neither `mainGroup` nor `groups`
+    recheck(site, store, poster, cfg, wall)
+    assert after(tg, n) == []
 
 
 def test_a_temperature_change_alone_edits_the_caption(
@@ -475,11 +500,62 @@ def test_a_blocked_thread_page_stops_the_recheck_backs_off_and_warns_the_admin(
     n = len(tg.sent)
     report = recheck(site, store, poster, cfg, wall, state)
     assert len(site.thread_requests) == 1 and report.retry_after is not None
+    assert report.checked == 0  # a blocked page is no check
     [warning] = after(tg, n)
     assert body(warning)["chat_id"] == ADMIN and "block" in body(warning)["text"]
     site.thread_status = 200
     recheck(site, store, poster, cfg, wall, state)
     assert len(site.thread_requests) == 3  # the blocked one was not marked as checked
+
+
+def test_a_persistent_block_on_thread_pages_backs_off_exponentially_across_cycles(
+    site: FakeMydealz, store: Store, poster: Poster, wall: Wall
+):
+    cfg = config()
+    post_threads(site, store, poster, cfg, 1)
+    site.thread_status = 429
+    state = MdState()
+    delays = []
+    for _ in range(3):  # each cycle: a clean poll (resets the list-page back-off), then re-checks
+        run_cycle(cfg, store, site.client, poster=poster, state=state, sleep=FakeClock().sleep)
+        delays.append(recheck(site, store, poster, cfg, wall, state).retry_after)
+    assert delays == [backoff_delay(n) for n in (1, 2, 3)]
+    site.thread_status = 200
+    assert recheck(site, store, poster, cfg, wall, state).retry_after is None
+    wall.advance(HOUR)
+    site.thread_status = 429
+    assert recheck(site, store, poster, cfg, wall, state).retry_after == backoff_delay(1)
+
+
+def test_an_overdue_backlog_is_logged_at_most_hourly(
+    site: FakeMydealz, store: Store, poster: Poster, wall: Wall,
+    caplog: pytest.LogCaptureFixture,
+):
+    cfg = config()
+    post_threads(site, store, poster, cfg, *range(1, 2 * RECHECK_LIMIT + 1))
+    state, clock = MdState(), FakeClock()
+
+    def run() -> RecheckReport:
+        return run_recheck(cfg, store, site.client, poster=poster, now=wall,
+                           sleep=FakeClock().sleep, state=state, clock=clock)
+
+    with caplog.at_level(logging.WARNING, logger="md_crawler.cycle"):
+        run()  # the first checks: nothing has a schedule yet
+        wall.advance(HOUR)
+        run()
+        assert not [r for r in caplog.records if "overdue" in r.message]
+        wall.advance(HOUR + 1)  # the first batch waited two intervals, not one
+        run()
+        assert len([r for r in caplog.records if "overdue" in r.message]) == 1
+        run()
+        wall.advance(10)
+        clock.sleep(60)
+        run()  # still overdue, but warned a minute ago
+        assert len([r for r in caplog.records if "overdue" in r.message]) == 1
+        clock.sleep(3601)
+        wall.advance(2 * HOUR + 10)  # overdue again
+        run()
+        assert len([r for r in caplog.records if "overdue" in r.message]) == 2
 
 
 def test_a_failing_thread_page_is_reported_and_does_not_starve_the_others(

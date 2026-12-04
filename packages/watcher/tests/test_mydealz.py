@@ -166,3 +166,27 @@ def test_a_hearted_thread_is_rechecked_by_the_session_and_an_unhearted_one_is_no
     assert tg.edits == []
     session.close()
     source.close()
+
+
+def test_no_recheck_runs_right_after_a_blocked_poll(tmp_path: Path):
+    site = FakeMydealz()
+    site.threads = [thread_json(1)]
+    source = MydealzSource(
+        Config((Watch("w", 5),), 100.0, admin_chat_id=99), transport=site.transport
+    )
+    clock, tg = FakeClock(), EditingTelegram()
+    source.prepare(tmp_path / "s.db", clock.sleep)
+    ctx = SourceContext(tmp_path / "s.db", tg, clock, clock.sleep, lambda: False)  # type: ignore[arg-type]
+    session = source.open(ctx)
+    session.apply_hearts([Heart(PostKey("mydealz", "w", "1"), True)])
+    site.status = 429
+    session.poll()
+    site.requests.clear()
+    session.recheck()
+    assert site.requests == [] and tg.edits == []  # the site was not hit again
+    site.status = 200
+    session.poll()
+    session.recheck()  # an ordinary cycle re-checks again
+    assert len(site.thread_requests) == 1
+    session.close()
+    source.close()

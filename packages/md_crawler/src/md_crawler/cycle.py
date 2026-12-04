@@ -7,7 +7,7 @@ import logging
 import random
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import httpx
 from tgpost import AdminWarner, PostSender, TelegramError
@@ -41,6 +41,9 @@ MAX_PAGES = 5
 # long list is spread over cycles instead of making one cycle long.
 RECHECK_LIMIT = 3
 
+OVERDUE_WARNING = "recheck-overdue"  # key in `MdState.last_warning`
+OVERDUE_WARNING_EVERY = 3600.0
+
 BACKOFF_BASE = 300.0
 BACKOFF_MAX = 6 * 3600.0
 
@@ -56,6 +59,7 @@ class MdState:
     admin warning was last sent."""
 
     failures: int = 0  # consecutive blocked cycles
+    recheck_failures: int = 0  # consecutive blocked re-check passes (a clean poll must not reset it)
     last_warning: dict[str, float] = field(default_factory=dict)
 
 
@@ -98,6 +102,8 @@ def run_cycle(
     Every Thread seen on any of these pages is stored with its fresh list data and judged again
     for every Watch that has not made a final decision about it (posted, recorded silently, or
     turned it down on `match`), so a Thread that gets hot later is posted then. Oldest first.
+    A Thread the store has never seen that only `/hot` shows is old news: it is recorded
+    silently (an unseeded `backfill` Watch excepted), not posted.
     Each extra page is requested after a polite 2-5 s pause and stops further paging when it
     fails; a block on one of them backs off like a block on page 1 (what was read is still
     handled, without Thread page requests), any other failure on `/hot` is only reported.
@@ -126,7 +132,8 @@ def run_cycle(
         return report
     check = classify(page.status, page.text)
     if check.verdict is Verdict.BLOCKED:
-        return _blocked(report, state, warner, f"{check.reason} from {ALLES_URL}")
+        state.failures += 1
+        return _blocked(report, state.failures, warner, f"{check.reason} from {ALLES_URL}")
     if check.verdict is Verdict.ERROR:
         _report_error(report, f"{check.reason} from {ALLES_URL}")
         return report
@@ -144,9 +151,9 @@ def run_cycle(
     blocked = False
     batches = [threads]  # newest page first
     if store.thread_count() and not any(store.knows_thread(t.thread_id) for t in threads):
-        more, blocked = _page_down(client, store, report, state, warner, threads)
+        more, blocked = _page_down(client, store, report, state, warner, failures_before)
         batches += more
-    hot, hot_blocked = (None, True) if blocked else _read_hot(client, report, state, warner)
+    hot, hot_blocked = (None, True) if blocked else _read_hot(client, report, state, warner, failures_before)
     blocked = blocked or hot_blocked
     ordered: list[Thread] = []  # oldest first, so a chat reads chronologically
     seen_ids: set[str] = set()
@@ -157,14 +164,25 @@ def run_cycle(
     report.seen = len(ordered)
     quiet = {w.name for w in config.watches if not dry_run and not w.backfill
              and not store.is_seeded(w.name)}
+    # Threads first seen on `/hot`: older than what `/alles` showed so far (a hot Thread has been
+    # around for hours), so they are recorded silently; else the first `/hot` read of a store
+    # that predates it would post every hot Thread of the day. Only an unseeded `backfill` Watch
+    # wants the current Threads, wherever they came from.
+    alles_ids = {t.thread_id for batch in batches for t in batch}
+    hot_old = set() if dry_run else {
+        t.thread_id for t in hot or ()
+        if t.thread_id not in alles_ids and not store.knows_thread(t.thread_id)
+    }
+    backfilling = {w.name for w in config.watches if w.backfill and not store.is_seeded(w.name)}
     pages = _ThreadPages(client, report, state, warner, failures_before, blocked)
     for thread in ordered:
         store.save_thread(thread)
         for watch in config.watches:
             if store.handled(watch.name, thread.thread_id):
                 continue
-            _decide(watch, thread, store, poster, watch.name in quiet, dry_run, out, report,
-                    pages)
+            silent = watch.name in quiet or (
+                thread.thread_id in hot_old and watch.name not in backfilling)
+            _decide(watch, thread, store, poster, silent, dry_run, out, report, pages)
     for watch in config.watches:
         store.mark_seeded(watch.name)
     if not dry_run:
@@ -175,7 +193,7 @@ def run_cycle(
 
 def _page_down(
     client: MdClient, store: Store, report: CycleReport, state: MdState, warner: AdminWarner,
-    first: list[Thread],
+    failures_before: int,
 ) -> tuple[list[list[Thread]], bool]:
     """Pages 2.. of `/alles` until one holds a stored Thread (at most `MAX_PAGES` pages in all).
     Returns the Threads of those pages and whether a block was seen."""
@@ -189,7 +207,8 @@ def _page_down(
             return batches, False
         check = classify(page.status, page.text)
         if check.verdict is Verdict.BLOCKED:
-            _blocked(report, state, warner, f"{check.reason} from {url}")
+            state.failures = failures_before + 1  # one more block, not a fresh start
+            _blocked(report, state.failures, warner, f"{check.reason} from {url}")
             return batches, True
         if check.verdict is not Verdict.OK:
             _report_error(report, f"{check.reason or check.verdict} from {url}")
@@ -205,6 +224,7 @@ def _page_down(
 
 def _read_hot(
     client: MdClient, report: CycleReport, state: MdState, warner: AdminWarner,
+    failures_before: int,
 ) -> tuple[list[Thread] | None, bool]:
     """`/hot` page 1: its Threads (None when it could not be read) and whether it was a block."""
     try:
@@ -214,7 +234,8 @@ def _read_hot(
         return None, False
     check = classify(page.status, page.text)
     if check.verdict is Verdict.BLOCKED:
-        _blocked(report, state, warner, f"{check.reason} from {HOT_URL}")
+        state.failures = failures_before + 1
+        _blocked(report, state.failures, warner, f"{check.reason} from {HOT_URL}")
         return None, True
     if check.verdict is not Verdict.OK:
         _report_error(report, f"{check.reason or check.verdict} from {HOT_URL}")
@@ -229,10 +250,10 @@ def _report_error(report: CycleReport | RecheckReport, message: str) -> None:
 
 
 def _blocked[R: (CycleReport, RecheckReport)](
-    report: R, state: MdState, warner: AdminWarner, why: str
+    report: R, failures: int, warner: AdminWarner, why: str
 ) -> R:
-    state.failures += 1
-    report.retry_after = backoff_delay(state.failures)
+    """One more block, the `failures`-th in a row: back off for that long and warn."""
+    report.retry_after = backoff_delay(failures)
     report.errors.append(f"blocked: {why}")
     log.warning("mydealz blocked (%s); backing off %.0fs", why, report.retry_after)
     warner.warn("blocked", f"mydealz: the site appears to block requests ({why}). Backing off.")
@@ -292,8 +313,9 @@ class _ThreadPages:
                 return check.description
             case Verdict.BLOCKED:
                 self._blocked = True
-                self._state.failures = self._failures_before  # one more block, not a fresh start
-                _blocked(self._report, self._state, self._warner, f"{check.reason} from {url}")
+                self._state.failures = self._failures_before + 1  # not a fresh start
+                _blocked(self._report, self._state.failures, self._warner,
+                         f"{check.reason} from {url}")
             case Verdict.LAYOUT:
                 _report_error(self._report, f"layout change: {check.reason} at {url}")
                 self._warner.warn(
@@ -398,6 +420,7 @@ def run_recheck(
     client = MdClient(http, sleep, rng)
     start = now()
     store.stop_long_expired(start - config.expired_watch_days * 86400.0)
+    _warn_overdue(store, state, clock(), start, config.recheck_interval)
     for watch_name, thread_id, expired_since in store.due_rechecks(
         start, config.recheck_interval, RECHECK_LIMIT
     ):
@@ -414,11 +437,14 @@ def run_recheck(
             _report_error(report, str(exc))
             store.mark_checked(watch_name, thread_id, now())
             continue
-        report.checked += 1
         check = classify_thread_page(page.status, page.text)
+        if check.verdict is not Verdict.BLOCKED:
+            report.checked += 1
         if check.verdict is Verdict.BLOCKED:
-            _blocked(report, state, warner, f"{check.reason} from {url}")  
+            state.recheck_failures += 1
+            _blocked(report, state.recheck_failures, warner, f"{check.reason} from {url}")
             break
+        state.recheck_failures = 0
         if check.verdict is Verdict.GONE:
             _recheck_gone(store, poster, watch_name, thread_id, report, now())
             continue
@@ -438,6 +464,21 @@ def run_recheck(
         store.mark_checked(watch_name, thread_id, now())
     log.info(report.line())
     return report
+
+
+def _warn_overdue(
+    store: Store, state: MdState, clock_now: float, now: float, interval: float
+) -> None:
+    """Log (at most hourly) that Hearted Threads wait longer than one `interval` beyond their
+    due time: more of them than `RECHECK_LIMIT` per cycle can serve."""
+    overdue = store.overdue_rechecks(now, interval)
+    last = state.last_warning.get(OVERDUE_WARNING)
+    if not overdue or (last is not None and clock_now - last < OVERDUE_WARNING_EVERY):
+        return
+    state.last_warning[OVERDUE_WARNING] = clock_now
+    log.warning("mydealz: %d Hearted Threads are overdue for their re-check by more than one "
+                "recheck_interval (%.0f s); there are more of them than the %d re-checks per "
+                "cycle can serve", overdue, interval, RECHECK_LIMIT)
 
 
 def _recheck_gone(
@@ -460,6 +501,9 @@ def _recheck_update(
     description: str, expired_since: float | None, report: RecheckReport, now: float,
 ) -> None:
     key = post_key(watch_name, thread.thread_id)
+    if thread.group_name is None:  # the page named no default group: keep the list page's
+        name, url_name = store.stored_group(thread.thread_id)
+        thread = replace(thread, group_name=name, group_url_name=url_name)
     try:
         poster.update_post(key, chat_id, build_post(thread, description), SURPLUS_TEXT)
         if thread.is_expired and expired_since is None:

@@ -83,6 +83,7 @@ class _Session:
     ) -> None:
         self._config, self._store, self._http = config, store, http
         self._schedule, self._ctx = schedule, ctx
+        self._blocked = False  # the last poll was blocked: no re-check this cycle
         self._client = MdClient(http, ctx.sleep)
 
     def due_at(self) -> float:
@@ -103,12 +104,17 @@ class _Session:
         finally:  # whatever happened, the next poll is one (jittered) interval away,
             # or the block back-off away when the site refused us
             wait = cfg.interval * self._schedule.rng.uniform(1 - JITTER, 1 + JITTER)
+            self._blocked = retry_after is not None
             if retry_after is not None:
                 wait = max(wait, retry_after)
             self._schedule.next_due = self._ctx.clock() + wait
 
     def recheck(self) -> None:
-        """Re-check the Hearted Threads that are due (a few per cycle)."""
+        """Re-check the Hearted Threads that are due (a few per cycle), unless the poll of this
+        cycle was blocked: the site is not asked for more then."""
+        if self._blocked:
+            self._blocked = False
+            return
         report = run_recheck(
             self._config, self._store, self._http, poster=self._ctx.telegram, now=time.time,
             state=self._schedule.state, clock=self._ctx.clock, sleep=self._ctx.sleep,

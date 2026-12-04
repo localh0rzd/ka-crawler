@@ -154,3 +154,16 @@ def test_a_deleted_thread_page_has_no_thread(fixture_text: Callable[[str], str])
     # live answer for deleted Thread 1500003: HTTP 410 and a page without threadDetail
     with pytest.raises(ParseError):
         parse_thread_page(fixture_text("thread_deleted.html"))
+
+
+@pytest.mark.parametrize(("name", "group", "url_name"), [
+    ("thread_deal.html", "Kultur & Freizeit", "kultur-freizeit"),
+    ("thread_voucher.html", "Lebensmittel & Haushalt", "food"),
+    ("thread_expired.html", "Gaming", "gaming"),
+])
+def test_a_thread_page_gives_the_default_group_of_its_groups_array(
+    fixture_text: Callable[[str], str], name: str, group: str, url_name: str,
+):
+    # live pages have no `mainGroup`; the main group is the entry of `groups` with isDefault
+    t, _ = parse_thread_page(fixture_text(name))
+    assert t.group_name == group and t.group_url_name == url_name

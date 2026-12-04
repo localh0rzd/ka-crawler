@@ -83,6 +83,14 @@ class Store:
         )
         self._db.commit()
 
+    def stored_group(self, thread_id: str) -> tuple[str | None, str | None]:
+        """(group name, group url name) as last read from a list page, (None, None) if unknown."""
+        row = self._db.execute(
+            "SELECT json_extract(data, '$.group_name'), json_extract(data, '$.group_url_name') "
+            "FROM md_threads WHERE thread_id = ?", (thread_id,)
+        ).fetchone()
+        return (row[0], row[1]) if row else (None, None)
+
     def is_seeded(self, watch_name: str) -> bool:
         return self._db.execute(
             "SELECT 1 FROM md_watches WHERE watch_name = ?", (watch_name,)
@@ -166,6 +174,14 @@ class Store:
             (now - interval, limit),
         ).fetchall()
         return [(r[0], r[1], r[2]) for r in rows]
+
+    def overdue_rechecks(self, now: float, interval: float) -> int:
+        """How many Hearted Threads were last checked more than `interval` before they were due
+        (never-checked ones have no schedule yet and do not count)."""
+        return int(self._db.execute(
+            "SELECT COUNT(*) FROM md_hearted WHERE hearted = 1 AND stopped = 0 "
+            "AND last_check IS NOT NULL AND last_check <= ?", (now - 2 * interval,)
+        ).fetchone()[0])
 
     def stop_long_expired(self, expired_before: float) -> None:
         """No longer re-check Threads that have been Expired since `expired_before` or earlier."""

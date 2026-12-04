@@ -1,0 +1,184 @@
+from __future__ import annotations
+
+import sqlite3
+import threading
+from pathlib import Path
+
+import pytest
+from tgpost import PostKey
+import httpx
+from tgpost.testing import TOKEN, FakeTelegram, TgRequest
+
+from watcher.orchestrator import Orchestrator
+
+from watcher.testing import FakeSession, FakeSource, post_once, wait_until
+
+ADMIN = 99
+CHAT = 5
+
+
+class Running:
+    """An Orchestrator running in a background thread until `stop`."""
+
+    def __init__(self, sources: list[FakeSource], tg: FakeTelegram, db: Path) -> None:
+        self.stop = threading.Event()
+        self.error: BaseException | None = None
+        self.orchestrator = Orchestrator(
+            sources, token=TOKEN, admin_chat_id=ADMIN, db_path=db, http=tg.client,
+            stop=self.stop, restart_pause=0.01,
+        )
+        self.thread = threading.Thread(target=self._run)
+
+    def _run(self) -> None:
+        try:
+            self.orchestrator.run()
+        except BaseException as exc:  # noqa: BLE001
+            self.error = exc
+
+    def __enter__(self) -> Running:
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.stop.set()
+        self.thread.join(timeout=10)
+        assert not self.thread.is_alive()
+        if exc[0] is None:
+            assert self.error is None, self.error
+
+
+@pytest.fixture
+def tg() -> FakeTelegram:
+    return FakeTelegram()
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> Path:
+    return tmp_path / "state.db"
+
+
+def test_prepares_runs_and_closes_every_source(tg: FakeTelegram, db: Path):
+    a, b = FakeSource("a"), FakeSource("b")
+    with Running([a, b], tg, db):
+        wait_until(lambda: a.polls >= 3 and b.polls >= 3)
+        assert a.prepared and b.prepared
+    assert a.closed and b.closed and a.closed_sessions == 1
+    assert a.rechecks >= 1  # recheck follows every poll
+
+
+def test_a_slow_source_does_not_delay_the_other(tg: FakeTelegram, db: Path):
+    release = threading.Event()
+    slow = FakeSource("slow", on_poll=lambda s: release.wait(10))
+    fast = FakeSource("fast")
+    try:
+        with Running([slow, fast], tg, db) as run:
+            wait_until(lambda: slow.polls == 1)
+            before = fast.polls
+            wait_until(lambda: fast.polls >= before + 10)  # keeps its own schedule
+            assert slow.polls == 1  # still inside its first poll
+            release.set()
+            run.stop.set()
+    finally:
+        release.set()
+
+
+def test_a_crashing_source_is_reported_restarted_and_the_other_keeps_running(
+    tg: FakeTelegram, db: Path
+):
+    def crash_on_first_polls(session: FakeSession) -> None:
+        if session.source.opens < 3:
+            raise RuntimeError("boom")
+
+    crashy = FakeSource("crashy", on_poll=crash_on_first_polls)
+    steady = FakeSource("steady")
+    with Running([crashy, steady], tg, db):
+        wait_until(lambda: crashy.opens >= 3 and crashy.polls >= 4)
+        seen = steady.polls
+        wait_until(lambda: steady.polls > seen + 5)
+    assert crashy.closed_sessions == crashy.opens  # every session was closed
+    warnings = [r for r in tg.sent if r.method == "sendMessage" and r.chat_id == ADMIN]
+    assert len(warnings) == 1  # at most hourly per Source: the second crash is not reported
+    assert "crashy" in warnings[0].text and "boom" in warnings[0].text
+    assert "steady" not in warnings[0].text
+
+
+def test_hearts_reach_only_the_source_the_post_belongs_to(tg: FakeTelegram, db: Path):
+    key = PostKey("a", "watch", "1")
+    a = FakeSource("a", on_poll=post_once(CHAT, key))
+    b = FakeSource("b")
+    with Running([a, b], tg, db):
+        wait_until(lambda: any(r.method == "sendMessage" for r in tg.sent))
+        message_id = 501  # the first message the fake sends to a chat
+        tg.heart(CHAT, message_id)
+        wait_until(lambda: bool(a.hearts))
+        assert a.hearts[0].key == key and a.hearts[0].hearted
+        assert b.hearts == []
+        tg.heart(CHAT, message_id, on=False)
+        wait_until(lambda: len(a.hearts) == 2)
+        assert not a.hearts[1].hearted
+
+
+def test_posts_of_all_sources_go_through_one_paced_bot(tg: FakeTelegram, db: Path):
+    sleeps: list[float] = []
+    sources = [
+        FakeSource(n, on_poll=post_once(CHAT, PostKey(n, "w", "1"))) for n in ("a", "b")
+    ]
+    stop = threading.Event()
+    in_flight = 0
+    overlap = threading.Event()
+    guard = threading.Lock()
+    inner = tg.tg_script
+
+    def script(req: TgRequest, n: int) -> httpx.Response | None:
+        nonlocal in_flight
+        with guard:
+            in_flight += 1
+            if in_flight > 1:
+                overlap.set()
+        try:
+            threading.Event().wait(0.002)
+            return inner(req, n)
+        finally:
+            with guard:
+                in_flight -= 1
+
+    tg.tg_script = script
+    def sleep(s: float) -> None:
+        sleeps.append(s)
+        stop.wait(0.001)
+
+    orch = Orchestrator(
+        sources, token=TOKEN, admin_chat_id=ADMIN, db_path=db, http=tg.client, stop=stop,
+        sleep=sleep,
+    )
+    t = threading.Thread(target=orch.run)
+    t.start()
+    try:
+        wait_until(lambda: sum(r.method == "sendMessage" for r in tg.sent) >= 2)
+    finally:
+        stop.set()
+        t.join(timeout=10)
+    assert not overlap.is_set()  # never two Telegram requests at once
+    assert any(s > 1.0 for s in sleeps)  # the 2 s pacing applied across Sources
+
+
+def test_state_file_is_wal_and_one_connection_per_thread(tg: FakeTelegram, db: Path):
+    with Running([FakeSource("a")], tg, db):
+        wait_until(lambda: db.exists())
+        con = sqlite3.connect(str(db))
+        try:
+            wait_until(lambda: con.execute("PRAGMA journal_mode").fetchone()[0] == "wal")
+        finally:
+            con.close()
+
+
+def test_a_failing_session_close_does_not_mask_the_crash(tg: FakeTelegram, db: Path):
+    def crash(session: FakeSession) -> None:
+        raise RuntimeError("boom")
+
+    src = FakeSource("crashy", on_poll=crash, close_error=OSError("close failed"))
+    with Running([src], tg, db):
+        wait_until(lambda: src.opens >= 2)
+    warnings = [r for r in tg.sent if r.method == "sendMessage" and r.chat_id == ADMIN]
+    assert len(warnings) == 1 and "boom" in warnings[0].text
+    assert "close failed" not in warnings[0].text

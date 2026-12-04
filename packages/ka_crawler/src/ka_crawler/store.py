@@ -33,7 +33,8 @@ def _now() -> str:
 
 class Store:
     def __init__(self, path: Path | str) -> None:
-        self._db = sqlite3.connect(str(path))
+        self._db = sqlite3.connect(str(path), timeout=30.0)
+        self._db.execute("PRAGMA journal_mode=WAL")  # no-op for :memory:
         self._db.executescript(
             """
             CREATE TABLE IF NOT EXISTS searches (
@@ -181,6 +182,25 @@ class Store:
         self._db.execute(
             "UPDATE listings SET watched = ? WHERE search_name = ? AND ad_id = ?",
             (int(watched), search_name, ad_id),
+        )
+        self._db.commit()
+
+    def resync_watched(self) -> None:
+        """Make every listing's watched flag agree with the hearts in the Message map. Hearts
+        are handed over from another thread, so one that was recorded just before a crash may
+        not have reached `listings`; this repairs it at start. A listing without map rows (its Post
+        was deleted) keeps its flag."""
+        self._db.execute(
+            """
+            UPDATE listings SET watched = EXISTS (
+                SELECT 1 FROM messages m WHERE m.source = ? AND m.watch = listings.search_name
+                AND m.item_id = listings.ad_id AND m.hearted = 1
+            ) WHERE EXISTS (
+                SELECT 1 FROM messages m WHERE m.source = ? AND m.watch = listings.search_name
+                AND m.item_id = listings.ad_id
+            )
+            """,
+            (SOURCE, SOURCE),
         )
         self._db.commit()
 

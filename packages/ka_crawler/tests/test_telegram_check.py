@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from ka_crawler.cli import main
+from watcher.cli import main
 
 from .conftest import ADMIN, TOKEN, TgRequest, World, fixture_text
 
@@ -23,8 +23,8 @@ def write_config(tmp_path: Path, chat: int | str = 1, admin: int | str | None = 
     p = tmp_path / "c.yaml"
     admin_line = f", admin_chat_id: {admin}" if admin is not None else ""
     p.write_text(
-        f"telegram: {{default_chat_id: {chat}{admin_line}}}\nsearches:\n  - name: x\n"
-        "    term: rennrad\n    location: Leipzig\n    radius_km: 10\n"
+        f"telegram: {{default_chat_id: {chat}{admin_line}}}\nkleinanzeigen:\n  searches:\n"
+        "    - name: x\n      term: rennrad\n      location: Leipzig\n      radius_km: 10\n"
     )
     return p
 

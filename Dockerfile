@@ -6,8 +6,8 @@ ENV PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     PATH="/app/.venv/bin:$PATH" \
-    KA_CRAWLER_CONFIG=/config/config.yaml \
-    KA_CRAWLER_DB=/data/state.db
+    WATCHER_CONFIG=/config/config.yaml \
+    WATCHER_DB=/data/state.db
 
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
@@ -15,11 +15,13 @@ COPY packages/tgpost/pyproject.toml packages/tgpost/pyproject.toml
 COPY packages/tgpost/src packages/tgpost/src
 COPY packages/ka_crawler/pyproject.toml packages/ka_crawler/pyproject.toml
 COPY packages/ka_crawler/src packages/ka_crawler/src
-RUN uv sync --frozen --no-dev --no-editable --package ka-crawler \
-    && useradd --system --uid 10001 --home-dir /nonexistent --no-create-home ka \
+COPY packages/watcher/pyproject.toml packages/watcher/pyproject.toml
+COPY packages/watcher/src packages/watcher/src
+RUN uv sync --frozen --no-dev --no-editable --package watcher \
+    && useradd --system --uid 10001 --home-dir /nonexistent --no-create-home watcher \
     && mkdir /data /config \
-    && chown ka /data
+    && chown watcher /data
 
-USER ka
+USER watcher
 VOLUME /data
-ENTRYPOINT ["ka-crawler"]
+ENTRYPOINT ["watcher"]

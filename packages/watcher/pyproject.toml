@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "watcher"
+version = "0.1.0"
+description = "The Orchestrator: runs every configured Source and owns the one Telegram bot"
+requires-python = ">=3.12"
+dependencies = [
+    "tgpost",
+    "ka-crawler",
+    "httpx>=0.28",
+    "PyYAML>=6.0",
+]
+
+[project.scripts]
+watcher = "watcher.cli:main"
+
+[tool.uv.sources]
+tgpost = { workspace = true }
+ka-crawler = { workspace = true }
+
+[tool.setuptools.packages.find]
+where = ["src"]

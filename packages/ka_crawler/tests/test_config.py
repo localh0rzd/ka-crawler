@@ -7,10 +7,10 @@ import httpx
 import pytest
 
 from ka_crawler.client import KaClient
-from ka_crawler.config import Config, ConfigError, load_config, parse_config
+from ka_crawler.config import Config, ConfigError
 from ka_crawler.location import resolve_locations
 
-from .conftest import World
+from .conftest import World, load_config, parse_config
 
 ENV = {"TELEGRAM_BOT_TOKEN": "t"}
 
@@ -88,15 +88,6 @@ def test_invalid_regex(tmp_path: Path):
     assert "regex" in msg and "'x'" in msg
 
 
-def test_missing_token(tmp_path: Path):
-    assert "TELEGRAM_BOT_TOKEN" in bad(tmp_path, BASE, env={})
-
-
-def test_token_not_required_for_dry_run(tmp_path: Path):
-    cfg = load_config(write(tmp_path, BASE), {}, require_token=False)
-    assert cfg.bot_token is None
-
-
 @pytest.mark.parametrize(
     ("remove", "needle"),
     [("    term: a\n", "term"), ("    radius_km: 10\n", "radius_km")],
@@ -167,12 +158,6 @@ def test_duplicate_search_names(tmp_path: Path):
 
 def test_price_min_above_max(tmp_path: Path):
     assert "price" in bad(tmp_path, BASE + "    match:\n      price: {min: 5, max: 1}\n")
-
-
-def test_invalid_yaml_and_missing_file(tmp_path: Path):
-    assert "YAML" in bad(tmp_path, "a: [")
-    with pytest.raises(ConfigError):
-        load_config(tmp_path / "nope.yaml", ENV)
 
 
 # ---- location resolution -------------------------------------------------------------

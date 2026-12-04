@@ -4,13 +4,13 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Source interface: poll, re-check due Hearted items, dry run; Sources never call Telegram directly
-- [ ] One thread per Source; Telegram calls serialised with the 2 s pacing shared by all Sources; SQLite connection per thread (WAL)
-- [ ] Test with two fake Sources: a slow one does not delay the other's schedule; a crashing one is restarted and the other keeps running
-- [ ] Config tests: missing sections, no Source at all, old ka layout, unknown keys
-- [ ] Kleinanzeigen runs under `watcher` with the same behaviour; `ka-crawler` command removed
-- [ ] systemd unit, Dockerfile, compose example and README renamed and updated
-- [ ] README: the `watcher` command, the new config layout with a before/after for converting an old ka config, the one-bot setup, `--once [--source X]`, and the renamed systemd unit, Docker image and compose file
-- [ ] No deprecated libraries or APIs
+- [x] Source interface: poll, re-check due Hearted items, dry run; Sources never call Telegram directly
+- [x] One thread per Source; Telegram calls serialised with the 2 s pacing shared by all Sources; SQLite connection per thread (WAL)
+- [x] Test with two fake Sources: a slow one does not delay the other's schedule; a crashing one is restarted and the other keeps running
+- [x] Config tests: missing sections, no Source at all, old ka layout, unknown keys
+- [x] Kleinanzeigen runs under `watcher` with the same behaviour; `ka-crawler` command removed
+- [x] systemd unit, Dockerfile, compose example and README renamed and updated
+- [x] README: the `watcher` command, the new config layout with a before/after for converting an old ka config, the one-bot setup, `--once [--source X]`, and the renamed systemd unit, Docker image and compose file
+- [x] No deprecated libraries or APIs

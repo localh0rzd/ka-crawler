@@ -1,7 +1,9 @@
-# ka-crawler
+# watcher
 
-Watches Kleinanzeigen searches around a city and sends you a Telegram message (photos, full
-description, link) as soon as a new listing matches your filter. Design: `DESIGN.md`.
+`watcher` is one program that runs your deal watchers and sends you a Telegram message (photos,
+full description, link) as soon as something matches your filter. Today it has one Source:
+Kleinanzeigen searches around a city. One bot, one config file, one state file. Design:
+`DESIGN.md`.
 
 Run it on an always-on machine at home (home server, Raspberry Pi, NAS). Home IP addresses are
 much less likely to be blocked by Kleinanzeigen than VPS/datacenter IPs.
@@ -41,32 +43,98 @@ config file.
 cp config.example.yaml config.yaml
 ```
 
-Edit `config.yaml`: put your chat id into `telegram.default_chat_id` and
-`telegram.admin_chat_id` (the admin chat gets warnings when the crawler is blocked or the site
-layout changes, at most once per hour), and define your searches:
+Edit `config.yaml`. It has a `telegram:` section for the one bot all Sources share and one
+section per Source; a Source without a section does not run, and at least one section is
+required. Put your chat id into `telegram.default_chat_id` and `telegram.admin_chat_id` (the
+admin chat gets warnings when a Source is blocked, the site layout changes or a Source crashes,
+at most once per hour per Source), and define your searches under `kleinanzeigen:`:
 
 ```yaml
-searches:
-  - name: rennrad-leipzig      # used in logs and state
-    term: rennrad
-    location: Leipzig          # resolved at startup; check the log line "Leipzig → 4233 (...)"
-    # location_id: 4233        # optional: force a specific location if the name is ambiguous
-    radius_km: 10              # one of 5/10/20/30/50/100/150/200; required with a location
-    # Without location and location_id the search covers all of Germany; radius_km must then
-    # be left out too (it is an error otherwise). A broad term can bring many new listings:
-    # each poll reads up to 5 result pages (25 listings each) until it reaches one it knows.
-    private_only: false        # true: skip commercial sellers
-    backfill: false            # true: on the first run, also notify about matches already online
-    # categories:              # optional, see "Categories" below
-    #   include: [210]
-    #   exclude: [280]
-    match:                     # every part optional; case-insensitive; title + full description
-      all: ["unbenutzt"]       # every term must appear
-      any: ["OVP", "originalverpackt"]   # at least one must appear
-      none: ["defekt", "bastler"]        # reject if any appears
-      regex: '\b(52|54) ?cm\b'
-      price: {min: 50, max: 300}         # listings without a numeric price ("VB", "Zu verschenken") pass
+telegram:
+  default_chat_id: 123456789
+  admin_chat_id: 123456789
+
+kleinanzeigen:
+  searches:
+    - name: rennrad-leipzig      # used in logs and state
+      term: rennrad
+      location: Leipzig          # resolved at startup; check the log line "Leipzig → 4233 (...)"
+      # location_id: 4233        # optional: force a specific location if the name is ambiguous
+      radius_km: 10              # one of 5/10/20/30/50/100/150/200; required with a location
+      # Without location and location_id the search covers all of Germany; radius_km must then
+      # be left out too (it is an error otherwise). A broad term can bring many new listings:
+      # each poll reads up to 5 result pages (25 listings each) until it reaches one it knows.
+      private_only: false        # true: skip commercial sellers
+      backfill: false            # true: on the first run, also notify about matches already online
+      # categories:              # optional, see "Categories" below
+      #   include: [210]
+      #   exclude: [280]
+      match:                     # every part optional; case-insensitive; title + full description
+        all: ["unbenutzt"]       # every term must appear
+        any: ["OVP", "originalverpackt"]   # at least one must appear
+        none: ["defekt", "bastler"]        # reject if any appears
+        regex: '\b(52|54) ?cm\b'
+        price: {min: 50, max: 300}         # listings without a numeric price ("VB", "Zu verschenken") pass
 ```
+
+### Converting an old ka-crawler config
+
+Older versions had a top-level `searches:` list and a `ka-crawler` command. `watcher` rejects
+that layout with an error that shows the new one. Convert it once: keep `telegram:` as it is
+and move `searches:` under a `kleinanzeigen:` section (one more indentation level).
+
+Before:
+
+```yaml
+telegram:
+  default_chat_id: 123456789
+searches:
+  - name: rennrad-leipzig
+    term: rennrad
+    radius_km: 10
+```
+
+After:
+
+```yaml
+telegram:
+  default_chat_id: 123456789
+kleinanzeigen:
+  searches:
+    - name: rennrad-leipzig
+      term: rennrad
+      radius_km: 10
+```
+
+### Upgrading from ka-crawler
+
+Your old SQLite state file works as it is and is migrated in place on the first start, so
+nothing is posted twice and existing posts stay hearted. Back it up first. The environment
+variables are now `WATCHER_CONFIG` and `WATCHER_DB` (formerly `KA_CRAWLER_CONFIG` and
+`KA_CRAWLER_DB`), and the config needs the new `telegram:` / `kleinanzeigen:` layout above.
+
+The state location and names changed too; unless you carry the old state over, the watcher
+starts with an empty database and sends every current match again:
+
+- **Docker compose:** the volume was renamed `ka-crawler-state` to `watcher-state`. Keep the
+  old volume: in your `compose.yaml` use `ka-crawler-state:/data` under `volumes:` (and the
+  top-level `volumes:` key), or `volumes: {watcher-state: {name: <project>_ka-crawler-state}}`.
+  Check the real name with `docker volume ls`. The service is now called `watcher` and reads
+  `.env.watcher` (rename `.env.ka-crawler`).
+- **systemd:** the state directory moved from `/var/lib/ka-crawler` to `/var/lib/watcher`.
+  Stop the old service, then
+  `sudo install -d -o watcher /var/lib/watcher && sudo mv /var/lib/ka-crawler/state.db* /var/lib/watcher/`
+  (and `chown watcher` the files), or keep the old path with `Environment=WATCHER_DB=/var/lib/ka-crawler/state.db`
+  in the unit (the unit's user must be able to write there). The unit file is now
+  `deploy/watcher.service`; the old `ka-crawler.service` must be disabled.
+- **Running by hand:** pass the old file with `--db` or `WATCHER_DB`.
+
+### One bot for all Sources
+
+Create one bot (step 1) and use it for every Source. Hearts work for the posts of every
+Source, and the 2 s gap between Telegram messages is shared by all of them. Each Source runs in
+its own thread on its own schedule, so a slow Kleinanzeigen cycle never delays another Source.
+If a Source thread crashes, it is logged, reported to the admin chat and restarted after a pause.
 
 ### Optional: categories
 
@@ -149,22 +217,23 @@ token is set, so you can skip steps 1 and 2.
 Build the image and write a small working config:
 
 ```sh
-docker build -t ka-crawler:throwaway .
+docker build -t watcher:throwaway .
 
 cat > /tmp/ka-try.yaml <<'EOF'
 telegram:
   default_chat_id: 123456789      # placeholder is fine for a dry run without a token
   admin_chat_id: 123456789
 
-searches:
-  - name: rennrad-leipzig
-    term: rennrad
-    location: Leipzig
-    radius_km: 10
-    backfill: true                # live run: also send matches that are already online
-    match:
-      none: ["defekt", "bastler"]
-      price: {min: 50, max: 1000}
+kleinanzeigen:
+  searches:
+    - name: rennrad-leipzig
+      term: rennrad
+      location: Leipzig
+      radius_km: 10
+      backfill: true              # live run: also send matches that are already online
+      match:
+        none: ["defekt", "bastler"]
+        price: {min: 50, max: 1000}
 EOF
 chmod 644 /tmp/ka-try.yaml        # the container's non-root user must be able to read it
 ```
@@ -174,7 +243,7 @@ minute or two because listings are opened with a pause in between:
 
 ```sh
 docker run --rm -it -e TELEGRAM_BOT_TOKEN -v /tmp/ka-try.yaml:/config/config.yaml:ro \
-  ka-crawler:throwaway --once
+  watcher:throwaway --once
 ```
 
 `-e TELEGRAM_BOT_TOKEN` passes the variable on only if it is set in your shell. Without a token
@@ -188,7 +257,7 @@ To get real Telegram messages, put your chat id (step 1) into both `telegram` fi
 ```sh
 export TELEGRAM_BOT_TOKEN='123456789:AA...'
 docker run --rm -it -e TELEGRAM_BOT_TOKEN \
-  -v /tmp/ka-try.yaml:/config/config.yaml:ro ka-crawler:throwaway
+  -v /tmp/ka-try.yaml:/config/config.yaml:ro watcher:throwaway
 ```
 
 With `backfill: true` this immediately sends every current match (easily a dozen or more), and
@@ -198,7 +267,7 @@ only get listings that appear while the container is running.
 Clean up:
 
 ```sh
-docker rmi ka-crawler:throwaway
+docker rmi watcher:throwaway
 rm /tmp/ka-try.yaml
 ```
 
@@ -208,20 +277,20 @@ Requirements: Docker with the Compose plugin (`docker compose version`).
 
 ```sh
 cp compose.example.yaml compose.yaml
-echo 'TELEGRAM_BOT_TOKEN=123456789:AA...' > .env.ka-crawler
-chmod 600 .env.ka-crawler
+echo 'TELEGRAM_BOT_TOKEN=123456789:AA...' > .env.watcher
+chmod 600 .env.watcher
 ```
 
 `compose.yaml` mounts `./config.yaml` read-only, keeps the SQLite state in the named volume
-`ka-crawler-state`, reads the token from `.env.ka-crawler` and restarts the container
+`watcher-state`, reads the token from `.env.watcher` and restarts the container
 automatically (`restart: unless-stopped`), including after a reboot.
 
 Try your filters first with a dry run. It runs one cycle against the live site and prints the
 matches instead of sending them (nothing sent, no state written). The token from
-`.env.ka-crawler` is set in the container, so this dry run checks the Telegram setup too:
+`.env.watcher` is set in the container, so this dry run checks the Telegram setup too:
 
 ```sh
-docker compose run --rm --build ka-crawler --once
+docker compose run --rm --build watcher --once
 ```
 
 Then start it for real:
@@ -240,8 +309,8 @@ docker compose down                    # stop (state volume is kept)
 docker compose down -v                 # stop and forget all seen listings
 ```
 
-The image runs as a non-root user. Inside the container `KA_CRAWLER_CONFIG=/config/config.yaml`
-and `KA_CRAWLER_DB=/data/state.db` point at the mounts.
+The image runs as a non-root user. Inside the container `WATCHER_CONFIG=/config/config.yaml`
+and `WATCHER_DB=/data/state.db` point at the mounts.
 
 ## Option B: Without Docker (Python + systemd)
 
@@ -252,54 +321,56 @@ Requirements: Python 3.12 or newer with `venv`
 
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install ./packages/tgpost ./packages/ka_crawler
+.venv/bin/pip install ./packages/tgpost ./packages/ka_crawler ./packages/watcher
 export TELEGRAM_BOT_TOKEN='123456789:AA...'
 
 # dry run: one cycle, prints matches, sends nothing, writes no state
-.venv/bin/ka-crawler --once -c config.yaml
+.venv/bin/watcher --once -c config.yaml
 
 # run in the foreground until Ctrl+C
-.venv/bin/ka-crawler -c config.yaml --db state.db
+.venv/bin/watcher -c config.yaml --db state.db
 ```
 
-Paths can also be set via `KA_CRAWLER_CONFIG` and `KA_CRAWLER_DB`.
+Paths can also be set via `WATCHER_CONFIG` and `WATCHER_DB`.
 
 ### Install as a systemd service
 
 Run from the repository root:
 
 ```sh
-sudo useradd --system --home-dir /opt/ka-crawler --shell /usr/sbin/nologin ka-crawler
-sudo mkdir -p /opt/ka-crawler /etc/ka-crawler
-sudo python3 -m venv /opt/ka-crawler/.venv
-sudo /opt/ka-crawler/.venv/bin/pip install ./packages/tgpost ./packages/ka_crawler
+sudo useradd --system --home-dir /opt/watcher --shell /usr/sbin/nologin watcher
+sudo mkdir -p /opt/watcher /etc/watcher
+sudo python3 -m venv /opt/watcher/.venv
+sudo /opt/watcher/.venv/bin/pip install ./packages/tgpost ./packages/ka_crawler ./packages/watcher
 
-sudo cp config.yaml /etc/ka-crawler/config.yaml
-echo 'TELEGRAM_BOT_TOKEN=123456789:AA...' | sudo tee /etc/ka-crawler/env > /dev/null
-sudo chmod 600 /etc/ka-crawler/env
+sudo cp config.yaml /etc/watcher/config.yaml
+echo 'TELEGRAM_BOT_TOKEN=123456789:AA...' | sudo tee /etc/watcher/env > /dev/null
+sudo chmod 600 /etc/watcher/env
 
-sudo cp deploy/ka-crawler.service /etc/systemd/system/
+sudo cp deploy/watcher.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now ka-crawler
+sudo systemctl enable --now watcher
 ```
 
-The unit runs as user `ka-crawler`, restarts automatically (`Restart=always`) and keeps its
-state in `/var/lib/ka-crawler/state.db` (`StateDirectory=`).
+The unit runs as user `watcher`, restarts automatically (`Restart=always`) and keeps its
+state in `/var/lib/watcher/state.db` (`StateDirectory=`).
 
 Common operations:
 
 ```sh
-journalctl -u ka-crawler -f                       # follow the logs
-sudo systemctl restart ka-crawler                 # after editing /etc/ka-crawler/config.yaml
-sudo systemctl stop ka-crawler                    # stop
+journalctl -u watcher -f                       # follow the logs
+sudo systemctl restart watcher                 # after editing /etc/watcher/config.yaml
+sudo systemctl stop watcher                    # stop
 ```
 
 pip copies the code into the venv, so the checkout is not needed at runtime. To update: pull
-the new version in the checkout, run `sudo /opt/ka-crawler/.venv/bin/pip install ./packages/tgpost ./packages/ka_crawler`
+the new version in the checkout, run `sudo /opt/watcher/.venv/bin/pip install ./packages/tgpost ./packages/ka_crawler ./packages/watcher`
 from the repository root again and restart the service.
 
 ## How it behaves
 
+- `watcher --once` dry-runs every configured Source, `watcher --once --source kleinanzeigen`
+  just one (the name of its config section); nothing is sent and no state is written.
 - Each search is polled about every 5 minutes (±30% jitter), fetching page 1 sorted newest
   first; new listings are opened with a 2–5 s pause between requests. If the last listing of
   a page (ignoring sponsored ones) is not known yet, the next page is read too, up to 5 pages
@@ -351,17 +422,20 @@ uv run pytest          # Deprecation(Pending)Warnings fail the run (see pyprojec
 uv run mypy            # strict
 ```
 
-The repo is a [uv](https://docs.astral.sh/uv/) workspace with two packages; the root
+The repo is a [uv](https://docs.astral.sh/uv/) workspace with three packages; the root
 `pyproject.toml` holds the shared dev tooling config.
 
-- `packages/ka_crawler/` is the Kleinanzeigen watcher: search and listing parsing, matching,
-  the cycle, the SQLite state of searches and listings, and the CLI. It turns a listing into a
+- `packages/watcher/` is the program: the `watcher` command, the config (`telegram:` plus one
+  section per Source), the Source interface and the Orchestrator that runs one thread per
+  Source and owns the one bot (all Telegram calls are serialised and paced together).
+- `packages/ka_crawler/` is the Kleinanzeigen Source (a library, no command of its own): search
+  and listing parsing, matching, the cycle and the SQLite state of searches and listings. It turns a listing into a
   `Post` (`posting.py`) and hands it to tgpost.
 - `packages/tgpost/` holds all Telegram code and knows nothing about Kleinanzeigen: sending
   Posts (albums, text, comments mode), the Message map (which Telegram messages belong to which
   Post), heart reactions, edits, deletes, the per-Post send progress, and the startup check.
   Its tables (`posts`, `messages`, `heart_users`, `forwards`) share the state database; a
-  heart is reported to the watcher through a callback, which is how ka-crawler marks a listing
+  heart is reported to the watcher through a callback, which is how Kleinanzeigen marks a listing
   as watched. `tgpost.testing` has the fake Bot API used by both packages' tests.
 
 Tests drive `run_cycle` through `httpx.MockTransport` with real saved pages in

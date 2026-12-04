@@ -11,7 +11,7 @@ import pytest
 
 from ka_crawler.categories import resolve_categories, resolve_search_categories
 from ka_crawler.client import KaClient, search_url
-from ka_crawler.config import Categories, Config, ConfigError, parse_config
+from ka_crawler.config import Categories, Config, ConfigError
 from ka_crawler.cycle import SearchReport, run_cycle
 from ka_crawler.parser import ParseError, category_of_url, parse_category_tree
 from ka_crawler.posting import post_key
@@ -19,7 +19,7 @@ from ka_crawler.store import Store
 
 from .conftest import (
     FakeClock, Item, World, fixture_text, item, listing_html, listing_id, make_config,
-    make_search,
+    make_search, parse_config,
 )
 from .test_update import Scene, methods
 

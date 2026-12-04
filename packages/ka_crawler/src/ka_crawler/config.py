@@ -5,13 +5,9 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
-import yaml
-
 VALID_RADII = (5, 10, 20, 30, 50, 100, 150, 200)
-TOKEN_ENV = "TELEGRAM_BOT_TOKEN"
 
 
 class ConfigError(Exception):
@@ -98,7 +94,7 @@ def _terms(where: str, value: Any) -> tuple[str, ...]:
     return tuple(value)
 
 
-def _chat(where: str, value: Any) -> int | str:
+def parse_chat_id(where: str, value: Any) -> int | str:
     if isinstance(value, bool) or not isinstance(value, int | str) or value == "":
         raise ConfigError(f"{where}: expected a chat id (number or @channelname)")
     return value
@@ -175,21 +171,20 @@ def _parse_match(where: str, raw: Any) -> MatchRule:
     )
 
 
-def parse_config(raw: Any, env: Mapping[str, str], *, require_token: bool = True) -> Config:
-    data = _mapping("config", raw if raw is not None else {})
-    _check_keys("config", data, {"telegram", "searches"})
-    tg = _mapping("telegram", data.get("telegram") or {})
-    _check_keys("telegram", tg, {"default_chat_id", "admin_chat_id"})
-    default_chat = _chat("telegram.default_chat_id", tg["default_chat_id"]) if tg.get("default_chat_id") is not None else None
-    admin_chat = _chat("telegram.admin_chat_id", tg["admin_chat_id"]) if tg.get("admin_chat_id") is not None else None
-
-    token = env.get(TOKEN_ENV) or None
-    if require_token and token is None:
-        raise ConfigError(f"environment variable {TOKEN_ENV} is not set")
-
+def parse_kleinanzeigen(
+    raw: Any,
+    *,
+    default_chat_id: int | str | None,
+    admin_chat_id: int | str | None,
+    bot_token: str | None,
+) -> Config:
+    """Validate the `kleinanzeigen:` section of the config. The chats and the token belong to
+    the shared `telegram:` section; they are passed in and kept on the returned Config."""
+    data = _mapping("kleinanzeigen", raw if raw is not None else {})
+    _check_keys("kleinanzeigen", data, {"searches"})
     raw_searches = data.get("searches")
     if not isinstance(raw_searches, list) or not raw_searches:
-        raise ConfigError("searches: at least one search is required")
+        raise ConfigError("kleinanzeigen.searches: at least one search is required")
     searches: list[Search] = []
     names: set[str] = set()
     for i, raw_search in enumerate(raw_searches):
@@ -232,7 +227,7 @@ def parse_config(raw: Any, env: Mapping[str, str], *, require_token: bool = True
                     f"{where}: radius_km {radius!r} is invalid, must be one of "
                     + "/".join(map(str, VALID_RADII))
                 )
-        chat = _chat(f"{where}.chat_id", s["chat_id"]) if s.get("chat_id") is not None else default_chat
+        chat = parse_chat_id(f"{where}.chat_id", s["chat_id"]) if s.get("chat_id") is not None else default_chat_id
         if chat is None:
             raise ConfigError(f"{where}: no 'chat_id' and no telegram.default_chat_id configured")
         searches.append(
@@ -249,16 +244,4 @@ def parse_config(raw: Any, env: Mapping[str, str], *, require_token: bool = True
                 categories=_parse_categories(f"{where}.categories", s.get("categories")),
             )
         )
-    return Config(tuple(searches), token, admin_chat, default_chat)
-
-
-def load_config(path: Path, env: Mapping[str, str], *, require_token: bool = True) -> Config:
-    try:
-        text = Path(path).read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ConfigError(f"cannot read config file {path}: {exc.strerror}") from exc
-    try:
-        raw = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        raise ConfigError(f"config file {path} is not valid YAML: {exc}") from exc
-    return parse_config(raw, env, require_token=require_token)
+    return Config(tuple(searches), bot_token, admin_chat_id, default_chat_id)

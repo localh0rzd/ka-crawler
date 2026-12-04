@@ -1,0 +1,101 @@
+"""What the Orchestrator asks of a Source, and what it gives a Source in return."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+from tgpost import ChatUse, PostKey, PostSender
+
+
+@dataclass(frozen=True)
+class Heart:
+    """A Post became hearted (`hearted`) or lost its last heart."""
+
+    key: PostKey
+    hearted: bool
+
+
+@dataclass(frozen=True)
+class SourceContext:
+    """What a running Source gets from the Orchestrator, once per start of its thread.
+
+    `telegram` is the only way to reach Telegram: calls of all Sources are serialised onto the
+    one bot and paced together. `db_path` is the shared state file: a Source opens its own
+    SQLite connection to it (WAL) in the thread that uses it. `clock` / `sleep` /
+    `should_stop` are the Orchestrator's, so tests and shutdown reach every Source alike
+    (`sleep` returns early on stop).
+    """
+
+    db_path: Path
+    telegram: PostSender
+    clock: Callable[[], float]
+    sleep: Callable[[float], None]
+    should_stop: Callable[[], bool]
+
+
+class SourceSession(Protocol):
+    """One run of a Source inside its thread (a restart after a crash opens a new one)."""
+
+    def due_at(self) -> float:
+        """Clock time at which `poll` has work next. The thread sleeps until then; a `poll`
+        must move it into the future."""
+        ...
+
+    def apply_hearts(self, hearts: Sequence[Heart]) -> None:
+        """The Orchestrator read these hearts (any Source's; keep your own by `key.source`)
+        since the last cycle."""
+        ...
+
+    def poll(self) -> None:
+        """Run the work that is due: read the site, match, send Posts. Never talks to Telegram
+        except through `SourceContext.telegram`. May raise; the Orchestrator restarts the
+        Source after a pause."""
+        ...
+
+    def recheck(self) -> None:
+        """Re-check the Hearted items that are due and bring their Posts up to date. Called
+        after every `poll`."""
+        ...
+
+    def download(self, url: str) -> bytes:
+        """Fetch a Post photo through this Source's own HTTP client (and politeness rules)."""
+        ...
+
+    def close(self) -> None: ...
+
+
+class Source(Protocol):
+    """One watched website, as the Orchestrator sees it. Built from the config, holds no
+    thread-bound resources: those belong to the `SourceSession`."""
+
+    name: str
+
+    def chat_uses(self) -> Sequence[ChatUse]:
+        """Every chat the config names for this Source (for the startup check)."""
+        ...
+
+    def prepare(self, db_path: Path, sleep: Callable[[float], None]) -> None:
+        """Startup, once, in the main thread, after the Telegram check: create / migrate this
+        Source's tables in the state file and check the config against the live site (e.g.
+        resolve places). Raises `ConfigError` for a problem the user must fix. Runs before the
+        Orchestrator opens the Telegram tables, so a state file from before them can be
+        migrated first."""
+        ...
+
+    def open(self, ctx: SourceContext) -> SourceSession:
+        """Start running; called inside the Source's thread."""
+        ...
+
+    def close(self) -> None:
+        """Release what `prepare` opened (at shutdown)."""
+        ...
+
+    def dry_run(
+        self, *, sleep: Callable[[float], None], out: Callable[[str], None]
+    ) -> None:
+        """One cycle against the live site, matches printed through `out`; nothing sent, no
+        state written."""
+        ...

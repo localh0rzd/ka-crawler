@@ -1,20 +1,44 @@
+"""Kleinanzeigen behaviour under `watcher`: the long-running loop and the command line."""
+
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 
-import httpx
 import pytest
 
-from ka_crawler.cli import main
-from ka_crawler.runner import IDLE_TICK, run_forever
+from ka_crawler.config import Config
 from ka_crawler.store import Store
+from watcher.cli import main
+from watcher.kleinanzeigen import KleinanzeigenSource
+from watcher.orchestrator import Orchestrator
 
-from .conftest import TOKEN, FakeClock, World, item, make_config, make_search
+from .conftest import (
+    ADMIN, TOKEN, FakeClock, World, item, make_config, make_search,
+)
 
 
-def test_run_forever_polls_repeatedly_at_jittered_intervals(
-    store: Store, clock: FakeClock, caplog: pytest.LogCaptureFixture
+def run_watcher(
+    config: Config, db: Path, w: World, clock: FakeClock, *, seconds: float
+) -> None:
+    """Run the Orchestrator with the Kleinanzeigen Source on the fake clock for `seconds`."""
+    stop = threading.Event()
+    start = clock()
+
+    def sleep(s: float) -> None:  # only the Source thread sleeps, so the clock has one writer
+        clock.sleep(s)
+        if clock() - start > seconds:
+            stop.set()
+
+    Orchestrator(
+        [KleinanzeigenSource(config, transport=w.client._transport)], token=TOKEN,
+        admin_chat_id=ADMIN, db_path=db, http=w.client, stop=stop, clock=clock, sleep=sleep,
+    ).run()
+
+
+def test_polls_repeatedly_at_jittered_intervals(
+    store: Store, db_path: Path, clock: FakeClock, caplog: pytest.LogCaptureFixture
 ):
     caplog.set_level(logging.INFO)
     w = World()
@@ -24,35 +48,17 @@ def test_run_forever_polls_repeatedly_at_jittered_intervals(
     polls = lambda: sum(  # noqa: E731
         not r.url.path.startswith("/s-anzeige/") for r in w.ka_requests
     )
-    start = clock()
-    run_forever(make_config(make_search()), store, w.client, clock=clock, sleep=clock.sleep,
-                should_stop=lambda: clock() - start > 3000)
+    run_watcher(make_config(make_search()), db_path, w, clock, seconds=3000)
     assert 7 <= polls() <= 15  # ~every 5 minutes for ~50 minutes
     assert "search=rad seen=1" in caplog.text
-
-
-def test_run_forever_survives_crashes(store: Store, clock: FakeClock, monkeypatch: pytest.MonkeyPatch):
-    import ka_crawler.runner as runner
-
-    calls = []
-
-    def boom(*a, **k):
-        calls.append(1)
-        raise RuntimeError("kaboom")
-
-    monkeypatch.setattr(runner, "run_cycle", boom)
-    stops = iter([False, False, False, True])
-    run_forever(make_config(make_search()), store, World().client, clock=clock,
-                sleep=clock.sleep, should_stop=lambda: next(stops))
-    assert len(calls) == 3
-    assert clock.sleeps == [IDLE_TICK] * 3
 
 
 def write_config(tmp_path: Path) -> Path:
     p = tmp_path / "c.yaml"
     p.write_text(
-        "telegram: {default_chat_id: 1}\nsearches:\n  - name: x\n    term: rennrad\n"
-        "    location: Leipzig\n    radius_km: 10\n    match: {all: [unbenutzt]}\n"
+        "telegram: {default_chat_id: 1}\nkleinanzeigen:\n  searches:\n    - name: x\n"
+        "      term: rennrad\n      location: Leipzig\n      radius_km: 10\n"
+        "      match: {all: [unbenutzt]}\n"
     )
     return p
 
@@ -60,7 +66,7 @@ def write_config(tmp_path: Path) -> Path:
 def test_once_prints_matches_without_telegram(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ):
-    from .conftest import with_description, listing_html
+    from .conftest import listing_html, with_description
 
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.setattr("time.sleep", lambda s: None)
@@ -204,16 +210,29 @@ def test_bot_token_never_appears_in_info_logs(
     assert "api.telegram.org" not in caplog.text
 
 
-def test_redact_removes_token_from_urls_and_tracebacks():
-    from ka_crawler.logsetup import RedactingFormatter, redact
+# ---- channels with comments, under the Orchestrator -----------------------------------------
+def test_getchat_failure_stops_the_watcher_before_any_cycle(
+    db_path: Path, clock: FakeClock
+):
+    from tgpost import TelegramConfigError
 
-    assert redact("POST https://api.telegram.org/bot123:AB-c_d/sendMessage x") == (
-        "POST https://api.telegram.org/bot<redacted>/sendMessage x"
-    )
-    try:
-        raise RuntimeError("boom https://api.telegram.org/bot123:SECRET/getMe")
-    except RuntimeError:
-        import sys
+    from .test_cycle import CHANNEL, channel_cfg, channel_world
 
-        rec = logging.LogRecord("n", logging.ERROR, "f", 1, "failed", None, sys.exc_info())
-    assert "SECRET" not in RedactingFormatter("%(message)s").format(rec)
+    w = channel_world()
+    w.chat_errors[CHANNEL] = (400, "Bad Request: chat not found")
+    with pytest.raises(TelegramConfigError, match=str(CHANNEL)):
+        run_watcher(channel_cfg(), db_path, w, clock, seconds=100)
+    assert w.ka_requests == [] and w.sent == []
+
+
+def test_watcher_discovers_channels_and_posts_comments(
+    store: Store, db_path: Path, clock: FakeClock
+):
+    from .test_cycle import GROUP, channel_cfg, channel_world, seeded
+
+    w = channel_world()
+    w.clock = clock
+    seeded(store)
+    run_watcher(channel_cfg(), db_path, w, clock, seconds=100)
+    assert [r.method for r in w.sent] == ["sendMediaGroup", "sendMessage"]
+    assert w.sent[1].chat_id == GROUP

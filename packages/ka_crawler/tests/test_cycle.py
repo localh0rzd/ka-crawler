@@ -14,7 +14,6 @@ from ka_crawler.config import Config
 from ka_crawler.cycle import RuntimeState, SearchReport, _hash, run_cycle
 from ka_crawler.posting import make_poster, post_key
 from tgpost import ChatLookupError, Poster
-from ka_crawler.runner import run_forever
 from ka_crawler.store import Store
 
 from .conftest import (
@@ -1301,26 +1300,6 @@ def test_getchat_failure_is_a_clear_startup_error(store: Store, clock: FakeClock
     n = make_poster(w.client, TOKEN, clock.sleep, ka, clock, store)
     with pytest.raises(ChatLookupError, match=str(CHANNEL)):
         n.discover([CHANNEL])
-
-
-def test_getchat_failure_stops_run_forever_before_any_cycle(store: Store, clock: FakeClock):
-    w = channel_world()
-    w.chat_errors[CHANNEL] = (400, "Bad Request: chat not found")
-    with pytest.raises(ChatLookupError, match=str(CHANNEL)):
-        run_forever(channel_cfg(), store, w.client, clock=clock, sleep=clock.sleep,
-                    should_stop=lambda: False)
-    assert w.ka_requests == [] and w.sent == []
-
-
-def test_run_forever_discovers_channels_and_posts_comments(store: Store, clock: FakeClock):
-    w = channel_world()
-    w.clock = clock
-    seeded(store)
-    start = clock()
-    run_forever(channel_cfg(), store, w.client, clock=clock, sleep=clock.sleep,
-                should_stop=lambda: clock() - start > 100)
-    assert [r.method for r in w.sent] == ["sendMediaGroup", "sendMessage"]
-    assert w.sent[1].chat_id == GROUP
 
 
 def test_getupdates_is_not_delayed_by_the_gap_and_sends_stay_two_seconds_apart(

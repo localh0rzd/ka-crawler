@@ -1400,3 +1400,36 @@ def test_old_separate_extras_are_not_merged_without_new_photos(scene: Scene):
     n = len(scene.w.sent)
     scene.cycle()
     assert scene.since(n) == []
+
+
+# ---- resync_watched ------------------------------------------------------------------------
+def _listing(store: Store, ad: str, watched: bool) -> None:
+    store.save("rad", ad, teaser_hash="x", desc_hash="y", matched=True, notified=True)
+    store.set_watched("rad", ad, watched)
+
+
+def test_resync_watched_hearted_row_makes_listing_watched(store: Store) -> None:
+    _listing(store, "1", False)
+    store.posts.add_messages(post_key("rad", "1"), [SentMessage(1, 10, "album", 0, "u", "t")])
+    store.posts.set_hearted(1, 10, True)
+    store.resync_watched()
+    assert [r.ad_id for r in store.watched("rad")] == ["1"]
+
+
+def test_resync_watched_unhearted_rows_unwatch_listing(store: Store) -> None:
+    _listing(store, "1", True)
+    store.posts.add_messages(post_key("rad", "1"), [SentMessage(1, 10, "album", 0, "u", "t")])
+    store.resync_watched()
+    assert store.watched("rad") == []
+
+
+def test_resync_watched_keeps_watched_listing_without_message_rows(store: Store) -> None:
+    _listing(store, "1", True)  # its Post was deleted: no map rows, but still watched
+    store.resync_watched()
+    assert [r.ad_id for r in store.watched("rad")] == ["1"]
+
+
+def test_store_uses_wal_journal(db_path: Path) -> None:
+    s = Store(db_path)
+    assert s._db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    s.close()

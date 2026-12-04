@@ -1,21 +1,21 @@
 [Unit]
-Description=Kleinanzeigen search watcher (Telegram notifications)
+Description=Deal watcher (Kleinanzeigen, Telegram notifications)
 Wants=network-online.target
 After=network-online.target
 
 [Service]
 Type=simple
 # Adjust paths/user. The env file holds: TELEGRAM_BOT_TOKEN=123456:ABC...
-User=ka-crawler
-WorkingDirectory=/opt/ka-crawler
-EnvironmentFile=/etc/ka-crawler/env
-Environment=KA_CRAWLER_CONFIG=/etc/ka-crawler/config.yaml
-Environment=KA_CRAWLER_DB=/var/lib/ka-crawler/state.db
+User=watcher
+WorkingDirectory=/opt/watcher
+EnvironmentFile=/etc/watcher/env
+Environment=WATCHER_CONFIG=/etc/watcher/config.yaml
+Environment=WATCHER_DB=/var/lib/watcher/state.db
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/opt/ka-crawler/.venv/bin/ka-crawler
+ExecStart=/opt/watcher/.venv/bin/watcher
 Restart=always
 RestartSec=10
-StateDirectory=ka-crawler
+StateDirectory=watcher
 
 # Hardening
 NoNewPrivileges=true

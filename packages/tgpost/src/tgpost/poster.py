@@ -8,7 +8,7 @@ import tempfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 
@@ -51,6 +51,27 @@ class CommentTarget:
 
     channel_id: int
     discussion_id: int
+
+
+class PostSender(Protocol):
+    """What a Source may ask of Telegram: send, edit and delete Posts and warn the admin.
+    `Poster` implements it; the Orchestrator hands each Source a view that serialises the calls
+    of all Sources onto the one bot."""
+
+    def send_post(
+        self, chat_id: int | str, key: PostKey, post: Post,
+        on_progress: Callable[[SendProgress], None] = ...,
+    ) -> None: ...
+
+    def update_post(
+        self, key: PostKey, chat_id: int | str, post: Post, surplus_text: str
+    ) -> None: ...
+
+    def delete_post(self, key: PostKey, stale_text: str) -> None: ...
+
+    def mark_gone(self, key: PostKey, marker: str) -> None: ...
+
+    def send_warning(self, chat_id: int | str, text: str) -> None: ...
 
 
 class Poster:

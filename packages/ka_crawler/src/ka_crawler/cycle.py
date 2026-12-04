@@ -9,7 +9,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 import httpx
-from tgpost import DiscussionAccessError, Poster, TelegramError
+from tgpost import DiscussionAccessError, PostSender, Poster, TelegramError
 
 from .client import Blocked, FetchError, KaClient, ListingGone, search_url
 from .config import Config, Search
@@ -94,13 +94,15 @@ def run_cycle(
     out: Callable[[str], None] = print,
     ka: KaClient | None = None,
     should_stop: Callable[[], bool] = lambda: False,
-    poster: Poster | None = None,
+    poster: PostSender | Poster | None = None,
+    poll_hearts: bool = True,
 ) -> list[SearchReport]:
     """Run every search that is due once. Never raises for per-search problems.
 
     `ka` lets the caller share one politeness state (request pacing) across cycles and
     startup; `poster` the long-lived Telegram client of a long-running process (it knows
-    which chats are channels with comments); `should_stop` is checked between searches and between listings, never mid-send.
+    which chats are channels with comments); `poll_hearts` reads the hearts at the start of the cycle when `poster` is a `Poster` (a view
+    of a shared bot cannot: its owner reads them); `should_stop` is checked between searches and between listings, never mid-send.
     """
     state = state if state is not None else RuntimeState()
     rng = rng or random.Random()
@@ -110,11 +112,12 @@ def run_cycle(
     elif poster is None:
         poster = make_poster(client, config.bot_token or "", sleep, ka, clock, store)
     runner = _Runner(config, store, ka, poster, clock, state, dry_run, out, should_stop)
+    read_hearts = poster.poll_reactions if poll_hearts and isinstance(poster, Poster) else None
     reports: list[SearchReport] = []
-    if poster is not None and any(
+    if read_hearts is not None and any(
         clock() >= state.for_search(s.name).next_due for s in config.searches
     ):
-        runner.poll_reactions()  # hearts set since the last cycle decide what is rechecked
+        runner.poll_reactions(read_hearts)  # hearts set since the last cycle decide what is rechecked
     for search in config.searches:
         if should_stop():
             break
@@ -134,7 +137,7 @@ def run_cycle(
                         search.name, exc, backoff_delay(st.failures))
             runner.warn(
                 "blocked",
-                f"ka-crawler: Kleinanzeigen appears to block requests (search "
+                f"Kleinanzeigen: the site appears to block requests (search "
                 f"'{search.name}'): {exc}. Backing off.",
             )
         except Exception as exc:  # noqa: BLE001 - isolate failures per search
@@ -152,7 +155,7 @@ class _Runner:
         config: Config,
         store: Store,
         ka: KaClient,
-        poster: Poster | None,
+        poster: PostSender | None,
         clock: Callable[[], float],
         state: RuntimeState,
         dry_run: bool,
@@ -190,10 +193,9 @@ class _Runner:
             return
         self.state.last_warning[kind] = now
 
-    def poll_reactions(self) -> None:
-        assert self.poster is not None
+    def poll_reactions(self, read: Callable[[], None]) -> None:
         try:
-            self.poster.poll_reactions()
+            read()
         except TelegramError as exc:
             log.warning("could not read reactions: %s", exc)
 
@@ -225,7 +227,7 @@ class _Runner:
                 return True
             self.warn(
                 "layout",
-                f"ka-crawler: search '{search.name}' returned a page with no listings and "
+                f"Kleinanzeigen: search '{search.name}' returned a page with no listings and "
                 "no 'no results' message. The site layout probably changed.",
             )
             report.errors.append("layout change: no listings parsed")
@@ -358,7 +360,7 @@ class _Runner:
         except ParseError as exc:
             self.warn(
                 "layout",
-                f"ka-crawler: could not parse listing page {url} ({exc}). "
+                f"Kleinanzeigen: could not parse listing page {url} ({exc}). "
                 "The site layout probably changed.",
             )
             raise FetchError(f"{url}: {exc}") from exc

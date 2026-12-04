@@ -1,6 +1,7 @@
-# ka-crawler example configuration. Copy to config.yaml and adjust.
+# watcher example configuration. Copy to config.yaml and adjust.
 # The bot token is NOT stored here: set TELEGRAM_BOT_TOKEN in the environment.
 # Config changes take effect after a restart.
+# One section per Source; a Source without a section does not run (at least one is required).
 
 telegram:
   default_chat_id: 123456789
@@ -10,35 +11,36 @@ telegram:
   # description goes into its comment thread. Needs the bot as admin in the channel ("Post
   # messages") and in the discussion group, and no webhook on the bot. See README.
 
-searches:
-  - name: rennrad-leipzig         # used in logs and state
-    term: rennrad
-    # location is optional: leave both location and location_id out (and radius_km too) to
-    # search all of Germany. Each poll reads result pages until it reaches a listing it
-    # already knows, at most 5 pages (25 listings each); a very broad term can exceed that and
-    # miss listings, so keep it narrow or use a location.
-    location: Leipzig             # resolved at startup, logged as "Leipzig → 4233 (Leipzig - Sachsen)"
-    # location_id: 4233           # optional explicit override (skips the lookup)
-    radius_km: 10                 # one of 5/10/20/30/50/100/150/200; required with a location,
-                                  # not allowed without one
-    # chat_id: 123456789          # optional, defaults to telegram.default_chat_id (may be a channel id)
-    private_only: false           # skip commercial sellers
-    backfill: false               # true: also notify about matches already online on first run
-    # categories: optional. Ids: the number after the "c" in a Kleinanzeigen category page URL
-    # (e.g. .../s-fahrraeder/c217), or see https://www.kleinanzeigen.de/s-kategorien.html.
-    # A parent id covers its subcategories; the more specific id wins (include 210 + exclude
-    # 280 = everything in 210 except 280; exclude 195 + include 197 = everything except
-    # Immobilien, but with its subcategory 197). An include below an excluded parent is an
-    # exception, not a whitelist; any other include limits the search to the included ids.
-    # The same id in both lists is an error. A single plain include id is filtered by
-    # Kleinanzeigen itself; several includes or excludes are filtered locally, so skipped
-    # listings still count towards the 5-page limit. Unknown ids stop the program at startup.
-    # categories:
-    #   include: [210]            # a single id may also be written without brackets
-    #   exclude: [280]
-    match:                        # all optional; case-insensitive; title + full description
-      all: ["unbenutzt"]          # every term must appear
-      any: ["OVP", "originalverpackt"]   # at least one must appear
-      none: ["defekt", "bastler"] # reject if any appears
-      regex: '\b(52|54) ?cm\b'
-      price: {min: 50, max: 300}  # listings without a numeric price ("VB", "Zu verschenken") pass
+kleinanzeigen:
+  searches:
+    - name: rennrad-leipzig         # used in logs and state
+      term: rennrad
+      # location is optional: leave both location and location_id out (and radius_km too) to
+      # search all of Germany. Each poll reads result pages until it reaches a listing it
+      # already knows, at most 5 pages (25 listings each); a very broad term can exceed that and
+      # miss listings, so keep it narrow or use a location.
+      location: Leipzig             # resolved at startup, logged as "Leipzig → 4233 (Leipzig - Sachsen)"
+      # location_id: 4233           # optional explicit override (skips the lookup)
+      radius_km: 10                 # one of 5/10/20/30/50/100/150/200; required with a location,
+                                    # not allowed without one
+      # chat_id: 123456789          # optional, defaults to telegram.default_chat_id (may be a channel id)
+      private_only: false           # skip commercial sellers
+      backfill: false               # true: also notify about matches already online on first run
+      # categories: optional. Ids: the number after the "c" in a Kleinanzeigen category page URL
+      # (e.g. .../s-fahrraeder/c217), or see https://www.kleinanzeigen.de/s-kategorien.html.
+      # A parent id covers its subcategories; the more specific id wins (include 210 + exclude
+      # 280 = everything in 210 except 280; exclude 195 + include 197 = everything except
+      # Immobilien, but with its subcategory 197). An include below an excluded parent is an
+      # exception, not a whitelist; any other include limits the search to the included ids.
+      # The same id in both lists is an error. A single plain include id is filtered by
+      # Kleinanzeigen itself; several includes or excludes are filtered locally, so skipped
+      # listings still count towards the 5-page limit. Unknown ids stop the program at startup.
+      # categories:
+      #   include: [210]            # a single id may also be written without brackets
+      #   exclude: [280]
+      match:                        # all optional; case-insensitive; title + full description
+        all: ["unbenutzt"]          # every term must appear
+        any: ["OVP", "originalverpackt"]   # at least one must appear
+        none: ["defekt", "bastler"] # reject if any appears
+        regex: '\b(52|54) ?cm\b'
+        price: {min: 50, max: 300}  # listings without a numeric price ("VB", "Zu verschenken") pass

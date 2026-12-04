@@ -13,7 +13,16 @@ from typing import Any
 import httpx
 import pytest
 
-from ka_crawler.config import Config, MatchRule, Search
+import yaml
+
+from ka_crawler.config import (
+    Config,
+    ConfigError,
+    MatchRule,
+    Search,
+    parse_chat_id,
+    parse_kleinanzeigen,
+)
 from ka_crawler.store import Store
 from tgpost.testing import TOKEN, FakeClock, FakeTelegram, TgRequest
 
@@ -207,6 +216,26 @@ class World(FakeTelegram):
         return httpx.Response(
             200, text=self.search_pages.get(page, fixture_text("search_empty.html"))
         )
+
+def parse_config(raw: Any, env: dict[str, str], *, require_token: bool = True) -> Config:
+    """The Kleinanzeigen part of a whole-file config of the form the tests write:
+    `telegram:` (chats) and `searches:`. Only the section is ka_crawler's business; the
+    real file layout and the token are the watcher's (see its tests)."""
+    tg = raw.get("telegram") or {}
+    chats = {k: parse_chat_id(f"telegram.{k}", tg[k]) if tg.get(k) is not None else None
+             for k in ("default_chat_id", "admin_chat_id")}
+    return parse_kleinanzeigen(
+        {"searches": raw.get("searches")}, bot_token=env.get("TELEGRAM_BOT_TOKEN"), **chats,
+    )
+
+
+def load_config(path: Path, env: dict[str, str], *, require_token: bool = True) -> Config:
+    try:
+        raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ConfigError(str(exc)) from exc
+    return parse_config(raw, env)
+
 
 def make_search(**kw: Any) -> Search:
     base: dict[str, Any] = {

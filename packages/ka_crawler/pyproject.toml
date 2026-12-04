@@ -11,11 +11,7 @@ dependencies = [
     "tgpost",
     "httpx>=0.28",
     "selectolax>=1.0",
-    "PyYAML>=6.0",
 ]
-
-[project.scripts]
-ka-crawler = "ka_crawler.cli:main"
 
 [tool.uv.sources]
 tgpost = { workspace = true }

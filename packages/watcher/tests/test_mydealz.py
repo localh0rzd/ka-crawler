@@ -63,9 +63,8 @@ def test_the_next_poll_is_due_after_the_interval_with_twenty_percent_jitter(tmp_
     assert session.due_at() <= clock()  # due at once
     delays = set()
     for _ in range(30):
-        before = clock()
-        session.poll()
-        delays.add(round(session.due_at() - before))
+        session.poll()  # its polite pauses (the /hot read) move the clock; the delay counts after
+        delays.add(round(session.due_at() - clock()))
     assert all(80 <= d <= 120 for d in delays) and len(delays) > 5
     session.close()
     source.close()

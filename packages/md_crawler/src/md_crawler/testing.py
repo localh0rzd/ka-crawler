@@ -47,12 +47,19 @@ def thread_page(description_html: str = "") -> str:
 
 
 class FakeMydealz:
-    """Serves `/alles` from `threads` (or `body`) with `status`, and `/share-deal/<id>` (redirecting
+    """Serves `/alles` from `threads` (or `body`) with `status`; `/alles?page=N` (N >= 2) from
+    `older_pages[N - 2]` (an empty page beyond them); `/hot` (redirecting to `/trending` like the
+    site) from `hot_threads` (default: the same as `threads`, so it adds nothing new); and
+    `/share-deal/<id>` (redirecting
     to `/deals/<slug>-<id>` like the site) from `descriptions` (thread id -> description HTML;
     default empty) or `thread_body` with `thread_status`; records the requests."""
 
     def __init__(self) -> None:
         self.threads: list[dict[str, Any]] = []
+        self.older_pages: list[list[dict[str, Any]]] = []
+        self.hot_threads: list[dict[str, Any]] | None = None
+        self.hot_status = 200
+        self.older_status: dict[int, int] = {}  # page number -> status to serve it with
         self.descriptions: dict[str, str] = {}
         self.requests: list[httpx.Request] = []
         self.status = 200
@@ -61,6 +68,11 @@ class FakeMydealz:
         self.thread_body: str | None = None  # serve this Thread page instead of the built one
         self.transport = httpx.MockTransport(self._handle)
         self.client = httpx.Client(transport=self.transport, follow_redirects=True)
+
+    @property
+    def list_requests(self) -> list[httpx.Request]:
+        """The list page requests: `/alles` (any page) and `/hot` (the redirect is not counted)."""
+        return [r for r in self.requests if r.url.path in ("/alles", "/hot")]
 
     @property
     def thread_requests(self) -> list[httpx.Request]:
@@ -72,8 +84,17 @@ class FakeMydealz:
         assert req.url.host == "www.mydealz.de", req.url
         path = req.url.path
         if path == "/alles":
+            page = int(req.url.params.get("page", "1"))
+            if page >= 2:
+                older = self.older_pages[page - 2] if page - 2 < len(self.older_pages) else []
+                return httpx.Response(self.older_status.get(page, 200), text=alles_page(*older))
             text = self.body if self.body is not None else alles_page(*self.threads)
             return httpx.Response(self.status, text=text)
+        if path == "/hot":
+            return httpx.Response(301, headers={"location": "/trending"})
+        if path == "/trending":
+            hot = self.threads if self.hot_threads is None else self.hot_threads
+            return httpx.Response(self.hot_status, text=alles_page(*hot))
         if path.startswith("/share-deal/"):
             thread_id = path.rsplit("/", 1)[1]
             return httpx.Response(302, headers={"location": f"/deals/deal-{thread_id}"})

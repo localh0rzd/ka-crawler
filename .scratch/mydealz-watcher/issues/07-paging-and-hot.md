@@ -4,10 +4,19 @@
 
 **Blocked by:** 05
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Fixtures: `/alles` page 2, `/hot`
-- [ ] Test: a Thread at 10° not posted, seen later on `/hot` at 200°, posted once
-- [ ] Test: downtime gap pages down and posts oldest first; limit warning
-- [ ] README: how downtime is caught up and that Threads getting hot later are still posted
-- [ ] No deprecated libraries or APIs
+- [x] Fixtures: `/alles` page 2, `/hot`
+- [x] Test: a Thread at 10° not posted, seen later on `/hot` at 200°, posted once
+- [x] Test: downtime gap pages down and posts oldest first; limit warning
+- [x] README: how downtime is caught up and that Threads getting hot later are still posted
+- [x] No deprecated libraries or APIs
+
+## Comments
+
+- Fixtures captured live 2026-12-04 with one plain request each (browser User-Agent): `alles_page2.html` (`/alles?page=2`, the page 2 URL) and `hot.html` (`/hot` answers 301 to `/trending`, followed). Untrimmed like the other list fixtures; 30 Threads each, page 2 disjoint from the `alles.html` fixture. Covered by parser tests.
+- Store semantics changed: a Watch's decision is final (`handled`) only when the Thread was posted, seeded silently while passing the list rules, or failed the `match` rule (description is not re-read). A Thread failing a list-page rule (price, temperature, ...) is re-evaluated each time it is seen, cheaply, with no Thread page request. `matched` now means "passed the list rules"; existing rows with `matched = 0` from old `match` failures get one more evaluation.
+- Paging only starts when the store already knows some Thread (a fresh install would otherwise read 5 pages and always warn).
+- A block on an extra page or `/hot` backs off like a page 1 block; Threads already read are still stored and checked but no Thread page is fetched. A failure on an extra page stops paging; a non-block failure on `/hot` is only reported (no admin warning).
+- `/hot` and extra pages are preceded by the same 2-5 s pause as Thread pages. Order: oldest first across the `/alles` pages read, then Threads seen only on `/hot`. A Thread on several pages is evaluated once, with the `/alles` copy.
+- Existing tests adapted: cycle tests now see a `/hot` request and one more polite sleep; the watcher jitter test measures from the clock after the poll; fixtures with one new Thread keep a known Thread on page 1 so no paging starts. `FakeMydealz` gained `older_pages`, `hot_threads` (default: same as `threads`), `hot_status`, `older_status`, `list_requests`.

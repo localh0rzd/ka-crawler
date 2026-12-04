@@ -20,7 +20,13 @@ USER_AGENT = (
 )
 HEADERS = {"User-Agent": USER_AGENT, "Accept-Language": "de-DE,de;q=0.9"}
 ALLES_URL = f"{BASE_URL}/alles"
+HOT_URL = f"{BASE_URL}/hot"  # answers 301 to /trending; the client follows it
 DELAY_RANGE = (2.0, 5.0)  # seconds before a Thread page request, as Kleinanzeigen's page delay
+
+
+def alles_page_url(page: int) -> str:
+    """`/alles` page `page` (1-based; page 1 has no query)."""
+    return ALLES_URL if page == 1 else f"{ALLES_URL}?page={page}"
 
 
 def thread_page_url(thread_id: str) -> str:
@@ -57,6 +63,12 @@ class MdClient:
         except httpx.HTTPError as exc:
             raise FetchError(f"{url}: {exc}") from exc
         return Page(resp.status_code, resp.text)
+
+    def get_list_page(self, url: str) -> Page:
+        """A further list page (`/alles?page=N`, `/hot`), after the same polite 2-5 s pause as
+        a Thread page; page 1 of `/alles` is fetched with `get_page`, it starts the cycle."""
+        self._sleep(self._rng.uniform(*DELAY_RANGE))
+        return self.get_page(url)
 
     def get_thread_page(self, thread_id: str) -> Page:
         """The Thread page (`/share-deal/<id>`, the client follows the redirect to

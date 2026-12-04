@@ -83,14 +83,26 @@ class Store:
         )
         self._db.commit()
 
-    def handled(self, watch_name: str, thread_id: str) -> bool:
-        """The Watch has already decided about this Thread (posted it, or passed on it)."""
+    def knows_thread(self, thread_id: str) -> bool:
+        """The Thread was seen on some page before."""
         return self._db.execute(
-            "SELECT 1 FROM md_thread_watch WHERE watch_name = ? AND thread_id = ?",
+            "SELECT 1 FROM md_threads WHERE thread_id = ?", (thread_id,)
+        ).fetchone() is not None
+
+    def handled(self, watch_name: str, thread_id: str) -> bool:
+        """The Watch has made its final decision about this Thread: posted it, recorded it
+        silently, or turned it down on its `match` rule. A Thread that failed a list-page rule
+        (price, temperature, ...) is not handled: its data changes, so it is judged again each
+        time it is seen."""
+        return self._db.execute(
+            "SELECT 1 FROM md_thread_watch WHERE watch_name = ? AND thread_id = ? "
+            "AND (matched = 1 OR notified = 1)",
             (watch_name, thread_id),
         ).fetchone() is not None
 
     def record(self, watch_name: str, thread_id: str, *, matched: bool, notified: bool) -> None:
+        """`matched`: the Thread passed the Watch's list-page rules (so the decision is final,
+        see `handled`); `notified`: it was posted."""
         self._db.execute(
             "INSERT OR REPLACE INTO md_thread_watch (watch_name, thread_id, matched, notified) "
             "VALUES (?, ?, ?, ?)",

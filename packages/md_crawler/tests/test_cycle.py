@@ -210,12 +210,14 @@ def test_dry_run_prints_matches_sends_nothing_and_needs_no_seeding(
     assert len(site.thread_requests) == 2  # the description may hold the match, so it is read
 
 
-def test_one_cycle_makes_one_request_to_alles(
+def test_one_cycle_reads_alles_page_1_and_hot_once(
     site: FakeMydealz, store: Store, poster: Poster
 ):
     site.threads = [thread_json(1)]
     cycle(site, store, poster)  # first start: silent, so no Thread page either
-    assert [str(r.url) for r in site.requests] == ["https://www.mydealz.de/alles"]
+    # plus /hot, which is read every cycle (the redirect to /trending is followed)
+    assert [str(r.url) for r in site.list_requests] == [
+        "https://www.mydealz.de/alles", "https://www.mydealz.de/hot"]
     assert "Mozilla" in site.requests[0].headers["user-agent"]
 
 
@@ -509,10 +511,11 @@ def test_thread_page_requests_are_preceded_by_a_polite_delay(
     site: FakeMydealz, store: Store, poster: Poster
 ):
     seed(site, store, poster)
-    site.threads = [thread_json(1), thread_json(2), thread_json(3)]
+    site.threads = [thread_json(1), thread_json(2), thread_json(3), thread_json(100)]
     clock = FakeClock()
     cycle(site, store, poster, clock=clock)
-    assert len(clock.sleeps) == 3 and all(2.0 <= s <= 5.0 for s in clock.sleeps)
+    # three Thread pages and /hot
+    assert len(clock.sleeps) == 4 and all(2.0 <= s <= 5.0 for s in clock.sleeps)
 
 
 def test_a_blocked_thread_page_is_retried_next_cycle_stops_the_cycle_and_backs_off(
@@ -546,7 +549,7 @@ def test_a_thread_page_error_skips_the_thread_and_retries_it_next_cycle(
     site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
 ):
     seed(site, store, poster)
-    site.threads = [thread_json(1)]
+    site.threads = [thread_json(1), thread_json(100)]
     site.thread_status = 500
     report = cycle(site, store, poster)
     assert tg.sent == [] and report.retry_after is None and len(report.errors) == 1
@@ -568,3 +571,193 @@ def test_a_thread_page_without_a_description_is_a_layout_change_and_warns_the_ad
     assert [r for r in tg.sent if str(r.chat_id) != str(ADMIN)] == []
     assert len(admin_texts(tg)) == 1 and "description" in admin_texts(tg)[0]
     assert report.retry_after is None and any("layout" in e for e in report.errors)
+
+
+# --- paging after downtime, and late temperature via /hot ---
+
+HOT = {"rules": {"min_temperature": 100}}
+
+
+def page_numbers(site: FakeMydealz) -> list[str]:
+    return [r.url.params.get("page", "1") for r in site.requests if r.url.path == "/alles"]
+
+
+def posted_ids(tg: FakeTelegram) -> list[str]:
+    return [r.media[0]["caption"].rsplit("/", 1)[1] for r in tg.sent if r.media]
+
+
+def test_a_thread_below_min_temperature_is_posted_once_when_it_is_hot_later(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    w = watch(**HOT)
+    seed(site, store, poster, w)
+    site.threads = [thread_json(1, temperature=10), thread_json(100)]
+    cycle(site, store, poster, w)
+    assert tg.sent == []  # 10 degrees: not posted
+    site.threads = [thread_json(2, temperature=10), thread_json(100)]  # 1 left page 1 of /alles
+    site.hot_threads = [thread_json(1, temperature=200)]
+    cycle(site, store, poster, w)
+    assert posted_ids(tg) == ["1"]
+    cycle(site, store, poster, w)  # still hot
+    site.hot_threads = [thread_json(1, temperature=300)]
+    cycle(site, store, poster, w)
+    assert posted_ids(tg) == ["1"]  # once
+
+
+def test_a_thread_on_alles_page_1_that_cools_down_or_heats_up_is_judged_on_fresh_data(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    w = watch(**HOT)
+    seed(site, store, poster, w)
+    site.threads = [thread_json(1, temperature=10), thread_json(100)]
+    cycle(site, store, poster, w)
+    site.threads = [thread_json(1, temperature=150), thread_json(100)]
+    cycle(site, store, poster, w)
+    assert posted_ids(tg) == ["1"]
+
+
+def test_a_thread_failing_a_list_rule_is_checked_again_without_a_thread_page_request(
+    site: FakeMydealz, store: Store, poster: Poster
+):
+    w = watch(**HOT)
+    seed(site, store, poster, w)
+    site.threads = [thread_json(1, temperature=10), thread_json(100)]
+    for _ in range(3):
+        cycle(site, store, poster, w)
+    assert site.thread_requests == []
+
+
+def test_a_thread_whose_match_rule_failed_is_not_fetched_again(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    w = watch(any=("treffer",))
+    seed(site, store, poster, w)
+    site.threads = [thread_json(1, "Anderes"), thread_json(100)]
+    cycle(site, store, poster, w)
+    site.hot_threads = [thread_json(1, "Anderes", temperature=500)]
+    cycle(site, store, poster, w)
+    assert len(site.thread_requests) == 1 and tg.sent == []
+
+
+def test_a_thread_seeded_silently_is_not_posted_when_it_shows_up_on_hot_later(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    site.threads = [thread_json(1, temperature=300)]
+    cycle(site, store, poster)  # silent first start
+    site.hot_threads = [thread_json(1, temperature=400)]
+    cycle(site, store, poster)
+    assert tg.sent == []
+
+
+def test_a_reposted_thread_already_posted_for_a_watch_is_not_posted_again(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    seed(site, store, poster)
+    site.threads = [thread_json(1), thread_json(100)]
+    cycle(site, store, poster)
+    site.threads = [thread_json(1, "Neu hochgeladen"), thread_json(2), thread_json(100)]
+    cycle(site, store, poster)
+    assert posted_ids(tg) == ["1", "2"]
+
+
+def test_a_thread_new_on_hot_only_is_posted_like_any_new_thread(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    seed(site, store, poster)
+    site.hot_threads = [thread_json(7, temperature=500)]
+    cycle(site, store, poster)
+    assert posted_ids(tg) == ["7"]
+
+
+def test_a_thread_on_alles_and_hot_is_evaluated_and_fetched_once(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    seed(site, store, poster)
+    site.threads = [thread_json(1), thread_json(100)]
+    site.hot_threads = [thread_json(1, temperature=500)]
+    cycle(site, store, poster)
+    assert posted_ids(tg) == ["1"] and len(site.thread_requests) == 1
+
+
+def test_a_downtime_gap_pages_down_to_a_known_thread_and_posts_oldest_first(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    seed(site, store, poster)  # knows Thread 100
+    site.requests.clear()
+    site.threads = [thread_json(10), thread_json(9), thread_json(8)]  # nothing known here
+    site.older_pages = [[thread_json(7), thread_json(6), thread_json(100)], [thread_json(5)]]
+    cycle(site, store, poster)
+    assert page_numbers(site) == ["1", "2"]  # page 2 holds a known Thread: stop
+    assert posted_ids(tg) == ["6", "7", "8", "9", "10"]
+
+
+def test_no_paging_when_page_1_holds_a_known_thread(
+    site: FakeMydealz, store: Store, poster: Poster
+):
+    seed(site, store, poster)
+    site.requests.clear()
+    site.threads = [thread_json(2), thread_json(100)]
+    cycle(site, store, poster)
+    assert page_numbers(site) == ["1"]
+
+
+def test_paging_stops_at_five_pages_and_logs_a_warning(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram,
+    caplog: pytest.LogCaptureFixture
+):
+    seed(site, store, poster)
+    site.requests.clear()
+    site.threads = [thread_json(50)]
+    site.older_pages = [[thread_json(n)] for n in range(49, 40, -1)]  # never reaches Thread 100
+    with caplog.at_level(logging.WARNING, logger="md_crawler"):
+        cycle(site, store, poster)
+    assert page_numbers(site) == ["1", "2", "3", "4", "5"]
+    assert any("5 pages" in r.getMessage() and r.levelno == logging.WARNING
+               for r in caplog.records)
+    assert posted_ids(tg) == ["46", "47", "48", "49", "50"]
+
+
+def test_a_fresh_install_does_not_page(site: FakeMydealz, store: Store, poster: Poster):
+    site.threads = [thread_json(2), thread_json(1)]
+    site.older_pages = [[thread_json(0)]]
+    cycle(site, store, poster)  # nothing is known yet, and nothing to catch up
+    assert page_numbers(site) == ["1"]
+
+
+def test_extra_pages_and_hot_are_preceded_by_a_polite_delay(
+    site: FakeMydealz, store: Store, poster: Poster
+):
+    seed(site, store, poster)
+    site.threads = [thread_json(3)]
+    site.older_pages = [[thread_json(2)], [thread_json(100)]]
+    clock = FakeClock()
+    cycle(site, store, poster, watch(rules={"min_temperature": 1000}), clock=clock)  # no fetches
+    assert len(clock.sleeps) == 3  # page 2, page 3, /hot
+    assert all(2.0 <= s <= 5.0 for s in clock.sleeps)
+
+
+def test_a_block_on_an_older_page_backs_off_but_still_handles_what_was_read(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    seed(site, store, poster)
+    site.requests.clear()
+    site.threads = [thread_json(2), thread_json(1)]
+    site.older_status = {2: 429}
+    state = MdState()
+    report = run_cycle(Config((watch(),)), store, site.client, poster=poster, state=state,
+                       sleep=FakeClock().sleep)
+    assert report.retry_after == backoff_delay(1)
+    assert page_numbers(site) == ["1", "2"]
+    assert site.thread_requests == []  # no further requests once blocked
+    assert not [r for r in site.requests if r.url.path == "/hot"]
+
+
+def test_a_failing_hot_page_is_reported_and_the_rest_of_the_cycle_goes_on(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    seed(site, store, poster)
+    site.threads = [thread_json(1), thread_json(100)]
+    site.hot_status = 500
+    report = cycle(site, store, poster)
+    assert report.errors and report.retry_after is None
+    assert posted_ids(tg) == ["1"]

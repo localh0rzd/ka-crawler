@@ -110,3 +110,16 @@ def test_a_thread_without_a_description_has_an_empty_one():
 def test_a_page_without_the_thread_state_is_a_parse_error(page: str):
     with pytest.raises(ParseError):
         parse_description(page)
+
+
+def test_alles_page_2_yields_thirty_other_threads(fixture_text: Callable[[str], str]):
+    page1 = {t.thread_id for t in parse_threads(fixture_text("alles.html"))}
+    page2 = parse_threads(fixture_text("alles_page2.html"))
+    assert len(page2) == 30 and len({t.thread_id for t in page2}) == 30
+    assert page1.isdisjoint(t.thread_id for t in page2)
+
+
+def test_hot_page_yields_thirty_threads_with_temperatures(fixture_text: Callable[[str], str]):
+    threads = parse_threads(fixture_text("hot.html"))
+    assert len(threads) == 30
+    assert all(t.temperature >= 0 for t in threads) and any(t.is_hot for t in threads)

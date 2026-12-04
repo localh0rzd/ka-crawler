@@ -1,4 +1,5 @@
-"""One poll cycle: read `/alles` page 1, match every new Thread against every Watch, post."""
+"""One poll cycle: read `/alles` (paging down after downtime) and `/hot`, match every Thread
+seen against every Watch, post."""
 
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ from dataclasses import dataclass, field
 import httpx
 from tgpost import AdminWarner, PostSender, TelegramError
 
-from .client import ALLES_URL, FetchError, MdClient, thread_page_url
+from .client import ALLES_URL, HOT_URL, FetchError, MdClient, alles_page_url, thread_page_url
 from .config import Config, Watch
 from .detect import Verdict, classify, classify_thread_page
 from .matcher import match_rule_passes, passes_list_rules
@@ -26,6 +27,9 @@ log = logging.getLogger(__name__)
 GROUP_CHECK_MIN_THREADS = 200
 
 # Back-off after a block: this Source's own policy (Kleinanzeigen has its own, per search).
+# How many `/alles` pages one cycle reads at most while looking for a Thread it already knows.
+MAX_PAGES = 5
+
 BACKOFF_BASE = 300.0
 BACKOFF_MAX = 6 * 3600.0
 
@@ -71,11 +75,21 @@ def run_cycle(
     sleep: Callable[[float], None] = time.sleep,
     rng: random.Random | None = None,
 ) -> CycleReport:
-    """Read `/alles` page 1 and post every new Thread that matches a Watch (one Post per
-    Watch) with the full description as the Post's body. A Watch that has never run records the
+    """Read `/alles` page 1 and post every Thread that matches a Watch and was not posted for it
+    yet (one Post per Watch) with the full description as the Post's body. A Watch that has never run records the
     current Threads silently, unless it has `backfill`. A dry run prints the matches instead and
     touches neither Telegram nor `store`'s state (pass an in-memory store). Never raises for a failed fetch or a failed send; both go
     to the report and are retried next cycle.
+
+    When page 1 holds no Thread that is already stored (downtime), further `/alles` pages are read
+    until one does, at most `MAX_PAGES` (reaching the limit logs a warning); nothing is paged on
+    an empty store, where there is nothing to catch up. `/hot` page 1 is read every cycle too.
+    Every Thread seen on any of these pages is stored with its fresh list data and judged again
+    for every Watch that has not made a final decision about it (posted, recorded silently, or
+    turned it down on `match`), so a Thread that gets hot later is posted then. Oldest first.
+    Each extra page is requested after a polite 2-5 s pause and stops further paging when it
+    fails; a block on one of them backs off like a block on page 1 (what was read is still
+    handled, without Thread page requests), any other failure on `/hot` is only reported.
 
     A block (HTTP 403/429, a challenge page) sets `report.retry_after` (exponential back-off,
     counted in `state`) and a page that loads but yields no Threads is a layout change; both warn
@@ -107,7 +121,6 @@ def run_cycle(
         return report
     failures_before, state.failures = state.failures, 0
     threads = list(check.threads)
-    report.seen = len(threads)
     if check.verdict is Verdict.LAYOUT:
         report.layout_changed = True
         report.errors.append("layout change: page without Threads")
@@ -117,10 +130,24 @@ def run_cycle(
             "mydealz: /alles loaded but yielded no Threads. The site layout probably changed.",
         )
         return report
+    blocked = False
+    batches = [threads]  # newest page first
+    if store.thread_count() and not any(store.knows_thread(t.thread_id) for t in threads):
+        more, blocked = _page_down(client, store, report, state, warner, threads)
+        batches += more
+    hot, hot_blocked = (None, True) if blocked else _read_hot(client, report, state, warner)
+    blocked = blocked or hot_blocked
+    ordered: list[Thread] = []  # oldest first, so a chat reads chronologically
+    seen_ids: set[str] = set()
+    for t in [t for batch in reversed(batches) for t in reversed(batch)] + list(hot or ()):
+        if t.thread_id not in seen_ids:
+            seen_ids.add(t.thread_id)
+            ordered.append(t)
+    report.seen = len(ordered)
     quiet = {w.name for w in config.watches if not dry_run and not w.backfill
              and not store.is_seeded(w.name)}
-    pages = _ThreadPages(client, report, state, warner, failures_before)
-    for thread in reversed(threads):  # oldest first, so a chat reads chronologically
+    pages = _ThreadPages(client, report, state, warner, failures_before, blocked)
+    for thread in ordered:
         store.save_thread(thread)
         for watch in config.watches:
             if store.handled(watch.name, thread.thread_id):
@@ -133,6 +160,55 @@ def run_cycle(
         _warn_unknown_groups(config, store)
     log.info(report.line())
     return report
+
+
+def _page_down(
+    client: MdClient, store: Store, report: CycleReport, state: MdState, warner: AdminWarner,
+    first: list[Thread],
+) -> tuple[list[list[Thread]], bool]:
+    """Pages 2.. of `/alles` until one holds a stored Thread (at most `MAX_PAGES` pages in all).
+    Returns the Threads of those pages and whether a block was seen."""
+    batches: list[list[Thread]] = []
+    for number in range(2, MAX_PAGES + 1):
+        url = alles_page_url(number)
+        try:
+            page = client.get_list_page(url)
+        except FetchError as exc:
+            _report_error(report, str(exc))
+            return batches, False
+        check = classify(page.status, page.text)
+        if check.verdict is Verdict.BLOCKED:
+            _blocked(report, state, warner, f"{check.reason} from {url}")
+            return batches, True
+        if check.verdict is not Verdict.OK:
+            _report_error(report, f"{check.reason or check.verdict} from {url}")
+            return batches, False
+        batches.append(list(check.threads))
+        if any(store.knows_thread(t.thread_id) for t in check.threads):
+            return batches, False
+    log.warning("mydealz: no known Thread on the first %d pages of /alles; Threads older than "
+                "page %d were missed (downtime longer than the paging limit)", MAX_PAGES,
+                MAX_PAGES)
+    return batches, False
+
+
+def _read_hot(
+    client: MdClient, report: CycleReport, state: MdState, warner: AdminWarner,
+) -> tuple[list[Thread] | None, bool]:
+    """`/hot` page 1: its Threads (None when it could not be read) and whether it was a block."""
+    try:
+        page = client.get_list_page(HOT_URL)
+    except FetchError as exc:
+        _report_error(report, str(exc))
+        return None, False
+    check = classify(page.status, page.text)
+    if check.verdict is Verdict.BLOCKED:
+        _blocked(report, state, warner, f"{check.reason} from {HOT_URL}")
+        return None, True
+    if check.verdict is not Verdict.OK:
+        _report_error(report, f"{check.reason or check.verdict} from {HOT_URL}")
+        return None, False
+    return list(check.threads), False
 
 
 def _report_error(report: CycleReport, message: str) -> None:
@@ -173,12 +249,12 @@ class _ThreadPages:
 
     def __init__(
         self, client: MdClient, report: CycleReport, state: MdState, warner: AdminWarner,
-        failures_before: int,
+        failures_before: int, blocked: bool = False,
     ) -> None:
         self._client, self._report, self._state, self._warner = client, report, state, warner
         self._failures_before = failures_before
         self._cache: dict[str, str | None] = {}
-        self._blocked = False
+        self._blocked = blocked  # a list page was blocked already: no further requests
 
     def description(self, thread: Thread) -> str | None:
         """The full description as plain text, or None when it could not be had this cycle."""
@@ -226,13 +302,15 @@ def _decide(
     passed the rules that need no description."""
     list_rules_pass = passes_list_rules(watch, thread)
     if not list_rules_pass or quiet:
+        # a Thread failing a list rule is judged again when seen with other data later
         store.record(watch.name, thread.thread_id, matched=list_rules_pass, notified=False)
         return
     description = pages.description(thread)
     if description is None:
         return
     if not match_rule_passes(watch, thread, description):
-        store.record(watch.name, thread.thread_id, matched=False, notified=False)
+        # final: it passed the list rules, so only the description (not re-read) turned it down
+        store.record(watch.name, thread.thread_id, matched=True, notified=False)
         return
     report.matches += 1
     if dry_run:

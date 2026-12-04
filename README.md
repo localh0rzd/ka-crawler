@@ -88,6 +88,21 @@ the Thread has no image, followed by the full description as plain text (HTML co
 unescaped) as a follow-up message, or in the comment thread in comments mode, exactly as for
 Kleinanzeigen.
 
+**Downtime and Threads that get hot later.** Besides page 1 of `/alles` the Source reads `/hot`
+page 1 every cycle, and it stores every Thread it sees with the fresh data from the page. A
+Thread is judged against each Watch again whenever it is seen and that Watch has not posted it
+(or recorded it silently, or turned it down on the `match` rule), so a Thread that was at 10 degrees
+when it appeared and is later at 200 on `/hot` is posted then, once, if the Watch has
+`min_temperature: 100`; the same goes for a price that changes. A Thread that
+was already posted for a Watch is never posted again, whether it is bumped or reposted. After
+downtime (the process was stopped, or the site unreachable) page 1 of `/alles` may hold no
+Thread the Source has seen before. It then reads page 2, 3, ... of `/alles` (2-5 s apart) until a
+page holds a known Thread, at most 5 pages per cycle, and posts what it found oldest first. If 5
+pages pass without a known Thread a warning is logged (`no known Thread on the first 5 pages of
+/alles`) and the Threads older than page 5 are missed. A fresh install does not page; it records
+page 1 and `/hot` and goes on. Threads that match only on a later cycle are still limited by
+the usual rules: a Watch that starts for the first time records silently what it sees.
+
 ```yaml
 mydealz:
   interval: 120                # seconds

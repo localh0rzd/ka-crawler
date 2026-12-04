@@ -11,7 +11,10 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
+from tgpost import PostKey
+
 from .models import Thread
+from .posting import SOURCE
 
 
 def _now() -> str:
@@ -40,6 +43,15 @@ class Store:
                 thread_id TEXT NOT NULL,
                 matched INTEGER NOT NULL,
                 notified INTEGER NOT NULL,
+                PRIMARY KEY (watch_name, thread_id)
+            );
+            CREATE TABLE IF NOT EXISTS md_hearted (
+                watch_name TEXT NOT NULL,
+                thread_id TEXT NOT NULL,
+                hearted INTEGER NOT NULL,
+                last_check REAL,
+                expired_since REAL,
+                stopped INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (watch_name, thread_id)
             );
             """
@@ -107,5 +119,79 @@ class Store:
             "INSERT OR REPLACE INTO md_thread_watch (watch_name, thread_id, matched, notified) "
             "VALUES (?, ?, ?, ?)",
             (watch_name, thread_id, int(matched), int(notified)),
+        )
+        self._db.commit()
+
+    # ---- Hearted Threads ---------------------------------------------------------------------
+    # All times are wall-clock seconds (epoch), so the schedule survives a restart.
+    def on_hearted(self, key: PostKey, hearted: bool) -> None:
+        """A reaction on one of the Post's messages: the Thread is re-checked while any message
+        of its Post is hearted. A Thread that is no longer re-checked (deleted, expired too long)
+        stays that way."""
+        self._db.execute(
+            "INSERT INTO md_hearted (watch_name, thread_id, hearted) VALUES (?, ?, ?) "
+            "ON CONFLICT (watch_name, thread_id) DO UPDATE SET hearted = excluded.hearted",
+            (key.watch, key.item_id, int(hearted)),
+        )
+        self._db.commit()
+
+    def resync_hearts(self) -> None:
+        """Make the hearted flags agree with the hearts in the Message map. Hearts given while
+        the Source was not running are only there. Without the Telegram tables there is nothing
+        to read."""
+        if self._db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'"
+        ).fetchone() is None:
+            return
+        self._db.execute("UPDATE md_hearted SET hearted = 0 WHERE hearted = 1 AND NOT EXISTS ("
+                         "SELECT 1 FROM messages m WHERE m.source = ? AND m.watch = md_hearted.watch_name "
+                         "AND m.item_id = md_hearted.thread_id AND m.hearted = 1)", (SOURCE,))
+        self._db.execute(
+            "INSERT INTO md_hearted (watch_name, thread_id, hearted) "
+            "SELECT DISTINCT watch, item_id, 1 FROM messages WHERE source = ? AND hearted = 1 "
+            "ON CONFLICT (watch_name, thread_id) DO UPDATE SET hearted = 1",
+            (SOURCE,),
+        )
+        self._db.commit()
+
+    def due_rechecks(
+        self, now: float, interval: float, limit: int
+    ) -> list[tuple[str, str, float | None]]:
+        """(watch, thread id, expired since) of up to `limit` Hearted Threads whose last check is
+        `interval` seconds ago or never, longest waiting first."""
+        rows = self._db.execute(
+            "SELECT watch_name, thread_id, expired_since FROM md_hearted "
+            "WHERE hearted = 1 AND stopped = 0 AND (last_check IS NULL OR last_check <= ?) "
+            "ORDER BY COALESCE(last_check, 0), watch_name, thread_id LIMIT ?",
+            (now - interval, limit),
+        ).fetchall()
+        return [(r[0], r[1], r[2]) for r in rows]
+
+    def stop_long_expired(self, expired_before: float) -> None:
+        """No longer re-check Threads that have been Expired since `expired_before` or earlier."""
+        self._db.execute(
+            "UPDATE md_hearted SET stopped = 1 WHERE stopped = 0 AND expired_since IS NOT NULL "
+            "AND expired_since <= ?", (expired_before,),
+        )
+        self._db.commit()
+
+    def mark_checked(self, watch_name: str, thread_id: str, now: float) -> None:
+        self._db.execute(
+            "UPDATE md_hearted SET last_check = ? WHERE watch_name = ? AND thread_id = ?",
+            (now, watch_name, thread_id),
+        )
+        self._db.commit()
+
+    def set_expired_since(self, watch_name: str, thread_id: str, since: float | None) -> None:
+        self._db.execute(
+            "UPDATE md_hearted SET expired_since = ? WHERE watch_name = ? AND thread_id = ?",
+            (since, watch_name, thread_id),
+        )
+        self._db.commit()
+
+    def stop_rechecking(self, watch_name: str, thread_id: str) -> None:
+        self._db.execute(
+            "UPDATE md_hearted SET stopped = 1 WHERE watch_name = ? AND thread_id = ?",
+            (watch_name, thread_id),
         )
         self._db.commit()

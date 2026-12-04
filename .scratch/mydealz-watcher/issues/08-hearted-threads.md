@@ -4,11 +4,20 @@
 
 **Blocked by:** 06
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Fixtures: expired Thread page, deleted Thread response (capture what the site really answers)
-- [ ] Tests for each transition: change → edit, expired, reactivated (reply sent), 30 days expired → stop, deleted → stop, un-hearted → stop
-- [ ] Test: a temperature change alone edits the caption
-- [ ] Test: no more than the per-cycle limit of re-checks in one cycle
-- [ ] README and `config.example.yaml`: hearting mydealz Posts, `recheck_interval`, `expired_watch_days`, the ❌/✅ markers
-- [ ] No deprecated libraries or APIs
+- [x] Fixtures: expired Thread page, deleted Thread response (capture what the site really answers)
+- [x] Tests for each transition: change → edit, expired, reactivated (reply sent), 30 days expired → stop, deleted → stop, un-hearted → stop
+- [x] Test: a temperature change alone edits the caption
+- [x] Test: no more than the per-cycle limit of re-checks in one cycle
+- [x] README and `config.example.yaml`: hearting mydealz Posts, `recheck_interval`, `expired_watch_days`, the ❌/✅ markers
+- [x] No deprecated libraries or APIs
+
+## Comments
+
+- Fixtures captured live (2026-12-04, single polite requests): `thread_expired.html` (Thread 1500000, `isExpired` true) and `thread_deleted.html`. A deleted Thread answers HTTP 410 with a page without `threadDetail`; only 410 counts as deleted (404 and other statuses are ordinary errors that are retried).
+- Schedule is wall-clock (epoch) in table `md_hearted` (last check, expired since, stopped), so it survives restarts. A first check is due right after hearting. `resync_hearts()` at `open` picks up hearts given while down. The 30-day and un-heart stops are applied before fetching.
+- The per-cycle limit `RECHECK_LIMIT = 3` is a constant, not configurable. A Thread that fails to load (not a block) is marked checked so it cannot starve the others; a block stops the pass and backs off.
+- tgpost additions: `Post.marker` (caption/header prefix, kept within the caption limit), `PostSender.reply_to_post`, and `mark_gone(..., replaces=)` so expired -> deleted swaps the marker instead of doubling it.
+- Reactivation clears the expired state only after the reply was sent, so a failed reply is retried. A Thread whose Watch left the config is no longer re-checked.
+- A first re-check can add a description message the stub Post lacked (the original Post was sent from the list data); this counts as a changed description.

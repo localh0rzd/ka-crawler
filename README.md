@@ -106,6 +106,8 @@ the usual rules: a Watch that starts for the first time records silently what it
 ```yaml
 mydealz:
   interval: 120                # seconds
+  recheck_interval: 3600       # seconds between re-checks of a hearted Thread (default 1 h, min 60)
+  expired_watch_days: 30       # stop re-checking a Thread that has been expired this long
   watches:
     - name: kopfhoerer         # used in logs and state
       chat_id: 123456789       # optional, defaults to telegram.default_chat_id
@@ -141,6 +143,23 @@ A Watch that is seeding its first run silently reads no Thread page. If the Thre
 read the Thread is not posted and not recorded, so the next cycle tries it again: a block (HTTP
 403/429, challenge page) stops the Thread page requests of that cycle and backs off like a blocked
 `/alles`; a page without a description is warned about like a layout change (see below).
+**Hearted Threads.** React with a heart to a mydealz Post (the bot must be admin of the chat to
+read reactions, as for Kleinanzeigen) and its Thread page is re-read once per
+`mydealz.recheck_interval` (default 1 h), at most 3 Threads per cycle, oldest check first. The
+Post is edited in place when the title, price, temperature, voucher code, image or description
+changed; a changed temperature alone edits the caption. A hearted Post is never deleted because the
+Thread no longer matches its Watch. Markers:
+
+- `❌ Abgelaufen` is put in front of the caption when the Thread has expired. It is still re-checked.
+- `✅ Wieder aktiv`: the Thread is active again. The prefix is removed and this is sent as a reply to
+  the Post (in the comments of a channel Post).
+- After `mydealz.expired_watch_days` (default 30) expired days the Thread is no longer re-checked and
+  the `❌ Abgelaufen` prefix stays.
+- `❌ Gelöscht` replaces it when mydealz removed the Thread (the site answers HTTP 410). It is no
+  longer re-checked.
+
+Removing the heart (from every user in a group) stops the re-check. The schedule is kept in the
+state database, so it survives a restart. A block while re-checking backs off like a blocked `/alles`.
 Tune a Watch against the live site with `watcher --once --source mydealz` (prints matches, sends
 nothing, writes no state).
 

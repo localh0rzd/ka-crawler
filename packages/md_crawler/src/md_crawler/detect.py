@@ -8,9 +8,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from .models import Thread
-from .parser import ParseError, parse_description, parse_threads
+from .parser import ParseError, parse_description, parse_thread_page, parse_threads
 
 BLOCK_STATUSES = frozenset({403, 429})
+GONE_STATUS = 410
 
 # Text of bot-protection interstitials. The reCAPTCHA sitekey that every normal mydealz page
 # carries must not match: do not add a bare "captcha" here.
@@ -29,6 +30,7 @@ class Verdict(StrEnum):
     BLOCKED = "blocked"
     LAYOUT = "layout"  # loads fine, but no Thread could be read
     ERROR = "error"  # an HTTP error status that is no block (e.g. a plain 500)
+    GONE = "gone"  # a Thread page answering 410: the Thread was deleted
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,7 @@ class PageCheck:
     threads: tuple[Thread, ...] = ()
     reason: str = ""
     description: str = ""  # of a Thread page
+    thread: Thread | None = None  # the fresh Thread of a Thread page
 
 
 def _looks_like_challenge(low: str) -> bool:
@@ -63,18 +66,26 @@ def classify(status: int, html: str) -> PageCheck:
 
 def classify_thread_page(status: int, html: str) -> PageCheck:
     """Judge a fetched Thread page, like `classify` does for a list page: 403/429 and challenge
-    pages are blocks; a 200 page whose state holds a description (possibly empty) is ok, one
-    without is a layout change; any other error status (e.g. 404 for a deleted Thread) is an
-    error."""
+    pages are blocks; a 200 page whose state holds a description (possibly empty) is ok (with the
+    fresh Thread when the state has it), one
+    without is a layout change; HTTP 410 (what a deleted Thread answers, verified 2026-12-04) is
+    GONE; any other error status is an error."""
     if status in BLOCK_STATUSES:
         return PageCheck(Verdict.BLOCKED, reason=f"HTTP {status}")
     if status == 200:
         try:
-            return PageCheck(Verdict.OK, description=parse_description(html))
+            description = parse_description(html)
+            try:
+                thread: Thread | None = parse_thread_page(html)[0]
+            except ParseError:  # a page with a description but no readable Thread
+                thread = None
+            return PageCheck(Verdict.OK, description=description, thread=thread)
         except ParseError as exc:
             reason = f"Thread page without description ({exc})"
     else:
         reason = f"HTTP {status}"
     if _looks_like_challenge(html.lower()):
         return PageCheck(Verdict.BLOCKED, reason=f"challenge page (HTTP {status})")
+    if status == GONE_STATUS:
+        return PageCheck(Verdict.GONE, reason=f"HTTP {status}")
     return PageCheck(Verdict.LAYOUT if status == 200 else Verdict.ERROR, reason=reason)

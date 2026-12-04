@@ -48,6 +48,13 @@ kleinanzeigen:
 mydealz:
   interval: 120                     # seconds between polls of https://www.mydealz.de/alles (default
                                     # 120; each wait is randomised by +-20 %; minimum 30)
+  recheck_interval: 3600            # seconds between re-reads of a Thread whose Post is hearted
+                                    # (default 3600; minimum 60; at most 3 Threads per cycle).
+                                    # The Post is edited in place when something changed. Markers:
+                                    # "❌ Abgelaufen" (expired), "✅ Wieder aktiv" (reply when it is
+                                    # active again), "❌ Gelöscht" (removed; no more re-checks)
+  expired_watch_days: 30            # stop re-checking a Thread expired this many days (default 30);
+                                    # its "❌ Abgelaufen" prefix stays
   watches:
     - name: kopfhoerer              # used in logs and state; a Thread matching several watches
                                     # gets one Post per watch

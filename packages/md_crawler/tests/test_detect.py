@@ -83,3 +83,19 @@ def test_a_thread_page_without_state_is_a_layout_change_and_other_errors_are_err
     assert classify_thread_page(200, "<html>hi</html>").verdict is Verdict.LAYOUT
     assert classify_thread_page(404, "<html>weg</html>").verdict is Verdict.ERROR
     assert classify_thread_page(500, "").verdict is Verdict.ERROR
+
+
+def test_a_thread_page_carries_the_fresh_thread(fixture_text: Callable[[str], str]):
+    result = classify_thread_page(200, fixture_text("thread_expired.html"))
+    assert result.verdict is Verdict.OK and result.thread is not None
+    assert result.thread.is_expired and result.description
+
+
+def test_a_deleted_thread_answers_410_and_is_gone(fixture_text: Callable[[str], str]):
+    # live answer for deleted Thread 1500003, 2026-12-04 (the page carries a recaptcha sitekey)
+    result = classify_thread_page(410, fixture_text("thread_deleted.html"))
+    assert result.verdict is Verdict.GONE
+
+
+def test_a_challenge_served_with_410_is_still_a_block(fixture_text: Callable[[str], str]):
+    assert classify_thread_page(410, fixture_text("challenge.html")).verdict is Verdict.BLOCKED

@@ -3,7 +3,12 @@ from __future__ import annotations
 import pytest
 from watchconfig import ConfigError, PriceRange
 
-from md_crawler.config import DEFAULT_INTERVAL, parse_mydealz
+from md_crawler.config import (
+    DEFAULT_EXPIRED_WATCH_DAYS,
+    DEFAULT_INTERVAL,
+    DEFAULT_RECHECK_INTERVAL,
+    parse_mydealz,
+)
 
 
 def parse(raw: object, default_chat: int | None = 1):
@@ -173,3 +178,26 @@ def test_a_watch_describes_its_rules_for_the_startup_log():
                  "match any=sony"):
         assert part in text
     assert "types=deal,voucher" in parse({"watches": [{"name": "e"}]}).watches[0].describe()
+
+
+def test_recheck_interval_defaults_to_one_hour_and_expired_watch_days_to_thirty():
+    cfg = parse({"watches": [{"name": "a"}]})
+    assert cfg.recheck_interval == DEFAULT_RECHECK_INTERVAL == 3600.0
+    assert cfg.expired_watch_days == DEFAULT_EXPIRED_WATCH_DAYS == 30.0
+
+
+def test_recheck_interval_is_in_seconds_and_expired_watch_days_in_days():
+    cfg = parse({"recheck_interval": 1800, "expired_watch_days": 7, "watches": [{"name": "a"}]})
+    assert cfg.recheck_interval == 1800.0 and cfg.expired_watch_days == 7.0
+
+
+@pytest.mark.parametrize("value", [0, 59, -5, "1h", True, None])
+def test_a_bad_recheck_interval_is_rejected(value: object):
+    with pytest.raises(ConfigError, match="mydealz.recheck_interval"):
+        parse({"recheck_interval": value, "watches": [{"name": "a"}]})
+
+
+@pytest.mark.parametrize("value", [0, -1, "30d", True, None])
+def test_bad_expired_watch_days_are_rejected(value: object):
+    with pytest.raises(ConfigError, match="mydealz.expired_watch_days"):
+        parse({"expired_watch_days": value, "watches": [{"name": "a"}]})

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import random
+import time
 from dataclasses import dataclass, field
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -11,7 +12,7 @@ from pathlib import Path
 import httpx
 from md_crawler.client import MdClient
 from md_crawler.config import Config
-from md_crawler.cycle import MdState, run_cycle
+from md_crawler.cycle import MdState, run_cycle, run_recheck
 from md_crawler.posting import SOURCE, chat_uses
 from md_crawler.store import Store
 from tgpost import ChatUse
@@ -59,7 +60,9 @@ class MydealzSource:
 
     def open(self, ctx: SourceContext) -> SourceSession:
         assert self._http is not None, "prepare() first"
-        return _Session(self._config, Store(ctx.db_path), self._http, self._schedule, ctx)
+        store = Store(ctx.db_path)
+        store.resync_hearts()  # Hearts given while the watcher was down
+        return _Session(self._config, store, self._http, self._schedule, ctx)
 
     def dry_run(
         self, *, sleep: Callable[[float], None], out: Callable[[str], None]
@@ -86,7 +89,8 @@ class _Session:
         return self._schedule.next_due
 
     def apply_hearts(self, hearts: Sequence[Heart]) -> None:
-        """Nothing yet: Hearted Threads are re-checked from a later ticket on."""
+        for heart in hearts:
+            self._store.on_hearted(heart.key, heart.hearted)
 
     def poll(self) -> None:
         cfg = self._config
@@ -104,7 +108,15 @@ class _Session:
             self._schedule.next_due = self._ctx.clock() + wait
 
     def recheck(self) -> None:
-        """Nothing yet (Hearted Threads: later ticket)."""
+        """Re-check the Hearted Threads that are due (a few per cycle)."""
+        report = run_recheck(
+            self._config, self._store, self._http, poster=self._ctx.telegram, now=time.time,
+            state=self._schedule.state, clock=self._ctx.clock, sleep=self._ctx.sleep,
+            rng=self._schedule.rng,
+        )
+        if report.retry_after is not None:  # blocked: the list polls back off as well
+            self._schedule.next_due = max(
+                self._schedule.next_due, self._ctx.clock() + report.retry_after)
 
     def download(self, url: str) -> bytes:
         return self._client.download(url)

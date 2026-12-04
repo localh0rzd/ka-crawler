@@ -24,6 +24,9 @@ from .models import ThreadType
 
 DEFAULT_INTERVAL = 120.0  # seconds between polls of /alles (each wait is jittered by +-20 %)
 MIN_INTERVAL = 30.0
+DEFAULT_RECHECK_INTERVAL = 3600.0  # seconds between re-checks of a Hearted Thread
+MIN_RECHECK_INTERVAL = 60.0
+DEFAULT_EXPIRED_WATCH_DAYS = 30.0  # days an Expired Hearted Thread is still re-checked
 DEFAULT_TYPES = frozenset({ThreadType.DEAL, ThreadType.VOUCHER})  # Discussions only when asked for
 
 
@@ -66,6 +69,8 @@ class Watch:
 class Config:
     watches: tuple[Watch, ...]
     interval: float = DEFAULT_INTERVAL
+    recheck_interval: float = DEFAULT_RECHECK_INTERVAL
+    expired_watch_days: float = DEFAULT_EXPIRED_WATCH_DAYS
     admin_chat_id: int | str | None = None  # gets the warnings about blocks and layout changes
 
 
@@ -74,6 +79,22 @@ def _interval(value: Any) -> float:
         raise ConfigError(
             f"mydealz.interval: expected a number of seconds, at least {MIN_INTERVAL:.0f}"
         )
+    return float(value)
+
+
+def _recheck_interval(value: Any) -> float:
+    if (isinstance(value, bool) or not isinstance(value, int | float)
+            or value < MIN_RECHECK_INTERVAL):
+        raise ConfigError(
+            "mydealz.recheck_interval: expected a number of seconds, "
+            f"at least {MIN_RECHECK_INTERVAL:.0f}"
+        )
+    return float(value)
+
+
+def _expired_watch_days(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+        raise ConfigError("mydealz.expired_watch_days: expected a number of days, above 0")
     return float(value)
 
 
@@ -103,8 +124,16 @@ def parse_mydealz(
     """Validate the `mydealz:` section. `default_chat_id` / `admin_chat_id` are the `telegram.`
     ones."""
     data = mapping("mydealz", raw if raw is not None else {})
-    check_keys("mydealz", data, {"interval", "watches"})
+    check_keys("mydealz", data, {"interval", "recheck_interval", "expired_watch_days", "watches"})
     interval = _interval(data["interval"]) if "interval" in data else DEFAULT_INTERVAL
+    recheck_interval = (
+        _recheck_interval(data["recheck_interval"])
+        if "recheck_interval" in data else DEFAULT_RECHECK_INTERVAL
+    )
+    expired_watch_days = (
+        _expired_watch_days(data["expired_watch_days"])
+        if "expired_watch_days" in data else DEFAULT_EXPIRED_WATCH_DAYS
+    )
     raw_watches = data.get("watches")
     if not isinstance(raw_watches, list) or not raw_watches:
         raise ConfigError("mydealz.watches: at least one watch is required")
@@ -145,4 +174,4 @@ def parse_mydealz(
             free_only=flag(f"{where}.free_only", w.get("free_only", False)),
             exclude_local=flag(f"{where}.exclude_local", w.get("exclude_local", False)),
         ))
-    return Config(tuple(watches), interval, admin_chat_id)
+    return Config(tuple(watches), interval, recheck_interval, expired_watch_days, admin_chat_id)

@@ -127,17 +127,38 @@ def html_to_text(fragment: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
-def parse_description(html: str) -> str:
-    """The full description of a Thread page as plain text (empty when the Thread has none).
-
-    It is the HTML in `window.__INITIAL_STATE__.threadDetail.threadDetails.preparedHtmlDescription`.
-    Raises ParseError when the page has no such state (a layout change, a challenge page)."""
+def _thread_state(html: str) -> dict[str, Any]:
+    """`threadDetail` of a Thread page's `window.__INITIAL_STATE__`: the Thread's own data, with
+    the description under `threadDetails`. Raises ParseError when the page has no such state."""
     start = html.find(STATE_MARKER)
     if start < 0:
         raise ParseError("Thread page without window.__INITIAL_STATE__")
     try:
         state, _ = json.JSONDecoder().raw_decode(html[start + len(STATE_MARKER):].lstrip())
-        details = state["threadDetail"]["threadDetails"]
+        detail = state["threadDetail"]
+        _ = detail["threadDetails"]
     except (ValueError, KeyError, TypeError) as exc:
         raise ParseError(f"Thread page state without threadDetail.threadDetails: {exc!r}") from exc
-    return html_to_text(str(_mapping(details).get("preparedHtmlDescription") or ""))
+    if not isinstance(detail, dict):
+        raise ParseError("Thread page state: threadDetail is not an object")
+    return detail
+
+
+def _description(detail: dict[str, Any]) -> str:
+    return html_to_text(str(_mapping(detail["threadDetails"]).get("preparedHtmlDescription") or ""))
+
+
+def parse_description(html: str) -> str:
+    """The full description of a Thread page as plain text (empty when the Thread has none).
+
+    It is the HTML in `window.__INITIAL_STATE__.threadDetail.threadDetails.preparedHtmlDescription`.
+    Raises ParseError when the page has no such state (a layout change, a challenge page)."""
+    return _description(_thread_state(html))
+
+
+def parse_thread_page(html: str) -> tuple[Thread, str]:
+    """The fresh Thread (same fields as on a list page: title, price, temperature, expiry, voucher
+    code, image) and its description, from a Thread page. Raises ParseError when the page has no
+    Thread state, or one that does not read as a Thread (a deleted Thread's page has none)."""
+    detail = _thread_state(html)
+    return _thread(detail), _description(detail)

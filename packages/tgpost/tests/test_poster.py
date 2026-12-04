@@ -205,3 +205,71 @@ def test_warnings_and_texts_are_plain_messages(poster: Poster, tg: FakeTelegram)
     poster.send_warning(CHAT, "careful")
     poster.send_text(CHAT, "hello")
     assert [body(r)["text"] for r in tg.sent] == ["careful", "hello"]
+
+
+def test_a_marker_prefixes_the_caption_on_update_and_dropping_it_removes_it(
+    poster: Poster, tg: FakeTelegram, store: PostStore
+):
+    poster.send_post(CHAT, KEY, post(1, text=""))
+    n = len(tg.sent)
+    marked = Post(photos(1), "Title\nDetail", "", "https://x/1", marker="X Marker")
+    poster.update_post(KEY, CHAT, marked, SURPLUS)
+    assert methods(tg)[n:] == ["editMessageCaption"]
+    assert body(tg.sent[n])["caption"] == "X Marker\nTitle\nDetail\nhttps://x/1"
+    poster.update_post(KEY, CHAT, post(1, text=""), SURPLUS)
+    assert body(tg.sent[-1])["caption"] == "Title\nDetail\nhttps://x/1"
+
+
+def test_a_marker_prefixes_a_text_header_and_keeps_the_caption_limit(
+    poster: Poster, tg: FakeTelegram
+):
+    poster.send_post(CHAT, KEY, post(0, text=""))
+    poster.update_post(KEY, CHAT, Post((), "T" * 1100 + "\nDetail", "", "https://x/1", marker="M"),
+                       SURPLUS)
+    assert body(tg.sent[-1])["text"].startswith("M\nT")
+
+    poster.send_post(CHAT, PostKey(SOURCE, "w", "2"), post(2, text=""))
+    poster.update_post(PostKey(SOURCE, "w", "2"), CHAT,
+                       Post(photos(2), "T" * 1100 + "\nDetail", "", "https://x/1", marker="M"),
+                       SURPLUS)
+    caption = body(tg.sent[-1])["caption"]
+    assert len(caption) <= 1024 and caption.startswith("M\nT") and caption.endswith("https://x/1")
+
+
+def test_reply_to_post_answers_the_first_message_of_the_post(
+    poster: Poster, tg: FakeTelegram, store: PostStore
+):
+    poster.send_post(CHAT, KEY, post(2))
+    first = store.messages(KEY)[0]
+    poster.reply_to_post(KEY, CHAT, "Hello")
+    sent = body(tg.sent[-1])
+    assert tg.sent[-1].method == "sendMessage" and sent["text"] == "Hello"
+    assert sent["reply_parameters"] == {"message_id": first.message_id}
+
+
+def test_reply_to_post_in_comments_mode_goes_into_the_comment_thread(
+    poster: Poster, tg: FakeTelegram, store: PostStore
+):
+    tg.add_channel(CHANNEL, GROUP)
+    poster.discover([CHANNEL])
+    poster.send_post(CHANNEL, KEY, post(2))
+    poster.reply_to_post(KEY, CHANNEL, "Hello")
+    last = tg.sent[-1]
+    assert str(last.chat_id) == str(GROUP) and body(last)["text"] == "Hello"
+    first = store.messages(KEY)[0]
+    assert body(last)["reply_parameters"] == {"message_id": tg.forwards[(CHANNEL, first.message_id)]}
+
+
+def test_reply_to_an_untracked_post_does_nothing(poster: Poster, tg: FakeTelegram):
+    poster.reply_to_post(KEY, CHAT, "Hello")
+    assert tg.sent == []
+
+
+def test_mark_gone_can_replace_an_earlier_marker(
+    poster: Poster, tg: FakeTelegram, store: PostStore
+):
+    poster.send_post(CHAT, KEY, post(1, text=""))
+    poster.update_post(KEY, CHAT, Post(photos(1), "Title\nDetail", "", "https://x/1", marker="OLD"),
+                       SURPLUS)
+    poster.mark_gone(KEY, "NEW\n", replaces="OLD\n")
+    assert body(tg.sent[-1])["caption"].startswith("NEW\nTitle")

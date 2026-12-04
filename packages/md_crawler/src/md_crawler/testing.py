@@ -39,9 +39,11 @@ def alles_page(*threads: dict[str, Any]) -> str:
     return f"<html><body>{items}</body></html>"
 
 
-def thread_page(description_html: str = "") -> str:
-    """A Thread page: the description sits where the live site has it."""
-    state = {"threadDetail": {"threadDetails": {"preparedHtmlDescription": description_html}}}
+def thread_page(description_html: str = "", thread: dict[str, Any] | None = None) -> str:
+    """A Thread page: the Thread's own data (`thread`, as on a list page) and its description sit
+    where the live site has them."""
+    detail = {**(thread or {}), "threadDetails": {"preparedHtmlDescription": description_html}}
+    state = {"threadDetail": detail}
     script = f"window.__INITIAL_STATE__ = {json.dumps(state)};"
     return f"<html><body><script>{script}</script></body></html>"
 
@@ -52,7 +54,10 @@ class FakeMydealz:
     site) from `hot_threads` (default: the same as `threads`, so it adds nothing new); and
     `/share-deal/<id>` (redirecting
     to `/deals/<slug>-<id>` like the site) from `descriptions` (thread id -> description HTML;
-    default empty) or `thread_body` with `thread_status`; records the requests."""
+    default empty) and the Thread's current data (the one in `threads`, `older_pages` or
+    `hot_threads`, or `thread_data[id]`), or `thread_body` with `thread_status` for all of them;
+    a Thread id in `deleted` answers 410 with a page without Thread, like the site; records the
+    requests."""
 
     def __init__(self) -> None:
         self.threads: list[dict[str, Any]] = []
@@ -61,6 +66,9 @@ class FakeMydealz:
         self.hot_status = 200
         self.older_status: dict[int, int] = {}  # page number -> status to serve it with
         self.descriptions: dict[str, str] = {}
+        self.thread_data: dict[str, dict[str, Any]] = {}  # thread id -> JSON for its Thread page
+        self.deleted: set[str] = set()  # thread ids whose page answers 410
+        self.thread_errors: dict[str, int] = {}  # thread id -> status to answer (no page)
         self.requests: list[httpx.Request] = []
         self.status = 200
         self.body: str | None = None  # serve this page instead of the built one
@@ -100,6 +108,16 @@ class FakeMydealz:
             return httpx.Response(302, headers={"location": f"/deals/deal-{thread_id}"})
         assert path.startswith("/deals/"), path
         thread_id = path.rsplit("-", 1)[1]
+        if thread_id in self.deleted:
+            return httpx.Response(410, text="<html><script>window.__INITIAL_STATE__ = {};</script>")
+        if thread_id in self.thread_errors:
+            return httpx.Response(self.thread_errors[thread_id], text="")
         text = (self.thread_body if self.thread_body is not None
-                else thread_page(self.descriptions.get(thread_id, "")))
+                else thread_page(self.descriptions.get(thread_id, ""), self._thread(thread_id)))
         return httpx.Response(self.thread_status, text=text)
+
+    def _thread(self, thread_id: str) -> dict[str, Any] | None:
+        if thread_id in self.thread_data:
+            return self.thread_data[thread_id]
+        every = [*self.threads, *(self.hot_threads or ()), *(t for p in self.older_pages for t in p)]
+        return next((t for t in every if t["threadId"] == thread_id), None)

@@ -1,5 +1,5 @@
 """One poll cycle: read `/alles` (paging down after downtime) and `/hot`, match every Thread
-seen against every Watch, post."""
+seen against every Watch, post; and the recheck pass over Hearted Threads."""
 
 from __future__ import annotations
 
@@ -17,7 +17,14 @@ from .config import Config, Watch
 from .detect import Verdict, classify, classify_thread_page
 from .matcher import match_rule_passes, passes_list_rules
 from .models import Thread
-from .posting import build_post, post_key
+from .posting import (
+    GONE_PREFIX,
+    EXPIRED_MARKER,
+    REACTIVATED_TEXT,
+    SURPLUS_TEXT,
+    build_post,
+    post_key,
+)
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -29,6 +36,10 @@ GROUP_CHECK_MIN_THREADS = 200
 # Back-off after a block: this Source's own policy (Kleinanzeigen has its own, per search).
 # How many `/alles` pages one cycle reads at most while looking for a Thread it already knows.
 MAX_PAGES = 5
+
+# How many Hearted Threads one recheck pass looks at at most (each after a 2-5 s pause), so a
+# long list is spread over cycles instead of making one cycle long.
+RECHECK_LIMIT = 3
 
 BACKOFF_BASE = 300.0
 BACKOFF_MAX = 6 * 3600.0
@@ -211,13 +222,15 @@ def _read_hot(
     return list(check.threads), False
 
 
-def _report_error(report: CycleReport, message: str) -> None:
+def _report_error(report: CycleReport | RecheckReport, message: str) -> None:
     """Record a failure in the report and the log; the cycle goes on."""
     report.errors.append(message)
     log.warning("mydealz: %s", message)
 
 
-def _blocked(report: CycleReport, state: MdState, warner: AdminWarner, why: str) -> CycleReport:
+def _blocked[R: (CycleReport, RecheckReport)](
+    report: R, state: MdState, warner: AdminWarner, why: str
+) -> R:
     state.failures += 1
     report.retry_after = backoff_delay(state.failures)
     report.errors.append(f"blocked: {why}")
@@ -335,3 +348,126 @@ def _print_match(watch: Watch, thread: Thread, out: Callable[[str], None]) -> No
     out(f"  type: {thread.type}  price: {price}  temperature: {thread.temperature:.0f}°  "
         f"merchant: {thread.merchant_name or '-'}  group: {thread.group_name or '-'}")
     out(f"  {thread.link}")
+
+
+@dataclass
+class RecheckReport:
+    checked: int = 0  # Thread pages read
+    errors: list[str] = field(default_factory=list)
+    retry_after: float | None = None  # set by a block: seconds to stay away
+
+    def line(self) -> str:
+        return f"source=mydealz rechecked={self.checked} errors={len(self.errors)}"
+
+
+def run_recheck(
+    config: Config,
+    store: Store,
+    http: httpx.Client,
+    *,
+    poster: PostSender | None,
+    now: Callable[[], float] = time.time,
+    state: MdState | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    rng: random.Random | None = None,
+) -> RecheckReport:
+    """Re-check the Hearted Threads that are due and bring their Posts up to date.
+
+    A Hearted Thread is read from its Thread page once per `config.recheck_interval` (`now` is
+    the wall clock; the schedule is in `store`), at most `RECHECK_LIMIT` per call, the longest
+    waiting first, each after a polite 2-5 s pause. Its Post is edited in place when title,
+    price, temperature, voucher code, image or description changed (what is unchanged costs no
+    Telegram call). It is never deleted for no longer matching its Watch.
+
+    - Expired: the caption starts with `EXPIRED_MARKER`; it is still re-checked, until it has
+      been Expired for `config.expired_watch_days`; then it is left alone (the marker stays).
+    - Active again: the marker goes and `REACTIVATED_TEXT` is sent as a reply to the Post.
+    - Deleted (HTTP 410): the caption starts with `GONE_PREFIX`, the Post is no longer tracked
+      and the Thread no longer re-checked.
+
+    A block stops the pass, backs off (`report.retry_after`) and warns the admin chat like a
+    block on a list page; the Thread stays due. Any other failure (fetch, Telegram, a Thread
+    page that does not read) is reported and the Thread waits for its next interval, so one
+    broken Thread never starves the rest. Never raises for those."""
+    report = RecheckReport()
+    if poster is None:
+        return report
+    state = state if state is not None else MdState()
+    warner = AdminWarner(poster, config.admin_chat_id, clock, state.last_warning)
+    client = MdClient(http, sleep, rng)
+    start = now()
+    store.stop_long_expired(start - config.expired_watch_days * 86400.0)
+    for watch_name, thread_id, expired_since in store.due_rechecks(
+        start, config.recheck_interval, RECHECK_LIMIT
+    ):
+        watch = next((w for w in config.watches if w.name == watch_name), None)
+        if watch is None:  # the Watch left the config: its Posts have no chat to be edited in
+            store.stop_rechecking(watch_name, thread_id)
+            log.warning("watch %s is no longer configured; Thread %s is not re-checked",
+                        watch_name, thread_id)
+            continue
+        url = thread_page_url(thread_id)
+        try:
+            page = client.get_thread_page(thread_id)
+        except FetchError as exc:
+            _report_error(report, str(exc))
+            store.mark_checked(watch_name, thread_id, now())
+            continue
+        report.checked += 1
+        check = classify_thread_page(page.status, page.text)
+        if check.verdict is Verdict.BLOCKED:
+            _blocked(report, state, warner, f"{check.reason} from {url}")  
+            break
+        if check.verdict is Verdict.GONE:
+            _recheck_gone(store, poster, watch_name, thread_id, report, now())
+            continue
+        if check.verdict is Verdict.OK and check.thread is not None:
+            _recheck_update(watch.chat_id, store, poster, watch_name, check.thread,
+                            check.description, expired_since, report, now())
+            continue
+        if check.verdict is Verdict.OK or check.verdict is Verdict.LAYOUT:
+            _report_error(report, f"layout change: Thread page without Thread data at {url}")
+            warner.warn(
+                "thread-layout",
+                f"mydealz: a Thread page loaded without its Thread data ({url}). The site "
+                "layout probably changed; Hearted Threads are not updated.",
+            )
+        else:
+            _report_error(report, f"{check.reason} from {url}")
+        store.mark_checked(watch_name, thread_id, now())
+    log.info(report.line())
+    return report
+
+
+def _recheck_gone(
+    store: Store, poster: PostSender, watch_name: str, thread_id: str, report: RecheckReport,
+    now: float,
+) -> None:
+    try:
+        poster.mark_gone(post_key(watch_name, thread_id), GONE_PREFIX, EXPIRED_MARKER + "\n")
+    except TelegramError as exc:
+        report.errors.append(f"telegram: {exc}")
+        log.error("watch %s: marking %s as deleted failed: %s", watch_name, thread_id, exc)
+        store.mark_checked(watch_name, thread_id, now)
+        return
+    store.stop_rechecking(watch_name, thread_id)
+    log.info("watch %s: Thread %s was deleted; no longer re-checked", watch_name, thread_id)
+
+
+def _recheck_update(
+    chat_id: int | str, store: Store, poster: PostSender, watch_name: str, thread: Thread,
+    description: str, expired_since: float | None, report: RecheckReport, now: float,
+) -> None:
+    key = post_key(watch_name, thread.thread_id)
+    try:
+        poster.update_post(key, chat_id, build_post(thread, description), SURPLUS_TEXT)
+        if thread.is_expired and expired_since is None:
+            store.set_expired_since(watch_name, thread.thread_id, now)
+        elif not thread.is_expired and expired_since is not None:
+            poster.reply_to_post(key, chat_id, REACTIVATED_TEXT)
+            store.set_expired_since(watch_name, thread.thread_id, None)
+    except TelegramError as exc:
+        report.errors.append(f"telegram: {exc}")
+        log.error("watch %s: updating %s failed: %s", watch_name, thread.thread_id, exc)
+    store.mark_checked(watch_name, thread.thread_id, now)

@@ -26,13 +26,15 @@ class Post:
     caption / header: its first line is the title, the lines after it are details; the `link`
     is appended on a line of its own. A caption that is too long for Telegram loses the end of
     its title, never the details or the link. `text` is the body, sent as follow-up messages
-    (or comments); it may be empty.
+    (or comments); it may be empty. `marker` (e.g. "❌ Abgelaufen") is shown on a line of its
+    own in front of the caption; dropping it from a later version of the Post removes it.
     """
 
     photos: tuple[str, ...]
     caption: str
     text: str
     link: str
+    marker: str = ""
 
 
 @dataclass(frozen=True)
@@ -86,14 +88,16 @@ def fit_caption(title: str, tail: str, prefix: str = "") -> str:
 
 
 def header_text(post: Post) -> str:
-    """The text-only header of a Post: caption, then the link."""
-    return post.caption + "\n" + post.link
+    """The text-only header of a Post: marker, caption, then the link."""
+    prefix = post.marker + "\n" if post.marker else ""
+    return (prefix + post.caption + "\n" + post.link)[:MESSAGE_LIMIT]
 
 
 def album_caption(post: Post) -> str:
     """The caption of a Post's first photo, within the caption limit."""
     title, newline, details = post.caption.partition("\n")
-    return fit_caption(title, newline + details + "\n" + post.link)
+    prefix = post.marker + "\n" if post.marker else ""
+    return fit_caption(title, newline + details + "\n" + post.link, prefix)
 
 
 def marked_caption(caption: str, marker: str) -> str:

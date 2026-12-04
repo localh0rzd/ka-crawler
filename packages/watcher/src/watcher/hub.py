@@ -127,8 +127,11 @@ class SourceTelegram:
     def delete_post(self, key: PostKey, stale_text: str) -> None:
         self._hub.call_as(self._source, lambda p: p.delete_post(key, stale_text))
 
-    def mark_gone(self, key: PostKey, marker: str) -> None:
-        self._hub.call_as(self._source, lambda p: p.mark_gone(key, marker))
+    def mark_gone(self, key: PostKey, marker: str, replaces: str = "") -> None:
+        self._hub.call_as(self._source, lambda p: p.mark_gone(key, marker, replaces))
+
+    def reply_to_post(self, key: PostKey, chat_id: int | str, text: str) -> None:
+        self._hub.call_as(self._source, lambda p: p.reply_to_post(key, chat_id, text))
 
     def send_warning(self, chat_id: int | str, text: str) -> None:
         self._hub.call_as(self._source, lambda p: p.send_warning(chat_id, text))

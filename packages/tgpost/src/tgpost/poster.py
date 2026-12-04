@@ -69,7 +69,9 @@ class PostSender(Protocol):
 
     def delete_post(self, key: PostKey, stale_text: str) -> None: ...
 
-    def mark_gone(self, key: PostKey, marker: str) -> None: ...
+    def mark_gone(self, key: PostKey, marker: str, replaces: str = "") -> None: ...
+
+    def reply_to_post(self, key: PostKey, chat_id: int | str, text: str) -> None: ...
 
     def send_warning(self, chat_id: int | str, text: str) -> None: ...
 
@@ -553,17 +555,40 @@ class Poster:
         for row in reversed(self._store.messages(key)):
             self._delete(row, stale_text)
 
-    def mark_gone(self, key: PostKey, marker: str) -> None:
-        """Put `marker` in front of the Post's caption / header, then stop tracking its messages."""
+    def mark_gone(self, key: PostKey, marker: str, replaces: str = "") -> None:
+        """Put `marker` in front of the Post's caption / header, then stop tracking its messages.
+        A caption that starts with `replaces` (an earlier marker) loses it first."""
         rows = self._store.messages(key)
         first = next((r for r in rows if r.role == "album" and r.pos == 0), None)
         first = first or next((r for r in rows if r.role == "header"), None)
         if first is not None and not (first.text or "").startswith(marker):
+            old = first.text or ""
+            if replaces and old.startswith(replaces):
+                old = old[len(replaces):]
             if first.role == "album":
-                self._edit_caption(first, marked_caption(first.text or "", marker))
+                self._edit_caption(first, marked_caption(old, marker))
             else:
-                self._edit_text(first, (marker + (first.text or ""))[:MESSAGE_LIMIT])
+                self._edit_text(first, (marker + old)[:MESSAGE_LIMIT])
         self._store.delete_messages(key)
+
+    def reply_to_post(self, key: PostKey, chat_id: int | str, text: str) -> None:
+        """Send `text` as a reply to the Post: in its chat, or in the comment thread under its
+        channel post in comments mode. Does nothing for a Post that is not tracked."""
+        rows = self._store.messages(key)
+        if not rows:
+            return
+        target = self._comments.get(chat_id)
+        has_album = any(r.role == "album" for r in rows)
+        kind = "album" if has_album else ("header_post" if target is not None else "text")
+        dest, reply_to = self._destination(kind, target, rows, reply_in_chat=True)
+        try:
+            self._send_chunk(dest, text, reply_to)
+        except TelegramError as exc:
+            if reply_to is not None and target is not None and _is_access_error(exc):
+                raise DiscussionAccessError(
+                    f"{exc}: the bot may not write into discussion group {dest}", exc.status_code
+                ) from exc
+            raise
 
     def _planned_texts(self, kind: str, post: Post) -> list[tuple[str, int, str]]:
         """(role, pos, text) of every text message the post should consist of."""

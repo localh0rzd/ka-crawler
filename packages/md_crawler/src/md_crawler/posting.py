@@ -9,6 +9,10 @@ from .models import Thread
 from .parser import image_url
 
 SOURCE = "mydealz"  # the Source name in the Post key; a Watch's name is its watch name
+EXPIRED_MARKER = "❌ Abgelaufen"  # on its own line in front of the caption of an Expired Thread
+GONE_PREFIX = "❌ Gelöscht\n"  # in front of the caption of a deleted Thread
+REACTIVATED_TEXT = "✅ Wieder aktiv"  # the reply to the Post of a Thread that is active again
+SURPLUS_TEXT = "–"  # shown by a description chunk that cannot be deleted
 
 
 def post_key(watch_name: str, thread_id: str) -> PostKey:
@@ -44,7 +48,8 @@ def shipping_line(thread: Thread) -> str | None:
 
 def build_post(thread: Thread, description: str) -> Post:
     """Main image; caption: title, price, shipping, merchant, temperature, group, voucher code
-    (the link follows); the full description is the body (follow-up message, or the comments)."""
+    (the link follows); the full description is the body (follow-up message, or the comments).
+    An Expired Thread's caption starts with the `EXPIRED_MARKER` line."""
     details = [
         price_line(thread),
         shipping_line(thread),
@@ -59,6 +64,7 @@ def build_post(thread: Thread, description: str) -> Post:
         caption="\n".join([thread.title, *(d for d in details if d)]),
         text=description,
         link=thread.link,
+        marker=EXPIRED_MARKER if thread.is_expired else "",
     )
 
 

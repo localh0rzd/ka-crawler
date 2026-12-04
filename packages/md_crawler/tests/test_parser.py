@@ -6,7 +6,14 @@ from collections.abc import Callable
 
 import pytest
 
-from md_crawler.parser import ParseError, html_to_text, image_url, parse_description, parse_threads
+from md_crawler.parser import (
+    ParseError,
+    html_to_text,
+    image_url,
+    parse_description,
+    parse_thread_page,
+    parse_threads,
+)
 
 
 def test_alles_page_yields_all_thirty_threads_newest_first(fixture_text: Callable[[str], str]):
@@ -123,3 +130,27 @@ def test_hot_page_yields_thirty_threads_with_temperatures(fixture_text: Callable
     threads = parse_threads(fixture_text("hot.html"))
     assert len(threads) == 30
     assert all(t.temperature >= 0 for t in threads) and any(t.is_hot for t in threads)
+
+
+def test_a_thread_page_gives_the_fresh_thread_and_its_description(
+    fixture_text: Callable[[str], str],
+):
+    # live Deal page 2889135, 2026-12-04: threadDetail holds the Thread itself
+    t, description = parse_thread_page(fixture_text("thread_deal.html"))
+    assert t.thread_id == "2889135" and t.title.startswith("Der Spurenfinder")
+    assert t.price == 4.09 and not t.is_expired and not t.is_gone
+    assert description.startswith("Für 4,09 €")
+    assert t.main_image is not None and t.link.endswith("/share-deal/2889135")
+
+
+def test_an_expired_thread_page_says_so(fixture_text: Callable[[str], str]):
+    # live page of Thread 1500000 (a Deal from 2016 that has long expired), 2026-12-04
+    t, _ = parse_thread_page(fixture_text("thread_expired.html"))
+    assert t.thread_id == "1500000" and t.is_expired and t.voucher_code == "PSUPERTECH10"
+    assert t.temperature == 195.96
+
+
+def test_a_deleted_thread_page_has_no_thread(fixture_text: Callable[[str], str]):
+    # live answer for deleted Thread 1500003: HTTP 410 and a page without threadDetail
+    with pytest.raises(ParseError):
+        parse_thread_page(fixture_text("thread_deleted.html"))

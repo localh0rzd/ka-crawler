@@ -14,7 +14,7 @@ from tgpost import Post, PostKey
 from tgpost.testing import FakeClock
 
 from watcher.mydealz import MydealzSource
-from watcher.source import SourceContext
+from watcher.source import Heart, SourceContext
 
 
 class RecordingTelegram:
@@ -127,4 +127,42 @@ def test_the_backoff_survives_a_restart_of_the_session(tmp_path: Path):
     session2.poll()
     assert session2.due_at() - clock() == backoff_delay(2)
     session2.close()
+    source.close()
+
+
+class EditingTelegram(RecordingTelegram):
+    def __init__(self) -> None:
+        super().__init__()
+        self.edits: list[tuple[int | str, PostKey, Post]] = []
+
+    def update_post(self, key, chat_id, post, surplus_text=""):  # type: ignore[no-untyped-def]
+        self.edits.append((chat_id, key, post))
+
+
+def test_a_hearted_thread_is_rechecked_by_the_session_and_an_unhearted_one_is_not(
+    tmp_path: Path,
+):
+    site = FakeMydealz()
+    site.threads = [thread_json(1, title="Alt")]
+    source = MydealzSource(
+        Config((Watch("w", 5),), 100.0, admin_chat_id=99), transport=site.transport
+    )
+    clock, tg = FakeClock(), EditingTelegram()
+    source.prepare(tmp_path / "s.db", clock.sleep)
+    ctx = SourceContext(tmp_path / "s.db", tg, clock, clock.sleep, lambda: False)  # type: ignore[arg-type]
+    session = source.open(ctx)
+    key = PostKey("mydealz", "w", "1")
+    session.recheck()
+    assert tg.edits == []  # nothing is hearted
+    session.apply_hearts([Heart(key, True)])
+    site.threads = [thread_json(1, title="Neu")]
+    session.recheck()
+    [(chat, edited, post)] = tg.edits
+    assert chat == 5 and edited == key and post.caption.startswith("Neu")
+    session.apply_hearts([Heart(key, False)])
+    tg.edits.clear()
+    clock.sleep(7200)
+    session.recheck()
+    assert tg.edits == []
+    session.close()
     source.close()

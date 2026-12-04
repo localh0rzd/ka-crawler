@@ -273,3 +273,59 @@ def test_mark_gone_can_replace_an_earlier_marker(
                        SURPLUS)
     poster.mark_gone(KEY, "NEW\n", replaces="OLD\n")
     assert body(tg.sent[-1])["caption"].startswith("NEW\nTitle")
+
+
+def test_messages_and_button_presses_are_handed_to_on_update_and_confirmed(
+    tg: FakeTelegram, store: PostStore, clock: FakeClock
+):
+    seen: list[dict[str, Any]] = []
+    p = Poster(tg.client, tg.token, clock.sleep, clock, store, tg.download, on_update=seen.append)
+    tg.message(CHAT, "/list")
+    tg.press(CHAT, "show:x")
+    p.poll_reactions()
+    assert [("message" in u, "callback_query" in u) for u in seen] == [(True, False), (False, True)]
+    p.poll_reactions()
+    assert tg.last_offset > 100 and len(seen) == 2  # confirmed, not redelivered
+
+
+def test_automatic_forwards_are_not_handed_to_on_update(tg: FakeTelegram, store: PostStore, clock: FakeClock):
+    seen: list[dict[str, Any]] = []
+    p = Poster(tg.client, tg.token, clock.sleep, clock, store, tg.download, on_update=seen.append)
+    tg.add_channel(CHANNEL, GROUP)
+    p.discover([CHANNEL])
+    p.send_post(CHANNEL, KEY, post(1))
+    assert seen == []
+
+
+def test_an_update_whose_handler_fails_is_not_confirmed(tg: FakeTelegram, store: PostStore, clock: FakeClock):
+    calls: list[int] = []
+
+    def on_update(update: dict[str, Any]) -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("queue full")
+
+    p = Poster(tg.client, tg.token, clock.sleep, clock, store, tg.download, on_update=on_update)
+    tg.message(CHAT, "/list")
+    with pytest.raises(OSError):
+        p.poll_reactions()
+    p.poll_reactions()  # redelivered
+    assert len(calls) == 2
+
+
+def test_the_poster_sends_messages_with_buttons_documents_and_answers_callbacks(
+    poster: Poster, tg: FakeTelegram
+):
+    markup = {"inline_keyboard": [[{"text": "A", "callback_data": "a"}]]}
+    poster.send_message(CHAT, "<b>x</b>", parse_mode="HTML", reply_markup=markup)
+    poster.send_document(CHAT, "e.yaml", b"a: 1\n", caption="cap")
+    poster.answer_callback("q9", "done")
+    msg, doc, ans = tg.sent
+    assert body(msg) == {
+        "chat_id": CHAT, "text": "<b>x</b>", "parse_mode": "HTML", "reply_markup": markup,
+        "link_preview_options": {"is_disabled": True},
+    }
+    assert doc.method == "sendDocument" and doc.files == {"document": b"a: 1\n"}
+    assert doc.fields["caption"] == "cap" and doc.chat_id == str(CHAT)
+    assert ans.method == "answerCallbackQuery" and body(ans) == {
+        "callback_query_id": "q9", "text": "done"}

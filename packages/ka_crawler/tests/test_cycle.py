@@ -1098,7 +1098,7 @@ def test_comments_mode_posts_album_to_channel_and_description_as_comment(
     updates = w.waits()
     assert len(updates) == 1 and updates[0].json is not None
     assert updates[0].json["allowed_updates"] == [
-        "message", "message_reaction", "message_reaction_count"]
+        "message", "message_reaction", "message_reaction_count", "callback_query"]
     assert updates[0].json["timeout"] == 5
     rec = store.get("rad", listing_id("private_vb"))
     assert rec is not None and rec.notified and store.posts.progress(post_key("rad", listing_id("private_vb"))).post_ids == tuple(

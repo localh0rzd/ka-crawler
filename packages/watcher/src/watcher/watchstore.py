@@ -36,10 +36,13 @@ CREATE TABLE IF NOT EXISTS watches (
 """
 
 
-def _read_sections(db: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+def _read_sections(
+    db: sqlite3.Connection, *, enabled_only: bool = True
+) -> dict[str, dict[str, Any]]:
     sections: dict[str, dict[str, Any]] = {}
+    where = "WHERE enabled = 1" if enabled_only else ""
     for source, settings in db.execute(
-        "SELECT source, settings FROM source_settings WHERE enabled = 1 ORDER BY rowid"
+        f"SELECT source, settings FROM source_settings {where} ORDER BY rowid"
     ):
         section: dict[str, Any] = json.loads(settings)
         section[WATCH_KEYS[source]] = [
@@ -112,6 +115,11 @@ class WatchStore:
     def enabled_sections(self) -> dict[str, dict[str, Any]]:
         """Settings and Watches of every enabled Source, in the layout of the config."""
         return _read_sections(self._db)
+
+    def all_sections(self) -> dict[str, dict[str, Any]]:
+        """Like `enabled_sections`, but including the Sources that are switched off (what an
+        export writes, so that a backup keeps them)."""
+        return _read_sections(self._db, enabled_only=False)
 
     def is_enabled(self, source: str) -> bool:
         row = self._db.execute(

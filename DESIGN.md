@@ -145,6 +145,10 @@ Limits: album ≤ 10 photos, caption ≤ 1024 chars, text message ≤ 4096 chars
   (`message`, `message_reaction`, `message_reaction_count`), because Telegram remembers the last
   one. Un-hearting the last hearted message unwatches the listing. The flag belongs to the
   listing and survives a delete for no longer matching. Dry run polls no reactions.
+  A dedicated `admin-listener` thread (not the Source cycle) long-polls `getUpdates` (2 s, under the
+  hub lock) and also asks for `callback_query`; hearts/forwards are queued per Source, other
+  `message`/`callback_query` updates go to the Admin chat dispatcher (`watcher.adminchat`,
+  `watcher.commands`). Updates from other chats are ignored.
   Hearts are tracked **per user** in groups and private chats (table `heart_users`: chat,
   message, user id or anonymous `actor_chat` id; created in place in existing databases): a
   message is hearted while at least one user's heart is recorded, so one user removing theirs

@@ -10,8 +10,10 @@ holding the lock.
 from __future__ import annotations
 
 import logging
+import queue
 import threading
 from collections.abc import Callable, Iterable, Iterator
+from typing import Any
 from contextlib import contextmanager
 
 import httpx
@@ -39,10 +41,11 @@ class TelegramHub:
         self._active: str | None = None  # the Source whose call holds the lock
         self._hearts: dict[str, list[Heart]] = {name: [] for name in sources}
         self._hearts_lock = threading.Lock()
+        self._updates: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
         # The Poster (and its PostStore connection) is only ever used with `_lock` held.
         self._poster = Poster(
             http, token, sleep, clock, store, download=self._download,
-            on_hearted=self._on_hearted,
+            on_hearted=self._on_hearted, on_update=self._updates.put,
         )
 
     # ---- what the Orchestrator does --------------------------------------------------------
@@ -50,10 +53,39 @@ class TelegramHub:
         with self._exclusive():
             self._poster.discover(chat_ids)
 
-    def poll_reactions(self) -> None:
-        """Read hearts and forwards; hearts are queued for the Source their Post belongs to."""
+    def poll_updates(self, timeout: int) -> None:
+        """One getUpdates call, waiting up to `timeout` seconds, with the lock held (so it also
+        blocks sends; keep it short). Hearts are queued for the Source their Post belongs to,
+        messages and button presses for `take_updates`."""
         with self._exclusive():
-            self._poster.poll_reactions()
+            self._poster.poll_once(timeout)
+
+    def take_updates(self) -> list[dict[str, Any]]:
+        """The messages and button presses read so far (not forwards and reactions), in order."""
+        taken: list[dict[str, Any]] = []
+        while True:
+            try:
+                taken.append(self._updates.get_nowait())
+            except queue.Empty:
+                return taken
+
+    def send_message(
+        self, chat_id: int | str, text: str, *, parse_mode: str | None = None,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> None:
+        with self._exclusive():
+            self._poster.send_message(
+                chat_id, text, parse_mode=parse_mode, reply_markup=reply_markup)
+
+    def send_document(
+        self, chat_id: int | str, filename: str, content: bytes, caption: str | None = None
+    ) -> None:
+        with self._exclusive():
+            self._poster.send_document(chat_id, filename, content, caption)
+
+    def answer_callback(self, query_id: str, text: str | None = None) -> None:
+        with self._exclusive():
+            self._poster.answer_callback(query_id, text)
 
     def send_warning(self, chat_id: int | str, text: str) -> None:
         with self._exclusive():

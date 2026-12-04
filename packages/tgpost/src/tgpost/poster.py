@@ -41,7 +41,7 @@ FORWARD_POLL_TIMEOUT_S = 5  # long-poll length of one getUpdates call while wait
 FORWARD_WAIT_S = 60.0  # give up waiting for the automatic forward of a channel post after this
 # Telegram remembers the allowed_updates of the last getUpdates call, so every call sends the
 # same full list; reactions are only delivered to a bot that is an admin of the chat.
-ALLOWED_UPDATES = ["message", "message_reaction", "message_reaction_count"]
+ALLOWED_UPDATES = ["message", "message_reaction", "message_reaction_count", "callback_query"]
 HEART = "❤"
 
 
@@ -94,6 +94,7 @@ class Poster:
         store: PostStore,
         download: Callable[[str], bytes],
         on_hearted: Callable[[PostKey, bool], None] = lambda key, hearted: None,
+        on_update: Callable[[dict[str, Any]], None] = lambda update: None,
     ) -> None:
         self._http = http
         self._token = token
@@ -102,6 +103,7 @@ class Poster:
         self._store = store
         self._download = download
         self._on_hearted = on_hearted
+        self._on_update = on_update
         self._last_send_end: float | None = None
         self._comments: dict[int | str, CommentTarget] = {}
         self._offset = 0  # getUpdates offset: every update below it is confirmed
@@ -237,6 +239,12 @@ class Poster:
             confirmed += 1
         return confirmed
 
+    def poll_once(self, timeout: int) -> int:
+        """One getUpdates call that waits up to `timeout` seconds for news; returns how many
+        updates it confirmed. Updates that are neither forwards nor reactions (messages,
+        button presses) go to `on_update`."""
+        return self._poll_updates(timeout)
+
     def poll_reactions(self) -> None:
         """Drain every pending update without waiting: forwards and heart reactions are recorded
         (and reported through `on_hearted`)."""
@@ -252,6 +260,9 @@ class Poster:
                     origin["chat"]["id"], origin["message_id"],
                     msg["chat"]["id"], msg["message_id"],
                 )
+            return
+        if msg or update.get("callback_query"):
+            self._on_update(update)  # the Orchestrator's business; confirmed once it took it
             return
         count = update.get("message_reaction_count")
         if count:  # channels: anonymous totals per reaction
@@ -327,6 +338,38 @@ class Poster:
 
     def send_warning(self, chat_id: int | str, text: str) -> None:
         self.send_text(chat_id, text)
+
+    def send_message(
+        self, chat_id: int | str, text: str, *, parse_mode: str | None = None,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> None:
+        """One message of at most MESSAGE_LIMIT characters, optionally formatted ("HTML") and
+        with an inline keyboard (`{"inline_keyboard": [[{"text": ..., "callback_data": ...}]]}`)."""
+        payload: dict[str, object] = {
+            "chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True},
+        }
+        if parse_mode is not None:
+            payload["parse_mode"] = parse_mode
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        self._call("sendMessage", payload=payload)
+
+    def send_document(
+        self, chat_id: int | str, filename: str, content: bytes, caption: str | None = None
+    ) -> None:
+        data = {"chat_id": str(chat_id)}
+        if caption is not None:
+            data["caption"] = caption
+        self._call(
+            "sendDocument", data=data, files={"document": (filename, content, "text/plain")}
+        )
+
+    def answer_callback(self, query_id: str, text: str | None = None) -> None:
+        """Stop the spinner of a pressed button (optionally with a short toast)."""
+        payload: dict[str, object] = {"callback_query_id": query_id}
+        if text is not None:
+            payload["text"] = text
+        self._call("answerCallbackQuery", payload=payload, paced=False)
 
     def _download_photos(self, post: Post, tmp: str) -> list[tuple[str, bytes, str]]:
         photos: list[tuple[str, bytes, str]] = []

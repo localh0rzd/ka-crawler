@@ -92,6 +92,7 @@ def main(
                     sources, token=config.bot_token, admin_chat_id=config.admin_chat_id,
                     db_path=args.db, http=http, stop=stop,
                     before_prepare=lambda: import_pending(configs, args.db),
+                    start_warning=ignored_sections_warning(configs.ignored_yaml, args.config),
                 ).run()
         finally:
             for sig, handler in old.items():
@@ -103,6 +104,17 @@ def main(
         print(f"startup error: {exc}", file=sys.stderr)
         return 2
     return 0
+
+
+def ignored_sections_warning(ignored: tuple[str, ...], config_path: Path) -> str | None:
+    """The one Admin chat message of a start whose config file still has Source sections."""
+    if not ignored:
+        return None
+    names = ", ".join(f"{n}:" for n in ignored)
+    return (
+        f"{config_path} still has the Source section(s) {names}. They are ignored: the Watches "
+        "live in the database now (imported on an earlier start). Remove them from the file."
+    )
 
 
 def _dry_run(

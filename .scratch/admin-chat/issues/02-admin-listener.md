@@ -4,11 +4,11 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Commands answered within seconds, independent of Source intervals
-- [ ] Hearts still reach the right Source; an update is confirmed only after it was recorded (as today)
-- [ ] Callback queries answered (`answerCallbackQuery`) so the button stops spinning
-- [ ] Tests: command from Admin chat answered; same command from another chat ignored; heart still queued; listener survives a Telegram error
-- [ ] README: the Admin chat section (who may use it: anyone in it; use a private chat or trusted group), `/list`, `/help`
-- [ ] No deprecated libraries or APIs
+- [x] Commands answered within seconds, independent of Source intervals
+- [x] Hearts still reach the right Source; an update is confirmed only after it was recorded (as today)
+- [x] Callback queries answered (`answerCallbackQuery`) so the button stops spinning
+- [x] Tests: command from Admin chat answered; same command from another chat ignored; heart still queued; listener survives a Telegram error
+- [x] README: the Admin chat section (who may use it: anyone in it; use a private chat or trusted group), `/list`, `/help`
+- [x] No deprecated libraries or APIs

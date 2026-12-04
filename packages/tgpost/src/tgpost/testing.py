@@ -162,6 +162,23 @@ class FakeTelegram:
             "chat": {"id": chat}, "message_id": message_id, "reactions": reactions,
         }})
 
+    def message(self, chat: int, text: str, *, user: int = 7, document: str | None = None) -> None:
+        """A user writes `text` into `chat` (an ordinary `message` update)."""
+        msg: dict[str, Any] = {
+            "message_id": 9000 + self._update_id, "chat": {"id": chat}, "from": {"id": user},
+            "text": text,
+        }
+        if document is not None:
+            msg["document"] = {"file_id": document}
+        self.queue_update({"message": msg})
+
+    def press(self, chat: int, data: str, *, user: int = 7, query_id: str = "q1") -> None:
+        """A user presses an inline button with `data` on a message in `chat`."""
+        self.queue_update({"callback_query": {
+            "id": query_id, "from": {"id": user}, "data": data,
+            "message": {"message_id": 8000, "chat": {"id": chat}},
+        }})
+
     def release_forwards(self) -> None:
         """Make forwards that are still being held back visible to the next getUpdates."""
         self._updates = [(0, u) for _, u in self._updates]
@@ -260,7 +277,7 @@ class FakeTelegram:
         self.tg.append(rec)
         if method == "sendMediaGroup":
             result: Any = self._posted(rec.chat_id, len(rec.media))
-        elif method in ("sendMessage", "sendPhoto"):
+        elif method in ("sendMessage", "sendPhoto", "sendDocument"):
             result = self._posted(rec.chat_id, 1)[0]
         else:
             result = {}

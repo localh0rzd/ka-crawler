@@ -230,7 +230,8 @@ def test_every_getupdates_call_sends_the_full_allowed_updates_list(scene: Scene)
     scene.cycle()
     polls = [q for q in scene.w.queries if q.method == "getUpdates"]
     assert polls and all(json_of(q)["allowed_updates"] == ALLOWED_UPDATES for q in polls)
-    assert ALLOWED_UPDATES == ["message", "message_reaction", "message_reaction_count"]
+    assert ALLOWED_UPDATES == [
+        "message", "message_reaction", "message_reaction_count", "callback_query"]
     assert all(json_of(q)["timeout"] == 0 for q in polls)
 
 

@@ -12,19 +12,27 @@ from pathlib import Path
 import httpx
 from tgpost import WARNING_INTERVAL, PostStore, TelegramError, check_telegram
 
+from .adminchat import Dispatcher
+from .commands import build_dispatcher
 from .hub import TelegramHub
+from .listener import AdminListener
 from .source import Source, SourceContext, SourceSession
 
 log = logging.getLogger(__name__)
 
 RESTART_PAUSE = 60.0  # between a crashed Source thread and its restart
+LISTEN_POLL = 2  # seconds one listener getUpdates waits; the hub lock is held meanwhile
+LISTEN_GAP = 0.1  # pause between two listener polls, so a waiting Source can take the lock
+ERROR_PAUSE = 5.0  # after a failed listener poll
 
 
 class Orchestrator:
     """Runs every Source in its own thread on its own schedule and owns the one bot.
 
-    `sleep` must return early when `stop` is set (e.g. `stop.wait`). `clock`, `sleep` and
-    `restart_pause` are injectable for tests. `before_prepare` runs once after the Telegram
+    The listener's pauses are real time (`stop.wait`), never the injectable `sleep`, which tests
+    use as a fake clock. `sleep` must return early when `stop` is set (e.g. `stop.wait`). `clock`, `sleep` and
+    `restart_pause` are injectable for tests. `start_warning` is sent to the Admin chat once at
+    startup. `before_prepare` runs once after the Telegram
     check and before the state file is first opened (the one-time import of the YAML Watches).
     """
 
@@ -41,6 +49,10 @@ class Orchestrator:
         sleep: Callable[[float], None] | None = None,
         restart_pause: float = RESTART_PAUSE,
         before_prepare: Callable[[], None] | None = None,
+        start_warning: str | None = None,
+        listen_poll: int = LISTEN_POLL,
+        listen_gap: float = LISTEN_GAP,
+        error_pause: float = ERROR_PAUSE,
     ) -> None:
         self._sources = list(sources)
         self._token = token
@@ -52,8 +64,11 @@ class Orchestrator:
         self._sleep: Callable[[float], None] = sleep if sleep is not None else self._wait
         self._restart_pause = restart_pause
         self._before_prepare = before_prepare
+        self._start_warning = start_warning
+        self._listen_poll, self._listen_gap, self._error_pause = listen_poll, listen_gap, error_pause
         self._last_report: dict[str, float] = {}
         self._hub: TelegramHub | None = None
+        self._dispatcher: Dispatcher = build_dispatcher()
 
     def _wait(self, seconds: float) -> None:
         self._stop.wait(seconds)
@@ -78,7 +93,13 @@ class Orchestrator:
             )
             hub.discover(u.chat_id for u in chats if u.target)
             self._hub = hub
-            threads = [
+            self._send_start_warning(hub)
+            listener = AdminListener(
+                hub, self._db_path, self._admin, self._dispatcher, self._stop, self._wait,
+                poll_timeout=self._listen_poll, gap=self._listen_gap,
+                error_pause=self._error_pause,
+            )
+            threads = [threading.Thread(target=listener.run, name="admin-listener")] + [
                 threading.Thread(target=self._run_source, args=(s,), name=f"source-{s.name}")
                 for s in self._sources
             ]
@@ -95,6 +116,17 @@ class Orchestrator:
                 source.close()
             if db is not None:
                 db.close()
+
+    def _send_start_warning(self, hub: TelegramHub) -> None:
+        if self._start_warning is None:
+            return
+        if self._admin is None:
+            log.warning("no admin chat configured; not reported: %s", self._start_warning)
+            return
+        try:
+            hub.send_warning(self._admin, self._start_warning)
+        except TelegramError as exc:
+            log.error("could not send the startup warning: %s", exc)
 
     # ---- one Source thread -------------------------------------------------------------------
     def _run_source(self, source: Source) -> None:
@@ -131,12 +163,7 @@ class Orchestrator:
                 log.exception("closing the %s session failed", source.name)
 
     def _hand_over_hearts(self, hub: TelegramHub, source: Source, session: SourceSession) -> None:
-        """Read the hearts of every Source (one getUpdates serves all) and give this Source
-        its own."""
-        try:
-            hub.poll_reactions()
-        except TelegramError as exc:
-            log.warning("could not read reactions: %s", exc)
+        """Give this Source the hearts the listener queued for it since its last cycle."""
         hearts = hub.take_hearts(source.name)
         if not hearts:
             return

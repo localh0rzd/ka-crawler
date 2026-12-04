@@ -88,9 +88,15 @@ class FakeOrchestrator:
 
     started: list[list[str]] = []
 
-    def __init__(self, sources: list, *, before_prepare: Callable[[], None], **_: object) -> None:
+    warnings: list[str | None] = []
+
+    def __init__(
+        self, sources: list, *, before_prepare: Callable[[], None],
+        start_warning: str | None = None, **_: object,
+    ) -> None:
         self.names = [s.name for s in sources]
         self.before_prepare = before_prepare
+        FakeOrchestrator.warnings.append(start_warning)
 
     def run(self) -> None:
         self.before_prepare()  # as the real one, after the Telegram check
@@ -103,9 +109,11 @@ def test_a_start_imports_the_yaml_once_and_later_starts_use_the_database(
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:T")
     monkeypatch.setattr("watcher.cli.Orchestrator", FakeOrchestrator)
     FakeOrchestrator.started = []
+    FakeOrchestrator.warnings = []
     cfg, db = tmp_path / "c.yaml", tmp_path / "s.db"
     cfg.write_text(MYDEALZ, encoding="utf-8")
     assert main(["-c", str(cfg), "--db", str(db)]) == 0
+    assert FakeOrchestrator.warnings == [None]  # nothing was ignored on the importing start
     assert WatchStore.peek(db) == {"mydealz": {"watches": [
         {"name": "tech", "match": {"any": ["sony"]}}]}}
     store = WatchStore(db)
@@ -115,6 +123,8 @@ def test_a_start_imports_the_yaml_once_and_later_starts_use_the_database(
         assert main(["-c", str(cfg), "--db", str(db)]) == 0
     assert FakeOrchestrator.started == [["mydealz"], []]  # off in the database: YAML ignored
     assert "mydealz" in caplog.text
+    warning = FakeOrchestrator.warnings[1]  # also told to the Admin chat, once
+    assert warning is not None and "mydealz:" in warning and "ignored" in warning
 
 
 def test_an_invalid_section_on_the_first_start_exits_with_2_and_imports_nothing(

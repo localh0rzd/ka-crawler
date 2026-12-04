@@ -506,6 +506,24 @@ pip copies the code into the venv, so the checkout is not needed at runtime. To 
 the new version in the checkout, run `sudo /opt/watcher/.venv/bin/pip install ./packages/tgpost ./packages/watchconfig ./packages/ka_crawler ./packages/md_crawler ./packages/watcher`
 from the repository root again and restart the service.
 
+## Admin chat
+
+`telegram.admin_chat_id` (a numeric chat id) is the chat the watcher takes commands from. It also
+receives the warnings (blocked, layout changed, crash). **Anyone in that chat may use the
+commands and change things**, so use a private chat with the bot or a group of people you trust.
+Messages and buttons from every other chat are ignored. Without an `admin_chat_id` the watcher
+only reads hearts. A listener thread polls Telegram continuously, so commands are answered within
+a few seconds, independent of how often the Sources poll.
+
+| Command   | What it does |
+| --------- | ------------ |
+| `/help`   | Lists the commands. |
+| `/list`   | One message per Source with a button per Watch (`(off)` marks a switched-off Source). Pressing a button shows that Watch as YAML, in the layout of its config entry. |
+| `/export` | Sends `watcher-config.yaml`: every Source section with its settings and Watches, in the config file layout. This is the **backup**: paste it into a config file or import it again unchanged. |
+
+If the config file still contains Source sections that are ignored (the Watches live in the
+database since the first start imported them), the Admin chat gets one warning at each start.
+
 ## How it behaves
 
 - `watcher --once` dry-runs every configured Source, `watcher --once --source kleinanzeigen`
@@ -539,8 +557,8 @@ from the repository root again and restart the service.
   watched and is posted again when it matches again. Remove the heart to stop watching (in a group the listing stays watched until every user has
   removed their heart). This
   needs the bot to be an **administrator** of the channel or group (Telegram only delivers
-  reactions to admins) and no webhook; reaction updates are read with `getUpdates` at the start
-  of every cycle. Posts made before this feature are not tracked. `--once` does none of this.
+  reactions to admins) and no webhook; reaction updates are read by the watcher's listener thread with `getUpdates` (see
+  [Admin chat](#admin-chat)) and handed to the Source at the start of its next cycle. Posts made before this feature are not tracked. `--once` does none of this.
 - Telegram messages are sent at least 2 s apart (`TELEGRAM_MIN_GAP_S`).
   Waiting for the forward (`getUpdates`) is not subject to this gap.
 - If Kleinanzeigen blocks the crawler (HTTP 403/429, captcha) the search backs off

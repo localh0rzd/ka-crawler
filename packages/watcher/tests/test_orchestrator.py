@@ -3,6 +3,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 from tgpost import AdminWarner, PostKey
@@ -24,12 +25,15 @@ CHAT = 5
 class Running:
     """An Orchestrator running in a background thread until `stop`."""
 
-    def __init__(self, sources: list[FakeSource], tg: FakeTelegram, db: Path) -> None:
+    def __init__(
+        self, sources: list[FakeSource], tg: FakeTelegram, db: Path, **kwargs: Any
+    ) -> None:
         self.stop = threading.Event()
         self.error: BaseException | None = None
         self.orchestrator = Orchestrator(
             sources, token=TOKEN, admin_chat_id=ADMIN, db_path=db, http=tg.client,
-            stop=self.stop, restart_pause=0.01,
+            stop=self.stop, restart_pause=0.01, listen_poll=0, listen_gap=0.005,
+            error_pause=0.01, **kwargs,
         )
         self.thread = threading.Thread(target=self._run)
 

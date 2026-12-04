@@ -33,7 +33,7 @@ def run_watcher(
 
     Orchestrator(
         [KleinanzeigenSource(config, transport=w.client._transport)], token=TOKEN,
-        admin_chat_id=ADMIN, db_path=db, http=w.client, stop=stop, clock=clock, sleep=sleep,
+        admin_chat_id=ADMIN, db_path=db, http=w.client, stop=stop, clock=clock, sleep=sleep, listen_poll=0,
     ).run()
 
 

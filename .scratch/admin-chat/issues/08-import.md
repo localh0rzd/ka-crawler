@@ -4,8 +4,8 @@
 
 **Blocked by:** 03, 05, 06
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: merge and replace summaries and results; one invalid Watch rejects the whole import; Cancel and an expired/second press change nothing; export → import is a no-op ("changes 0")
-- [ ] README: `/import`, `/import replace`
-- [ ] No deprecated libraries or APIs
+- [x] Tests: merge and replace summaries and results; one invalid Watch rejects the whole import; Cancel and an expired/second press change nothing; export → import is a no-op ("changes 0")
+- [x] README: `/import`, `/import replace`
+- [x] No deprecated libraries or APIs

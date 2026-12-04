@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import html
+import secrets
 import shlex
+import time
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import yaml
@@ -20,7 +23,7 @@ from .adminchat import (
     watch_token,
     watch_yaml,
 )
-from .source import Forget, PostCurrent, Rename, Reseed
+from .source import Change, Forget, PostCurrent, Rename, Reseed
 from .watchstore import FETCH_KEYS, WATCH_KEYS
 
 EXPORT_FILENAME = "watcher-config.yaml"
@@ -187,7 +190,7 @@ def build_dispatcher() -> Dispatcher:
         off = [SOURCE_TITLES.get(s, s) for s in sections if s not in enabled]
         caption = "Every Source in the layout of the old config file."
         if off:
-            caption += f" Switched off: {', '.join(off)} (importing switches it on)."
+            caption += f" Switched off: {', '.join(off)} (importing does not switch it on)."
         ctx.send_file(EXPORT_FILENAME, export_document(sections).encode(), caption)
 
     # ---- /add and /edit ------------------------------------------------------------------------
@@ -328,7 +331,222 @@ def build_dispatcher() -> Dispatcher:
             ctx.say(f"'{watch['name']}' posts the matches that are online now and have no Post "
                     "yet at its next cycle.")
 
+    # ---- /import -------------------------------------------------------------------------------
+    pending: list[_PendingImport] = []  # at most one: a new /import replaces the last one
+
+    @d.command("import", "import Watches from a YAML file or block: /import or /import replace")
+    def _import(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
+        words = args.split(None, 1)
+        replace = bool(words) and words[0] == "replace"
+        block = (words[1] if len(words) > 1 else "") if replace else args
+        text = _read_text(ctx, block, message, "Not imported", "the Source sections")
+        if text is None:
+            return
+        file = _parse_import(ctx, text)
+        if file is None:
+            return
+        plan = _plan(ctx, file, replace)
+        if plan is None:
+            return
+        if not _validate_import(ctx, plan):
+            return
+        pending.clear()
+        if not plan.changes():
+            ctx.say("Nothing to import: " + "; ".join(plan.summary()) + ". Nothing changes.")
+            return
+        token = secrets.token_hex(4)
+        pending.append(_PendingImport(token, replace, file, plan.summary(), time.monotonic()))
+        ctx.say(("Import (replace)" if replace else "Import (merge)")
+                + " checked, nothing is changed yet:\n" + "\n".join(plan.summary_lines())
+                + "\nConfirm to apply it.",
+                buttons=[[("Confirm", encode_callback("impyes", token)),
+                          ("Cancel", encode_callback("impno", token))]])
+
+    @d.callback("impno")
+    def _import_cancel(ctx: AdminContext, args: Sequence[str]) -> None:
+        ctx.answer()
+        if _take(pending, args[0]) is None:
+            ctx.say("This import has expired or was already handled; nothing was changed.")
+        else:
+            ctx.say("Cancelled; nothing was changed.")
+
+    @d.callback("impyes")
+    def _import_confirm(ctx: AdminContext, args: Sequence[str]) -> None:
+        ctx.answer()
+        job = _take(pending, args[0])
+        if job is None or time.monotonic() - job.created > PENDING_IMPORT_SECONDS:
+            ctx.say("This import has expired or was already handled; nothing was changed. "
+                    "Send /import again.")
+            return
+        plan = _plan(ctx, job.file, job.replace)
+        if plan is None or plan.summary() != job.summary:  # the Watches changed since the check
+            if plan is not None:
+                ctx.say("The Watches changed since the import was checked; nothing was changed. "
+                        "Send /import again.")
+            return
+        for source, sp in plan.sources.items():
+            if sp.settings is not None:
+                ctx.store.set_settings(source, sp.settings)
+            changes: list[Change] = []
+            for watch in [*sp.add, *sp.change]:
+                ctx.store.upsert_watch(source, watch)
+            changes += [Reseed(w["name"]) for w in sp.reseed]
+            changes += [Forget(name) for name in sp.remove]
+            ctx.control.changed(source, *changes)
+        notes = [f"{SOURCE_TITLES.get(src, src)} is switched off; the changes are saved and apply "
+                 "when you switch it on in /list." for src, sp in plan.sources.items()
+                 if sp.changes() and not ctx.store.is_enabled(src)]
+        ctx.say("Imported: " + "; ".join(plan.summary()) + "." + "".join(f"\n{n}" for n in notes)
+                + ("\nRemovals of a running Source happen between its cycles."
+                   if any(sp.remove and ctx.control.is_running(src)
+                          for src, sp in plan.sources.items()) else ""))
+
     return d
+
+
+PENDING_IMPORT_SECONDS = 900.0
+
+
+@dataclass
+class _PendingImport:
+    token: str
+    replace: bool
+    file: dict[str, dict[str, Any]]  # what was checked: source -> section
+    summary: list[str]
+    created: float
+
+
+def _take(pending: list[_PendingImport], token: str) -> _PendingImport | None:
+    """The pending import if `token` is its token; it can be taken once."""
+    if pending and pending[0].token == token:
+        return pending.pop()
+    return None
+
+
+@dataclass
+class _SourcePlan:
+    title: str
+    add: list[dict[str, Any]]
+    change: list[dict[str, Any]]
+    reseed: list[dict[str, Any]]  # the changed ones whose fetch keys changed
+    remove: list[str]
+    settings: dict[str, Any] | None  # the new settings, None when they stay
+    result: dict[str, Any]  # the section as it will be stored
+
+    def changes(self) -> int:
+        return len(self.add) + len(self.change) + len(self.remove) + (self.settings is not None)
+
+
+@dataclass
+class _ImportPlan:
+    sources: dict[str, _SourcePlan]
+
+    def changes(self) -> int:
+        return sum(sp.changes() for sp in self.sources.values())
+
+    def summary(self) -> list[str]:
+        return [f"{sp.title}: adds {len(sp.add)}, changes {len(sp.change)}, "
+                f"removes {len(sp.remove)}" + ("; settings changed" if sp.settings is not None
+                                               else "") for sp in self.sources.values()]
+
+    def summary_lines(self) -> list[str]:
+        lines: list[str] = []
+        for sp, head in zip(self.sources.values(), self.summary(), strict=True):
+            lines.append(head)
+            for sign, names in (("+", [w["name"] for w in sp.add]),
+                                ("~", [w["name"] for w in sp.change]), ("-", sp.remove)):
+                if names:
+                    lines.append(f"  {sign} {', '.join(names)}")
+            if sp.reseed:
+                lines.append("  seeded again silently: "
+                             + ", ".join(w["name"] for w in sp.reseed))
+        return lines
+
+
+def _parse_import(ctx: AdminContext, text: str) -> dict[str, dict[str, Any]] | None:
+    refusal = "Not imported"
+    try:
+        loaded = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        ctx.say(f"{refusal}: that is not valid YAML ({exc}).")
+        return None
+    if not isinstance(loaded, dict) or not loaded:
+        ctx.say(f"{refusal}: expected Source sections ({', '.join(WATCH_KEYS)}) like the file "
+                "/export sends.")
+        return None
+    if "telegram" in loaded:
+        ctx.say(f"{refusal}: a 'telegram:' section cannot be imported; the chat ids and the bot "
+                "token stay in the config file and the environment.")
+        return None
+    file: dict[str, dict[str, Any]] = {}
+    for source, section in loaded.items():
+        if source not in WATCH_KEYS:
+            ctx.say(f"{refusal}: unknown section '{source}'; expected {', '.join(WATCH_KEYS)}.")
+            return None
+        if section is None:
+            section = {}
+        if not isinstance(section, dict):
+            ctx.say(f"{refusal}: '{source}' must be key: value lines.")
+            return None
+        watches = section.get(WATCH_KEYS[source]) or []
+        if not isinstance(watches, list) or not all(
+                isinstance(w, dict) and isinstance(w.get("name"), str) and w["name"].strip()
+                for w in watches):
+            ctx.say(f"{refusal}: in '{source}', '{WATCH_KEYS[source]}' must be a list of "
+                    "Watches that each have a 'name'.")
+            return None
+        names = [w["name"] for w in watches]
+        if len(set(names)) != len(names):
+            dup = next(n for n in names if names.count(n) > 1)
+            ctx.say(f"{refusal}: in '{source}', the name '{dup}' is used twice.")
+            return None
+        file[source] = {**section, WATCH_KEYS[source]: watches}
+    return file
+
+
+def _plan(
+    ctx: AdminContext, file: Mapping[str, Mapping[str, Any]], replace: bool
+) -> _ImportPlan | None:
+    """What importing `file` would do to the stored Watches now. Never writes."""
+    stored = ctx.store.all_sections()
+    sources: dict[str, _SourcePlan] = {}
+    for source, section in file.items():
+        key = WATCH_KEYS[source]
+        current = stored.get(source, {})
+        have = {w["name"]: w for w in current.get(key, [])}
+        wanted = {w["name"]: w for w in section[key]}
+        fetch = FETCH_KEYS[source]
+        add = [w for n, w in wanted.items() if n not in have]
+        change = [w for n, w in wanted.items() if n in have and have[n] != w]
+        reseed = [w for w in change
+                  if any(have[w["name"]].get(k) != w.get(k) for k in fetch)]
+        remove = [n for n in have if n not in wanted] if replace else []
+        given = {k: v for k, v in section.items() if k != key}
+        old = {k: v for k, v in current.items() if k != key}
+        settings = given if given and given != old else None
+        merged = [wanted.get(n, w) for n, w in have.items() if n not in remove]
+        merged += add
+        result = {**(settings if settings is not None else old), key: merged}
+        sources[source] = _SourcePlan(
+            SOURCE_TITLES.get(source, source), add, change, reseed, remove, settings, result)
+    return _ImportPlan(sources)
+
+
+def _validate_import(ctx: AdminContext, plan: _ImportPlan) -> bool:
+    """The parser over every resulting section and the network checks of every added or
+    changed Watch, as /add and /edit do. Says what is wrong and returns False on the first
+    problem: nothing is saved before all of it passed."""
+    for source, sp in plan.sources.items():
+        try:
+            ctx.control.check_section(source, sp.result)
+        except ConfigError as exc:
+            ctx.say(f"Not imported: {sp.title}: {exc} Nothing was changed.")
+            return False
+    for source, sp in plan.sources.items():
+        for watch in [*sp.add, *sp.change]:
+            if _check(ctx, source, watch, f"Not imported: {sp.title} '{watch['name']}'") is None:
+                return False
+    return True
 
 
 def _set_paused(ctx: AdminContext, args: Sequence[str], paused: bool) -> None:
@@ -382,11 +600,11 @@ def _find_by_name(ctx: AdminContext, text: str) -> tuple[str, Mapping[str, Any]]
     return f"There is no Watch '{text}'. /list shows the Watches."
 
 
-def _read_watch(
-    ctx: AdminContext, block: str, message: Mapping[str, Any], refusal: str
-) -> dict[str, Any] | None:
-    """The Watch the message carries (YAML underneath or an attached file), or None after
-    telling the user why not. A one-element list is accepted, as in the config file."""
+def _read_text(
+    ctx: AdminContext, block: str, message: Mapping[str, Any], refusal: str, what: str
+) -> str | None:
+    """The YAML text of the message (underneath the command or an attached file), or None
+    after telling the user why not."""
     text = block
     document = message.get("document")
     if not text.strip() and document:
@@ -400,8 +618,19 @@ def _read_watch(
             ctx.say(f"{refusal}: could not read the attached file ({exc}).")
             return None
     if not text.strip():
-        ctx.say(f"{refusal}: no YAML. Send the Watch as a YAML block under the command, or "
+        ctx.say(f"{refusal}: no YAML. Send {what} as a YAML block under the command, or "
                 "as an attached .yaml file.")
+        return None
+    return text
+
+
+def _read_watch(
+    ctx: AdminContext, block: str, message: Mapping[str, Any], refusal: str
+) -> dict[str, Any] | None:
+    """The Watch the message carries (YAML underneath or an attached file), or None after
+    telling the user why not. A one-element list is accepted, as in the config file."""
+    text = _read_text(ctx, block, message, refusal, "the Watch")
+    if text is None:
         return None
     try:
         loaded = yaml.safe_load(text)

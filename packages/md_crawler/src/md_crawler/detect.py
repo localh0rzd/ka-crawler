@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from .models import Thread
-from .parser import parse_threads
+from .parser import ParseError, parse_description, parse_threads
 
 BLOCK_STATUSES = frozenset({403, 429})
 
@@ -36,6 +36,7 @@ class PageCheck:
     verdict: Verdict
     threads: tuple[Thread, ...] = ()
     reason: str = ""
+    description: str = ""  # of a Thread page
 
 
 def _looks_like_challenge(low: str) -> bool:
@@ -58,3 +59,22 @@ def classify(status: int, html: str) -> PageCheck:
     if status != 200:
         return PageCheck(Verdict.ERROR, reason=f"HTTP {status}")
     return PageCheck(Verdict.LAYOUT, reason="page without Threads")
+
+
+def classify_thread_page(status: int, html: str) -> PageCheck:
+    """Judge a fetched Thread page, like `classify` does for a list page: 403/429 and challenge
+    pages are blocks; a 200 page whose state holds a description (possibly empty) is ok, one
+    without is a layout change; any other error status (e.g. 404 for a deleted Thread) is an
+    error."""
+    if status in BLOCK_STATUSES:
+        return PageCheck(Verdict.BLOCKED, reason=f"HTTP {status}")
+    if status == 200:
+        try:
+            return PageCheck(Verdict.OK, description=parse_description(html))
+        except ParseError as exc:
+            reason = f"Thread page without description ({exc})"
+    else:
+        reason = f"HTTP {status}"
+    if _looks_like_challenge(html.lower()):
+        return PageCheck(Verdict.BLOCKED, reason=f"challenge page (HTTP {status})")
+    return PageCheck(Verdict.LAYOUT if status == 200 else Verdict.ERROR, reason=reason)

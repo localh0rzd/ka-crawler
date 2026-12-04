@@ -67,7 +67,8 @@ class MydealzSource:
         store = Store(":memory:")
         try:
             with self._client() as http:
-                run_cycle(self._config, store, http, poster=None, dry_run=True, out=out)
+                run_cycle(self._config, store, http, poster=None, dry_run=True, out=out,
+                          sleep=sleep)
         finally:
             store.close()
 
@@ -79,7 +80,7 @@ class _Session:
     ) -> None:
         self._config, self._store, self._http = config, store, http
         self._schedule, self._ctx = schedule, ctx
-        self._client = MdClient(http)
+        self._client = MdClient(http, ctx.sleep)
 
     def due_at(self) -> float:
         return self._schedule.next_due
@@ -93,7 +94,7 @@ class _Session:
         try:
             retry_after = run_cycle(
                 cfg, self._store, self._http, poster=self._ctx.telegram,
-                state=self._schedule.state, clock=self._ctx.clock,
+                state=self._schedule.state, clock=self._ctx.clock, sleep=self._ctx.sleep,
             ).retry_after
         finally:  # whatever happened, the next poll is one (jittered) interval away,
             # or the block back-off away when the site refused us

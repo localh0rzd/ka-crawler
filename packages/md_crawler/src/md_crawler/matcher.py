@@ -1,5 +1,6 @@
-"""Rule evaluation for a Watch on a list-page Thread (the description comes with the Thread page,
-so the `match` block sees the title only for now)."""
+"""Rule evaluation for a Watch on a Thread. Every rule but `match` needs only the list-page data
+(`passes_list_rules`); `match` reads title plus full description, which comes from the Thread
+page (`matches`)."""
 
 from __future__ import annotations
 
@@ -22,9 +23,10 @@ def _is_free(thread: Thread) -> bool:
             return False
 
 
-def matches(watch: Watch, thread: Thread) -> bool:
-    """Every rule of the Watch applied to the Thread. A Thread lacking the value a rule looks at
-    (price, merchant, group) is excluded only by an `include` list or `free_only`."""
+def passes_list_rules(watch: Watch, thread: Thread) -> bool:
+    """Every rule of the Watch except `match`, which needs the description. A Thread lacking the
+    value a rule looks at (price, merchant, group) is excluded only by an `include` list or
+    `free_only`."""
     if thread.kind not in watch.types:
         return False
     if not watch.price.contains(thread.price):
@@ -39,4 +41,15 @@ def matches(watch: Watch, thread: Thread) -> bool:
         return False
     if watch.exclude_local and thread.is_local and not thread.is_national:
         return False
-    return watch.match.matches(thread.title)
+    return True
+
+
+def match_rule_passes(watch: Watch, thread: Thread, description: str) -> bool:
+    """The `match` rule alone, over the title plus the full description (the Thread page's, not
+    the list teaser)."""
+    return watch.match.matches(f"{thread.title}\n{description}")
+
+
+def matches(watch: Watch, thread: Thread, description: str) -> bool:
+    """Every rule of the Watch applied to the Thread and its full description."""
+    return passes_list_rules(watch, thread) and match_rule_passes(watch, thread, description)

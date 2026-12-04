@@ -84,7 +84,9 @@ first). Every `interval` seconds (default 120, randomised by +-20 %) the Source 
 and every Thread it has not seen is matched against each Watch; a Thread matching several Watches
 gets one Post per Watch. A Post is the main image with a caption (title, price with old price or
 discount, shipping, merchant, temperature, group, voucher code, link), or a text message when
-the Thread has no image.
+the Thread has no image, followed by the full description as plain text (HTML converted, entities
+unescaped) as a follow-up message, or in the comment thread in comments mode, exactly as for
+Kleinanzeigen.
 
 ```yaml
 mydealz:
@@ -93,7 +95,7 @@ mydealz:
     - name: kopfhoerer         # used in logs and state
       chat_id: 123456789       # optional, defaults to telegram.default_chat_id
       backfill: false          # true: also post what is online on the first run
-      match:                   # every part optional; case-insensitive; the Thread title only
+      match:                   # every part optional; case-insensitive; title + full description
         any: ["sony", "bose"]
         none: ["defekt"]
       price: {min: 10, max: 150}     # EUR; a Thread without a price is not excluded
@@ -110,7 +112,7 @@ mydealz:
 ```
 
 `match` takes the same `all` / `any` / `none` / `regex` as Kleinanzeigen, here applied to the
-title only (the description is not read yet) and without `price`. Without `backfill` the first
+title plus the full description and without `price`. Without `backfill` the first
 run of a Watch records the Threads that are online and posts nothing, so you only get new ones.
 
 The other fields are all optional and combine with AND; a Watch without any posts every new
@@ -118,6 +120,12 @@ Thread of the default types (Deals and Vouchers, no Discussions). A Thread lacki
 rule looks at is only excluded by `include` lists (merchant, group) and `free_only`, never by
 `price`. Group names are compared with the group url names of the Threads read so far: once at least 200 Threads are stored, a configured name that none of them had is logged as a warning (once per Watch and name per run), since it is most likely a typo. `free_only` counts a Deal with price 0 and a Voucher with price 0 as free, plus (an assumption, not yet seen in real data) a priceless Voucher worth 100 % off; a Discussion is never free. Config errors: an unknown type, a value in both `include` and `exclude` of one field, a
 `price` with `min` above `max`, an unknown key. Startup logs the rules of every Watch.
+The description is read from the Thread page (`/share-deal/<id>`), only for Threads that pass every
+other rule of a Watch, at most once per Thread and cycle, with a 2-5 s pause before each request.
+A Watch that is seeding its first run silently reads no Thread page. If the Thread page cannot be
+read the Thread is not posted and not recorded, so the next cycle tries it again: a block (HTTP
+403/429, challenge page) stops the Thread page requests of that cycle and backs off like a blocked
+`/alles`; a page without a description is warned about like a layout change (see below).
 Tune a Watch against the live site with `watcher --once --source mydealz` (prints matches, sends
 nothing, writes no state).
 
@@ -132,6 +140,8 @@ once per hour for the mydealz Source (without an admin chat it is only logged):
   not count as a challenge.
 - `mydealz: /alles loaded but yielded no Threads. The site layout probably changed.`: the page
   loaded but the parser found no Thread in it. mydealz keeps polling at its normal interval.
+- `mydealz: a Thread page loaded without its description (<url>). ...`: the Thread page had no
+  description in its data (layout change); Threads that need the description are not posted.
 - `mydealz: stopped with <Error>: <message>. Restarting in 60 s.`: the Source thread crashed.
 
 ### Converting an old ka-crawler config

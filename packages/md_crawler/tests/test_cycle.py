@@ -34,8 +34,10 @@ def watch(
     return Watch(name, chat, MatchRule(**match), backfill, **(rules or {}))  # type: ignore[arg-type]
 
 
-def cycle(site: FakeMydealz, store: Store, poster: Poster, *watches: Watch):
-    return run_cycle(Config(watches or (watch(),)), store, site.client, poster=poster)
+def cycle(site: FakeMydealz, store: Store, poster: Poster, *watches: Watch,
+          clock: FakeClock | None = None):
+    return run_cycle(Config(watches or (watch(),)), store, site.client, poster=poster,
+                     sleep=(clock or FakeClock()).sleep)
 
 
 def test_a_first_start_records_silently_and_a_later_thread_is_posted(
@@ -201,18 +203,18 @@ def test_dry_run_prints_matches_sends_nothing_and_needs_no_seeding(
     site.threads = [thread_json(1, "Treffer"), thread_json(2, "Anderes")]
     printed: list[str] = []
     run_cycle(Config((watch(any=("treffer",)),)), store, site.client, poster=None,
-              dry_run=True, out=printed.append)
+              dry_run=True, out=printed.append, sleep=FakeClock().sleep)
     assert tg.tg_calls == 0
     assert any("MATCH Treffer" in line for line in printed)
     assert not any("Anderes" in line for line in printed)
-    assert len(site.requests) == 1
+    assert len(site.thread_requests) == 2  # the description may hold the match, so it is read
 
 
 def test_one_cycle_makes_one_request_to_alles(
     site: FakeMydealz, store: Store, poster: Poster
 ):
     site.threads = [thread_json(1)]
-    cycle(site, store, poster)
+    cycle(site, store, poster)  # first start: silent, so no Thread page either
     assert [str(r.url) for r in site.requests] == ["https://www.mydealz.de/alles"]
     assert "Mozilla" in site.requests[0].headers["user-agent"]
 
@@ -295,7 +297,7 @@ ADMIN = 99
 
 def failing_cycle(site: FakeMydealz, store: Store, poster: Poster, state: MdState, clock: FakeClock):
     return run_cycle(Config((watch(),), admin_chat_id=ADMIN), store, site.client, poster=poster,
-                     state=state, clock=clock)
+                     state=state, clock=clock, sleep=clock.sleep)
 
 
 def admin_texts(tg: FakeTelegram) -> list[str]:
@@ -406,3 +408,163 @@ def test_other_http_errors_are_not_a_block(
     report = failing_cycle(site, store, poster, MdState(), FakeClock())
     assert report.retry_after is None and report.errors
     assert admin_texts(tg) == []
+
+
+# --- the full description (Thread page) ---
+
+CHANNEL, GROUP = -100500, -100600
+
+
+def seed(site: FakeMydealz, store: Store, poster: Poster, *watches: Watch) -> None:
+    """The silent first start, on a site that already has an older Thread 100."""
+    site.threads = [thread_json(100)]
+    cycle(site, store, poster, *watches)
+
+
+def new_thread(site: FakeMydealz, store: Store, poster: Poster, *watches: Watch,
+               **description: str) -> None:
+    """First start (silent), then one new Thread 1 and a second cycle."""
+    seed(site, store, poster, *watches)
+    site.threads = [thread_json(1, "Ein Deal")]
+    site.descriptions = {"1": description["html"]} if description else {}
+    cycle(site, store, poster, *watches)
+
+
+def test_the_description_is_the_posts_follow_up_message_as_plain_text(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    new_thread(site, store, poster, html="<p>Erste &amp; zweite</p><p>Zeile 1<br>Zeile 2</p>")
+    [album, body] = tg.sent
+    assert album.method == "sendMediaGroup"
+    assert body.method == "sendMessage" and body.text == "Erste & zweite\n\nZeile 1\nZeile 2"
+    assert [r.url.path for r in site.thread_requests] == ["/share-deal/1"]  # then redirected
+    assert any(r.url.path == "/deals/deal-1" for r in site.requests)
+
+
+def test_comments_mode_puts_the_description_in_the_discussion_group(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    tg.add_channel(CHANNEL, GROUP)
+    poster.discover([CHANNEL])
+    new_thread(site, store, poster, watch(chat=CHANNEL), html="Die Beschreibung")
+    [album] = [r for r in tg.sent if str(r.chat_id) == str(CHANNEL)]
+    assert album.method == "sendMediaGroup"
+    [comment] = [r for r in tg.sent if str(r.chat_id) == str(GROUP)]
+    assert comment.method == "sendMessage" and comment.text == "Die Beschreibung"
+    assert not any(r.method == "sendMessage" and str(r.chat_id) == str(CHANNEL) for r in tg.sent)
+
+
+def test_a_thread_without_description_is_posted_without_a_body(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    new_thread(site, store, poster)
+    assert [r.method for r in tg.sent] == ["sendMediaGroup"]
+
+
+def test_match_hits_text_that_is_only_in_the_description(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    rule = watch(any=("gutscheincode",))
+    seed(site, store, poster, rule)
+    site.threads = [thread_json(1, "Ein Deal"), thread_json(2, "Anderer Deal")]
+    site.descriptions = {"1": "Mit GUTSCHEINCODE sparen", "2": "nichts"}
+    cycle(site, store, poster, rule)
+    assert [r.media[0]["caption"].splitlines()[0] for r in tg.sent if r.method == "sendMediaGroup"] == ["Ein Deal"]
+    cycle(site, store, poster, rule)  # Thread 2 was recorded as not matching: no new request
+    assert len(site.thread_requests) == 2
+
+
+def test_a_thread_failing_the_price_rule_causes_no_thread_page_request(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    rule = watch(rules={"price": PriceRange(max=10)})
+    seed(site, store, poster, rule)
+    site.threads = [thread_json(1, price=19.99), thread_json(2, price=5)]
+    cycle(site, store, poster, rule)
+    assert [r.url.path for r in site.thread_requests] == ["/share-deal/2"]  # only the cheap one
+    assert len(tg.sent) == 1
+
+
+def test_a_thread_is_fetched_once_per_cycle_however_many_watches_need_it(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    a, b = watch("a", 5, any=("rabatt",)), watch("b", 6, any=("nikolaus",))
+    seed(site, store, poster, a, b)
+    site.threads = [thread_json(1)]
+    site.descriptions = {"1": "Nikolaus Rabatt"}
+    cycle(site, store, poster, a, b)
+    assert len(site.thread_requests) == 1
+    assert sorted(r.chat_id for r in tg.sent if r.method == "sendMediaGroup") == ["5", "6"]
+
+
+def test_silent_seeding_fetches_no_thread_page(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    site.threads = [thread_json(1), thread_json(2)]
+    cycle(site, store, poster)
+    assert site.thread_requests == [] and tg.sent == []
+
+
+def test_thread_page_requests_are_preceded_by_a_polite_delay(
+    site: FakeMydealz, store: Store, poster: Poster
+):
+    seed(site, store, poster)
+    site.threads = [thread_json(1), thread_json(2), thread_json(3)]
+    clock = FakeClock()
+    cycle(site, store, poster, clock=clock)
+    assert len(clock.sleeps) == 3 and all(2.0 <= s <= 5.0 for s in clock.sleeps)
+
+
+def test_a_blocked_thread_page_is_retried_next_cycle_stops_the_cycle_and_backs_off(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    state, clock = MdState(), FakeClock()
+    config = Config((watch(),), admin_chat_id=ADMIN)
+
+    def run() -> object:
+        return run_cycle(config, store, site.client, poster=poster, state=state, clock=clock,
+                         sleep=clock.sleep)
+
+    site.threads = [thread_json(100)]
+    run()
+    site.threads = [thread_json(2), thread_json(1)]
+    site.thread_status = 429
+    report = run()
+    assert report.retry_after == backoff_delay(1)  # type: ignore[attr-defined]
+    assert len(site.thread_requests) == 1  # no hammering after the block
+    assert [r for r in tg.sent if str(r.chat_id) != str(ADMIN)] == []  # nothing without body
+    assert any("block" in t for t in admin_texts(tg))
+    report = run()  # still blocked: the back-off grows although /alles itself loaded
+    assert report.retry_after == backoff_delay(2)  # type: ignore[attr-defined]
+    site.thread_status = 200
+    report = run()
+    assert report.retry_after is None and state.failures == 0  # type: ignore[attr-defined]
+    assert len([r for r in tg.sent if r.method == "sendMediaGroup"]) == 2  # both, oldest first
+
+
+def test_a_thread_page_error_skips_the_thread_and_retries_it_next_cycle(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    seed(site, store, poster)
+    site.threads = [thread_json(1)]
+    site.thread_status = 500
+    report = cycle(site, store, poster)
+    assert tg.sent == [] and report.retry_after is None and len(report.errors) == 1
+    site.thread_status = 200
+    cycle(site, store, poster)
+    assert len(tg.sent) == 1
+
+
+def test_a_thread_page_without_a_description_is_a_layout_change_and_warns_the_admin(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    config = Config((watch(),), admin_chat_id=ADMIN)
+    clock = FakeClock()
+    site.threads = [thread_json(100)]
+    run_cycle(config, store, site.client, poster=poster, clock=clock, sleep=clock.sleep)
+    site.threads = [thread_json(1)]
+    site.thread_body = "<html>ganz anders</html>"
+    report = run_cycle(config, store, site.client, poster=poster, clock=clock, sleep=clock.sleep)
+    assert [r for r in tg.sent if str(r.chat_id) != str(ADMIN)] == []
+    assert len(admin_texts(tg)) == 1 and "description" in admin_texts(tg)[0]
+    assert report.retry_after is None and any("layout" in e for e in report.errors)

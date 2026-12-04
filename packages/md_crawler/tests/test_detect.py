@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 import pytest
 
-from md_crawler.detect import Verdict, classify
+from md_crawler.detect import Verdict, classify, classify_thread_page
 
 
 def test_the_normal_alles_page_is_ok_although_it_carries_a_recaptcha_sitekey(
@@ -60,3 +60,26 @@ def test_a_page_that_merely_mentions_a_captcha_is_not_a_challenge(
     # normal content plus a challenge-like word: still the normal page
     html = fixture_text("alles.html") + "<p>Just a moment... verify you are human</p>"
     assert classify(200, html).verdict is Verdict.OK
+
+
+def test_a_real_thread_page_is_ok_with_its_description(fixture_text: Callable[[str], str]):
+    result = classify_thread_page(200, fixture_text("thread_deal.html"))
+    assert result.verdict is Verdict.OK and result.description.startswith("Für 4,09 €")
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_a_thread_page_403_or_429_is_blocked(status: int):
+    assert classify_thread_page(status, "").verdict is Verdict.BLOCKED
+
+
+@pytest.mark.parametrize("status", [200, 403, 503])
+def test_a_challenge_served_for_a_thread_page_is_blocked(
+    status: int, fixture_text: Callable[[str], str]
+):
+    assert classify_thread_page(status, fixture_text("challenge.html")).verdict is Verdict.BLOCKED
+
+
+def test_a_thread_page_without_state_is_a_layout_change_and_other_errors_are_errors():
+    assert classify_thread_page(200, "<html>hi</html>").verdict is Verdict.LAYOUT
+    assert classify_thread_page(404, "<html>weg</html>").verdict is Verdict.ERROR
+    assert classify_thread_page(500, "").verdict is Verdict.ERROR

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 
 from selectolax.lexbor import LexborHTMLParser
@@ -16,6 +17,9 @@ from .models import BASE_URL, ImageRef, Thread
 
 log = logging.getLogger(__name__)
 
+STATE_MARKER = "window.__INITIAL_STATE__ ="
+PARAGRAPH_TAGS = "p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote"  # blank line around
+LINE_TAGS = "li, div, tr"  # line break after
 THREAD_COMPONENT = "ThreadMainListItemNormalizer"
 IMAGE_SIZE = "1024x1024"
 
@@ -104,3 +108,36 @@ def image_url(thread: Thread) -> str | None:
         return None
     # always `.jpg`, whatever the Thread's own `ext` (e.g. "raw"): the resized image is a JPEG
     return f"https://static.mydealz.de/{img.path}/{img.name}/re/{IMAGE_SIZE}/qt/60/{img.name}.jpg"
+
+
+def html_to_text(fragment: str) -> str:
+    """Plain text of a description's HTML: `<br>` and block elements (paragraphs, list items,
+    ...) become line breaks, other tags are dropped, entities are unescaped, runs of blank
+    lines shrink to one and every line is trimmed."""
+    tree = LexborHTMLParser(f"<body>{fragment}</body>")
+    for br in tree.css("br"):
+        br.replace_with("\n")
+    for block in tree.css(PARAGRAPH_TAGS):
+        block.insert_before("\n")
+        block.insert_after("\n")
+    for block in tree.css(LINE_TAGS):
+        block.insert_after("\n")
+    raw = (tree.body.text(strip=False) if tree.body is not None else "").replace("\xa0", " ")
+    lines = [line.strip() for line in raw.replace("\r", "").split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def parse_description(html: str) -> str:
+    """The full description of a Thread page as plain text (empty when the Thread has none).
+
+    It is the HTML in `window.__INITIAL_STATE__.threadDetail.threadDetails.preparedHtmlDescription`.
+    Raises ParseError when the page has no such state (a layout change, a challenge page)."""
+    start = html.find(STATE_MARKER)
+    if start < 0:
+        raise ParseError("Thread page without window.__INITIAL_STATE__")
+    try:
+        state, _ = json.JSONDecoder().raw_decode(html[start + len(STATE_MARKER):].lstrip())
+        details = state["threadDetail"]["threadDetails"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ParseError(f"Thread page state without threadDetail.threadDetails: {exc!r}") from exc
+    return html_to_text(str(_mapping(details).get("preparedHtmlDescription") or ""))

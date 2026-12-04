@@ -6,11 +6,14 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
+import re
+
 import pytest
 from watchconfig import IncludeExclude, MatchRule, PriceRange
 
 from md_crawler.config import Watch
-from md_crawler.matcher import matches
+from md_crawler.matcher import matches as matches_with_description
+from md_crawler.matcher import passes_list_rules
 from md_crawler.models import Thread
 from md_crawler.parser import parse_threads
 
@@ -19,6 +22,10 @@ from md_crawler.parser import parse_threads
 def thread(fixture_text: Callable[[str], str]) -> Thread:
     """A plain Deal (alles.html, 2888968): Joybuy, group elektronik, 51.99 EUR, 0 degrees."""
     return parse_threads(fixture_text("alles.html"))[0]
+
+
+def matches(w: Watch, t: Thread, description: str = "") -> bool:
+    return matches_with_description(w, t, description)
 
 
 def watch(**fields: Any) -> Watch:
@@ -156,3 +163,16 @@ def test_filters_combine_with_and(thread: Thread):
     w = watch(price=PriceRange(max=60), min_temperature=10, groups=IncludeExclude(include=("elektronik",)))
     assert not matches(w, thread)  # 0 degrees
     assert matches(w, replace(thread, temperature=10))
+
+
+def test_match_runs_over_title_plus_description(thread: Thread):
+    rule = watch(match=MatchRule(all=("joybuy", "gutschein")))  # title has Joybuy, not "gutschein"
+    assert not matches(rule, thread, "nichts")
+    assert matches(rule, thread, "Mit GUTSCHEIN")
+    assert matches(watch(match=MatchRule(regex=re.compile(r"code \w+", re.I))), thread, "Code ABC")
+    assert not matches(watch(match=MatchRule(none=("defekt",))), thread, "leider defekt")
+
+
+def test_passes_list_rules_ignores_the_match_rule_but_not_the_other_rules(thread: Thread):
+    assert passes_list_rules(watch(match=MatchRule(all=("steht nirgends",))), thread)
+    assert not passes_list_rules(watch(price=PriceRange(max=10)), thread)

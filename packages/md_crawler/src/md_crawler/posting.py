@@ -42,9 +42,9 @@ def shipping_line(thread: Thread) -> str | None:
     return None
 
 
-def build_post(thread: Thread) -> Post:
+def build_post(thread: Thread, description: str) -> Post:
     """Main image; caption: title, price, shipping, merchant, temperature, group, voucher code
-    (the link follows)."""
+    (the link follows); the full description is the body (follow-up message, or the comments)."""
     details = [
         price_line(thread),
         shipping_line(thread),
@@ -57,7 +57,7 @@ def build_post(thread: Thread) -> Post:
     return Post(
         photos=(image,) if image else (),
         caption="\n".join([thread.title, *(d for d in details if d)]),
-        text="",
+        text=description,
         link=thread.link,
     )
 

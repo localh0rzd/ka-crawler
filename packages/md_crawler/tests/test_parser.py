@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from md_crawler.parser import image_url, parse_threads
+import pytest
+
+from md_crawler.parser import ParseError, html_to_text, image_url, parse_description, parse_threads
 
 
 def test_alles_page_yields_all_thirty_threads_newest_first(fixture_text: Callable[[str], str]):
@@ -69,3 +71,42 @@ def test_the_image_url_is_built_from_main_image(fixture_text: Callable[[str], st
     assert image_url(t) == (
         "https://static.mydealz.de/threads/raw/phA5p/2888968_1/re/1024x1024/qt/60/2888968_1.jpg"
     )
+
+
+def test_a_deal_page_gives_its_description_as_plain_text(fixture_text: Callable[[str], str]):
+    # live Deal page 2889135, 2026-12-04: threadDetail.threadDetails.preparedHtmlDescription
+    assert parse_description(fixture_text("thread_deal.html")) == (
+        "Für 4,09 € gibt es gerade bei Thalia das Buch per Abholung")
+
+
+def test_a_voucher_page_gives_its_description_with_line_breaks_and_without_tags(
+    fixture_text: Callable[[str], str],
+):
+    text = parse_description(fixture_text("thread_voucher.html"))  # live page 2889141
+    assert text.startswith("Das Bremer Weinkolleg hat einen Nikolausdeal bis Sonntag 23:59 Uhr")
+    assert "versandkostenfrei!\n\nMit dabei sind z.B.:\n\nEin sehr schöner halbtrockener Riesling" in text
+    assert "für 6,95€\nbremer-weinkolleg.de/weingut-pfannebecker/werkstoff-2025/102058-2025\n" in text
+    assert "<" not in text and "data-c-link" not in text and "&quot;" not in text
+    assert "\n\n\n" not in text and text == text.strip()
+
+
+def test_html_becomes_text_paragraphs_and_breaks_are_lines_and_entities_are_unescaped():
+    html = "<p>Tom &amp; Jerry &lt;3 &quot;gut&quot;&nbsp;&euro;</p><p>Zeile 1<br>Zeile 2<br/><br/><br/>X</p>"
+    assert html_to_text(html) == 'Tom & Jerry <3 "gut" €\n\nZeile 1\nZeile 2\n\nX'
+    assert html_to_text("<ul><li>a</li><li>b <b>fett</b></li></ul>") == "a\nb fett"
+    assert html_to_text("") == ""
+
+
+def test_a_thread_without_a_description_has_an_empty_one():
+    page = '<script>window.__INITIAL_STATE__ = {"threadDetail": {"threadDetails": {}}};</script>'
+    assert parse_description(page) == ""
+
+
+@pytest.mark.parametrize("page", [
+    "<html>nothing</html>",
+    "<script>window.__INITIAL_STATE__ = {\"other\": 1};</script>",
+    "<script>window.__INITIAL_STATE__ = {broken</script>",
+])
+def test_a_page_without_the_thread_state_is_a_parse_error(page: str):
+    with pytest.raises(ParseError):
+        parse_description(page)

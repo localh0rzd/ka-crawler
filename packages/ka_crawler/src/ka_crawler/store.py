@@ -60,8 +60,17 @@ class Store:
         )
         columns = self._columns("listings")
         if "watched" not in columns:  # databases created before posted listings were updated
-            self._db.execute("ALTER TABLE listings ADD COLUMN url TEXT")
-            self._db.execute("ALTER TABLE listings ADD COLUMN watched INTEGER NOT NULL DEFAULT 0")
+            self._db.execute("BEGIN IMMEDIATE")  # another opener may be migrating: wait, re-check
+            try:
+                if "watched" not in self._columns("listings"):
+                    self._db.execute("ALTER TABLE listings ADD COLUMN url TEXT")
+                    self._db.execute(
+                        "ALTER TABLE listings ADD COLUMN watched INTEGER NOT NULL DEFAULT 0")
+                self._db.commit()
+            except BaseException:
+                self._db.rollback()
+                raise
+            columns = self._columns("listings")
         self.posts = PostStore(self._db, legacy_source=SOURCE)
         if columns & {"album_sent", "chunks_sent", "post_ids"}:  # send progress used to be kept here
             self._move_progress_to_posts()

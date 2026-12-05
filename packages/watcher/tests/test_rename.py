@@ -19,7 +19,7 @@ from watcher.testing import FakeSource, wait_until
 from watcher.watchstore import WatchStore
 
 from .test_add_edit_real import (
-    START, Real, Store as KaStore, World, item, listing_id, posts, stored,
+    START, Real, Store as KaStore, World, admin_texts, item, listing_id, posts, stored,
 )
 from .test_admin import KA, MD, texts
 from .test_live import Sources
@@ -227,7 +227,8 @@ def test_real_source_a_heart_on_an_old_post_reaches_the_renamed_watch_without_re
             SendProgress(True, 1, (), (SentMessage(CHAT, 501, "header", 0),)))
         con.close()
         sent_before = len(posts(world))
-        assert "renamed to 'gravel'" in r.say("/rename rad gravel")
+        r.world.message(ADMIN, "/rename rad gravel")  # answered, and noticed by the Source
+        wait_until(lambda: any("gravel" in t and "enamed" in t for t in admin_texts(world)))
         wait_until(lambda: [w["name"] for w in stored(db)["kleinanzeigen"]["searches"]]
                    == ["gravel"])
         world.heart(CHAT, 501)  # a heart on the Post of the old name

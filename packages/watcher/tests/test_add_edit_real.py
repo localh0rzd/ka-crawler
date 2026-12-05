@@ -5,6 +5,7 @@ back-off, a new Watch seeds silently, a fetch change re-seeds, a filter change d
 from __future__ import annotations
 
 import importlib.util
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -91,8 +92,17 @@ class Real:
         return admin_texts(self.world)[-1]
 
     def seeded(self, name: str) -> bool:
-        with Store(self.db) as s:
-            return s.is_seeded(name)
+        try:  # a read-only probe: opening a Store here would run its migration beside the app's
+            db = sqlite3.connect(f"file:{self.db}?mode=ro", uri=True, timeout=30.0)
+        except sqlite3.OperationalError:  # no state file yet
+            return False
+        try:
+            return db.execute("SELECT 1 FROM searches WHERE search_name = ?",
+                              (name,)).fetchone() is not None
+        except sqlite3.OperationalError:  # the tables are not created yet
+            return False
+        finally:
+            db.close()
 
 
 def admin_texts(world: Any) -> list[str]:

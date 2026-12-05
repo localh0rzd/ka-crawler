@@ -524,11 +524,11 @@ def test_chats_lists_known_chats_with_rights_group_users_and_default(tg: FakeTel
     with Running([], tg, db):
         ready_report(tg)
         tg.my_chat_member(CH2, "administrator", can_post_messages=False)
-        wait_until(lambda: len(texts(tg)) == 2)
+        wait_until(lambda: len(texts(tg)) == 3)  # the second report and a warning (CH2 is in use)
         tg.press(ADMIN, encode_callback("chatdef", str(CH)), message_id=501)
         wait_until(lambda: bool(edits(tg)))
         tg.message(ADMIN, "/chats")
-        wait_until(lambda: len(texts(tg)) == 5)  # two reports, a warning (CH2 is in use), two entries
+        wait_until(lambda: len(texts(tg)) == 5)  # two reports, the warning, two entries
     entries = {m.text.split('"')[1]: m for m in chats_messages(tg)[-2:]}
     first, second = entries["News"], entries["Deals"]
     assert 'Channel "News"' in first.text and "ready" in first.text

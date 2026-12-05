@@ -45,25 +45,29 @@ def with_value(watch: Mapping[str, Any], path: Sequence[str], value: Any) -> dic
     return new
 
 
+@dataclass(frozen=True)
+class Saved:
+    reseeded: list[str]  # the fetch keys that changed and made the Source seed the Watch again
+    checked: list[str]  # what the network and chat checks found (for the reply)
+
+
 def save_watch(
-    ctx: AdminContext, source: str, old: Mapping[str, Any], new: Mapping[str, Any]
-) -> list[str]:
-    """Check the changed Watch like `/edit` does, store it and tell the Source; a change to one of
-    the Source's fetch keys reseeds it (unless it has never been seeded: there is nothing to reseed,
-    and its first run must stay a first run). Returns the keys it reseeded for. Raises
-    ConfigError, saving
-    nothing."""
+    ctx: AdminContext, source: str, old: Mapping[str, Any], new: Mapping[str, Any],
+    *, notify: bool = True,
+) -> Saved:
+    """Check the changed Watch like `/edit` does, store it and tell the Source (unless `notify` is
+    off: the caller does after more changes to the store). A change to one of the Source's fetch
+    keys reseeds it, unless it has never been seeded: there is nothing to reseed, and its first run
+    must stay a first run. Raises ConfigError, saving nothing."""
     name = old["name"]
-    ctx.control.check_watch(source, {SOURCES[source].watch_key: [dict(new)]}, name)
+    checked = ctx.control.check_watch(source, {SOURCES[source].watch_key: [dict(new)]}, name)
     fetch = [k for k in SOURCES[source].fetch_keys if old.get(k) != new.get(k)]
     if fetch and ctx.store.first_run_pending(source, name):
         fetch = []
     ctx.store.upsert_watch(source, new)
-    if fetch:
-        ctx.control.changed(source, Reseed(name))
-    else:
-        ctx.control.changed(source)
-    return fetch
+    if notify:
+        ctx.control.changed(source, *([Reseed(name)] if fetch else []))
+    return Saved(fetch, list(checked))
 
 
 @dataclass(frozen=True)
@@ -159,9 +163,9 @@ def start_watch(ctx: AdminContext, source: str, watch: Mapping[str, Any], backfi
     name = watch["name"]
     new = with_value(watch, ("backfill",), True if backfill else None)
     if new != dict(watch):
-        save_watch(ctx, source, watch, new)  # still paused: the Source does not poll it yet
+        save_watch(ctx, source, watch, new, notify=False)  # a first run: nothing to reseed
     ctx.store.set_paused(source, name, False)
-    ctx.control.changed(source)
+    ctx.control.changed(source)  # after the unpausing: the Source reads the store
     note = (f"Started '{name}': its first run posts the matches that are online now (backfill)."
             if backfill else
             f"Started '{name}': its first run only records what is online now, nothing is "

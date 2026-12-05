@@ -20,6 +20,7 @@ from watcher.testing import FakeSource, wait_until
 from watcher.watchstore import WatchStore
 
 from .test_admin import KA, MD, buttons, by_method, texts
+from .test_menu import seed
 from .test_live import CONFIG, Sources
 from .test_orchestrator import ADMIN, Running
 
@@ -249,6 +250,7 @@ def test_edit_applies_a_filter_change_without_reseeding(tg: FakeTelegram, db: Pa
 
 
 def test_edit_changing_what_is_fetched_reseeds(tg: FakeTelegram, db: Path):
+    seed(db, "kleinanzeigen", "rad")
     src = FakeSource("kleinanzeigen")
     [reply] = ask(tg, db, "/edit rad\nname: rad\nterm: gravel\n", live=[src])
     wait_until(lambda: bool(src.applied))
@@ -268,6 +270,7 @@ def test_every_fetch_field_reseeds(tg: FakeTelegram, db: Path, change: str):
     with WatchStore(db) as store:
         store.upsert_watch("kleinanzeigen", {
             "name": "rad", "term": "rennrad", "location_id": 4233, "radius_km": 10})
+    seed(db, "kleinanzeigen", "rad")
     src = FakeSource("kleinanzeigen")
     ask(tg, db, f"/edit rad\nname: rad\n{change}", live=[src])
     wait_until(lambda: bool(src.applied))
@@ -413,3 +416,11 @@ def test_the_button_of_a_source_that_is_not_running_says_so(tg: FakeTelegram, db
         tg.press(ADMIN, encode_callback("postnow", "mydealz", watch_token("gone")))
         wait_until(lambda: len(texts(tg)) == 2)
     assert "not running" in texts(tg)[0] and "no longer exists" in texts(tg)[1]
+
+
+def test_edit_of_a_watch_that_never_ran_reseeds_nothing(tg: FakeTelegram, db: Path):
+    src = FakeSource("kleinanzeigen")  # "rad" has no state: its first run is still to come
+    [reply] = ask(tg, db, "/edit rad\nname: rad\nterm: gravel\n", live=[src])
+    wait_until(lambda: bool(src.applied))
+    assert src.applied[0][1] == []
+    assert "seeded again" not in reply

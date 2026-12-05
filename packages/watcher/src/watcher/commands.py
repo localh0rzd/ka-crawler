@@ -31,7 +31,7 @@ from .menu import register as register_menu
 from .importplan import ImportPlan, parse_import, plan_import
 from .source import Change, Forget, Rename, Reseed
 from .sources import SOURCES, source_title
-from .watchops import post_current, rename_watch, save_settings, set_paused, source_settings
+from .watchops import post_current, rename_watch, save_settings, save_watch, set_paused, source_settings
 from .watchstore import SourceImport
 
 EXPORT_FILENAME = "watcher-config.yaml"
@@ -303,15 +303,12 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
         if new == old:
             ctx.say("Nothing changed: that is the Watch as it is.")
             return
-        lines = _check(ctx, source, new, "Not changed")
-        if lines is None:
+        try:
+            saved = save_watch(ctx, source, old, new)
+        except ConfigError as exc:
+            ctx.say(f"Not changed: {exc}")
             return
-        fetch = [k for k in SOURCES[source].fetch_keys if old.get(k) != new.get(k)]
-        ctx.store.upsert_watch(source, new)
-        if fetch:
-            ctx.control.changed(source, Reseed(name))
-        else:
-            ctx.control.changed(source)
+        fetch, lines = saved.reseeded, saved.checked
         what = (f"{', '.join(fetch)} changed, so '{name}' is seeded again silently, like a first "
                 "run: what is online now is recorded without a Post." if fetch else
                 "Items already seen are not judged again; the new rules apply to new items.")

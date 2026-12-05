@@ -645,7 +645,7 @@ def _save(ctx: AdminContext, view: WatchView, new: Mapping[str, Any], label: str
     """Validate and store the changed Watch; the sentence for the card's note."""
     if new == view.watch:
         return f"{label} is {'not set' if cleared else 'already that'}; nothing changed."
-    fetch = save_watch(ctx, view.source, view.watch, new)
+    fetch = save_watch(ctx, view.source, view.watch, new).reseeded
     note = (f"{', '.join(fetch)} changed; seeded again silently, nothing posted for what is "
             "online now." if fetch else f"{label} {'cleared' if cleared else 'changed'}.")
     if view.name in ctx.store.paused_names(view.source):

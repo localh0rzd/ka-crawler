@@ -43,9 +43,9 @@ no longer exists." with [⬅ Watches].
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Protocol
 
 from watchconfig import ConfigError
 
@@ -70,6 +70,7 @@ from .sources import (
     TermGroup,
     ToggleField,
     SettingField,
+    SourceSpec,
     ValueField,
     source_title,
 )
@@ -131,6 +132,7 @@ START = "st"  # [▶ Start] of a paused Watch that has not run: post current mat
 START_GO = "sg"  # args: source, token, "post" | "quiet"
 
 STALE = "This Watch no longer exists."
+INVALID = "This button is no longer valid."
 
 
 @dataclass(frozen=True)
@@ -226,9 +228,9 @@ class Menu:
             handler: Callable[[AdminContext, WatchView, Sequence[str]], Screen]
         ) -> Callable[[AdminContext, WatchView, Sequence[str]], Screen]:
             def run(ctx: AdminContext, args: Sequence[str]) -> None:
-                view = self._read(ctx, args)
+                view = self.read(ctx, args)
                 try:
-                    screen = handler(ctx, view, args[2:]) if view else _stale(ctx)
+                    screen = handler(ctx, view, args[2:]) if view else _stale()
                 except (Refused, ConfigError) as exc:  # a toast; the screen stays, nothing saved
                     ctx.answer(str(exc))
                     return
@@ -246,9 +248,9 @@ class Menu:
             handler: Callable[[AdminContext, WatchView, Sequence[str]], str]
         ) -> Callable[[AdminContext, WatchView, Sequence[str]], str]:
             def run(ctx: AdminContext, args: Sequence[str]) -> None:
-                view = self._read(ctx, args)
+                view = self.read(ctx, args)
                 if view is None:
-                    ctx.show(*_unpack(_stale(ctx)))
+                    _show_stale(ctx)
                     return
                 try:
                     note = handler(ctx, view, args[2:])
@@ -286,9 +288,9 @@ class Menu:
             handler: Callable[[AdminContext, WatchView, Sequence[str]], Ask]
         ) -> Callable[[AdminContext, WatchView, Sequence[str]], Ask]:
             def run(ctx: AdminContext, args: Sequence[str]) -> None:
-                view = self._read(ctx, args)
+                view = self.read(ctx, args)
                 if view is None:
-                    ctx.show(*_unpack(_stale(ctx)))
+                    _show_stale(ctx)
                     return
                 try:
                     ask = handler(ctx, view, args[2:])
@@ -309,9 +311,9 @@ class Menu:
             handler: Callable[[AdminContext, WatchView, Sequence[str]], Done]
         ) -> Callable[[AdminContext, WatchView, Sequence[str]], Done]:
             def run(ctx: AdminContext, args: Sequence[str]) -> None:
-                view = self._read(ctx, args)
+                view = self.read(ctx, args)
                 if view is None:
-                    ctx.show(*_unpack(_stale(ctx)))
+                    _show_stale(ctx)
                     return
                 prompt = ctx.prompts.take(ctx.message_id) if ctx.message_id is not None else None
                 try:
@@ -319,7 +321,7 @@ class Menu:
                 except (Refused, ConfigError) as exc:
                     ctx.answer(str(exc))
                     return
-                self._finish(ctx, view.source, done.name or view.name, done.note,
+                self.finish(ctx, view.source, done.name or view.name, done.note,
                              ctx.message_id, prompt.card_id if prompt else None)
             self._actions[name] = run
             return handler
@@ -332,7 +334,7 @@ class Menu:
             watch = _by_name(reply, source, name)
             if watch is None:
                 reply.delete(prompt.message_id)
-                reply.say(STALE, buttons=[[("⬅ Watches", menu_button(WATCHES, "0"))]])
+                _say_stale(reply)
                 return
             try:
                 done = ask.apply(reply, WatchView(source, watch), text)
@@ -341,18 +343,18 @@ class Menu:
                 reply.ask(f"Not changed: {exc}\n\n{ask.text}", on_reply,
                           card_id=prompt.card_id, buttons=ask.buttons)
                 return
-            self._finish(reply, source, done.name or name, done.note,
+            self.finish(reply, source, done.name or name, done.note,
                          prompt.message_id, prompt.card_id, reply.reply_id)
 
         ctx.ask(ask.text, on_reply, card_id=card_id, buttons=ask.buttons)
 
-    def _finish(
+    def finish(
         self, ctx: AdminContext, source: str, name: str, note: str, *replaced: int | None
     ) -> None:
         """After an accepted answer: the card of the Watch is sent fresh at the bottom with the
         note, then the messages it replaces (the prompt, the old card, the reply) are deleted."""
         if _by_name(ctx, source, name) is None:
-            ctx.say(STALE, buttons=[[("⬅ Watches", menu_button(WATCHES, "0"))]])
+            _say_stale(ctx)
         else:
             screen = self.card(ctx, source, name, note)
             ctx.say(screen.text, buttons=screen.rows)
@@ -376,7 +378,7 @@ class Menu:
         rows.append([("⬅ Watches", menu_button(WATCHES, str(_page_of(ctx, source, name))))])
         return Screen((f"{note}\n\n" if note else "") + card_text(ctx, view), rows)
 
-    def _offer(self, places: list[Place], card_id: int | None) -> str:
+    def remember_offer(self, places: list[Place], card_id: int | None) -> str:
         """Remember the places offered under a prompt; the key goes into their buttons."""
         self._offer_count += 1
         key = format(self._offer_count, "x")
@@ -385,6 +387,14 @@ class Menu:
             del self._offers[next(iter(self._offers))]
         return key
 
+    def offer(self, key: str) -> tuple[list[Place], int | None] | None:
+        """The places offered under `key` and the card they are for; None once it expired."""
+        return self._offers.get(key)
+
+    def take_offer(self, key: str) -> tuple[list[Place], int | None] | None:
+        """Like `offer`, and forget it."""
+        return self._offers.pop(key, None)
+
     def tree(self, ctx: AdminContext, source: str) -> dict[int, CategoryNode]:
         """The Source's category tree, fetched once (a failed fetch is not remembered); raises
         `ConfigError`."""
@@ -392,7 +402,7 @@ class Menu:
             self._trees[source] = ctx.control.category_tree(source)
         return self._trees[source]
 
-    def _read(self, ctx: AdminContext, args: Sequence[str]) -> WatchView | None:
+    def read(self, ctx: AdminContext, args: Sequence[str]) -> WatchView | None:
         source, token = args[0], args[1]
         watch = find_watch(ctx.store.all_sections(), source, token)
         return WatchView(source, watch) if watch is not None else None
@@ -401,12 +411,36 @@ class Menu:
     def handle(self, ctx: AdminContext, args: Sequence[str]) -> None:
         action = self._actions.get(args[0]) if args else None
         if action is None:
-            ctx.say("This button is no longer valid.")
+            ctx.say(INVALID)
             return
         try:
             action(ctx, args[1:])
         except (Refused, ConfigError) as exc:  # a toast; the screen stays as it is
             ctx.answer(str(exc))
+
+
+def _arg(args: Sequence[str], index: int) -> str:
+    """One argument of a button, "" when it has fewer."""
+    return args[index] if len(args) > index else ""
+
+
+def _number(args: Sequence[str], index: int) -> int:
+    """One numeric argument of a button, -1 when it is missing or not a number."""
+    arg = _arg(args, index)
+    return int(arg) if arg.isdigit() else -1
+
+
+class _Coded(Protocol):
+    @property
+    def code(self) -> str: ...
+
+
+def _by_code[F: _Coded](fields: Iterable[F], code: str) -> F:
+    """The field with this `code`; Refused when a button outlived it."""
+    for field in fields:
+        if field.code == code:
+            return field
+    raise Refused(INVALID)
 
 
 def _unpack(screen: Screen) -> tuple[str, Sequence[Sequence[Button]]]:
@@ -417,8 +451,17 @@ def _by_name(ctx: AdminContext, source: str, name: str) -> Mapping[str, Any] | N
     return next((w for w in ctx.store.watches(source) if w["name"] == name), None)
 
 
-def _stale(ctx: AdminContext) -> Screen:
+def _stale() -> Screen:
     return Screen(STALE, [[("⬅ Watches", menu_button(WATCHES, "0"))]])
+
+
+def _show_stale(ctx: AdminContext) -> None:
+    ctx.show(*_unpack(_stale()))
+
+
+def _say_stale(ctx: AdminContext) -> None:
+    screen = _stale()
+    ctx.say(screen.text, buttons=screen.rows)
 
 
 # ---- the Watches screen -------------------------------------------------------------------------
@@ -480,9 +523,7 @@ def watches_screen(ctx: AdminContext, page: int) -> Screen:
 # ---- the Watch card -----------------------------------------------------------------------------
 def field_value(watch: Mapping[str, Any], field: CardField) -> str:
     """How the card shows one field: its value, "—" when unset, or the default."""
-    value: Any = watch
-    for key in field.path:
-        value = value.get(key) if isinstance(value, Mapping) else None
+    value = get_path(watch, field.path)
     if value is None or value == [] or value == {}:
         return f"{field.default} (default)" if field.default is not None else UNSET
     if isinstance(value, bool):
@@ -511,10 +552,7 @@ def _default_chat(ctx: AdminContext) -> str:
 
 # ---- single values ------------------------------------------------------------------------------
 def _value_field(source: str, code: str) -> ValueField:
-    for field in SOURCES[source].value_fields:
-        if field.code == code:
-            return field
-    raise Refused("This button is no longer valid.")
+    return _by_code(SOURCES[source].value_fields, code)
 
 
 def _value_rows(view: WatchView, group: str) -> list[list[Button]]:
@@ -540,17 +578,11 @@ def _parse_value(field: ValueField | SettingField, reply: str) -> str | int | fl
 
 # ---- toggles and choices ------------------------------------------------------------------------
 def _toggle_field(source: str, code: str) -> ToggleField:
-    for field in SOURCES[source].toggle_fields:
-        if field.code == code:
-            return field
-    raise Refused("This button is no longer valid.")
+    return _by_code(SOURCES[source].toggle_fields, code)
 
 
 def _multi_field(source: str, code: str) -> MultiField:
-    for field in SOURCES[source].multi_fields:
-        if field.code == code:
-            return field
-    raise Refused("This button is no longer valid.")
+    return _by_code(SOURCES[source].multi_fields, code)
 
 
 def _is_on(watch: Mapping[str, Any], field: ToggleField) -> bool:
@@ -591,19 +623,17 @@ def _multi_screen(view: WatchView, field: MultiField, note: str = "") -> Screen:
 LABEL_MAX = 40  # a long term is shortened on its button; the full text is on the screen
 
 
+def _short(text: str) -> str:
+    return text if len(text) <= LABEL_MAX else text[:LABEL_MAX - 1] + "…"
+
+
 def _term_field(source: str, code: str) -> TermField:
     spec = SOURCES[source]
-    for field in (*spec.term_fields, *(f for g in spec.term_groups for f in g.fields)):
-        if field.code == code:
-            return field
-    raise Refused("This button is no longer valid.")
+    return _by_code((*spec.term_fields, *(f for g in spec.term_groups for f in g.fields)), code)
 
 
 def _term_group_of(source: str, code: str) -> TermGroup:
-    for group in SOURCES[source].term_groups:
-        if group.code == code:
-            return group
-    raise Refused("This button is no longer valid.")
+    return _by_code(SOURCES[source].term_groups, code)
 
 
 def _terms_of(watch: Mapping[str, Any], field: TermField) -> list[str]:
@@ -618,7 +648,7 @@ def _terms_text(watch: Mapping[str, Any], field: TermField) -> str:
 def _terms_screen(view: WatchView, field: TermField, note: str = "") -> Screen:
     terms = _terms_of(view.watch, field)
     rows: list[list[Button]] = [
-        [(f"❌ {term if len(term) <= LABEL_MAX else term[:LABEL_MAX - 1] + '…'}",
+        [(f"❌ {_short(term)}",
           watch_button(TERM_DEL, view, field.code, str(index)))]
         for index, term in enumerate(terms)]
     rows.append([("Add", watch_button(TERM_ADD, view, field.code)),
@@ -636,22 +666,36 @@ def _save_terms(ctx: AdminContext, view: WatchView, field: TermField, terms: lis
     """Store the list (empty removes the key and its empty blocks); the note for the screen.
     A ConfigError (e.g. a term both included and excluded) leaves nothing saved."""
     new = with_value(view.watch, field.path, terms or None)
-    note = _save(ctx, view, new, field.label, cleared=cleared)
-    return f"{lead} {note}" if lead and not note.endswith("nothing changed.") else note
+    saved = _save_changes(ctx, view, new, field.label, cleared=cleared)
+    return f"{lead} {saved.note}" if lead and saved.changed else saved.note
+
+
+@dataclass(frozen=True)
+class Saved:
+    note: str  # the sentence for the screen's or card's note
+    changed: bool  # False: the Watch is as it was, nothing was stored
 
 
 def _save(ctx: AdminContext, view: WatchView, new: Mapping[str, Any], label: str,
           *, cleared: bool = False) -> str:
     """Validate and store the changed Watch; the sentence for the card's note."""
+    return _save_changes(ctx, view, new, label, cleared=cleared).note
+
+
+def _save_changes(ctx: AdminContext, view: WatchView, new: Mapping[str, Any], label: str,
+                  *, cleared: bool = False) -> Saved:
+    """Validate and store the changed Watch (ConfigError: nothing saved), and say whether it
+    changed at all."""
     if new == view.watch:
-        return f"{label} is {'not set' if cleared else 'already that'}; nothing changed."
+        return Saved(f"{label} is {'not set' if cleared else 'already that'}; nothing changed.",
+                     False)
     fetch = save_watch(ctx, view.source, view.watch, new).reseeded
     note = (f"{', '.join(fetch)} changed; seeded again silently, nothing posted for what is "
             "online now." if fetch else f"{label} {'cleared' if cleared else 'changed'}.")
     if view.name in ctx.store.paused_names(view.source):
         verb = "Start" if awaits_start(ctx, view.source, view.name) else "Resume"
         note += f" It is paused: {verb} it for this to take effect."
-    return note
+    return Saved(note, True)
 
 
 # ---- adding a Watch -----------------------------------------------------------------------------
@@ -714,33 +758,26 @@ def _ask_new(
         note = f"Added '{new_name}'. Paused until you start it."
         if lines:
             note += " Checked: " + "; ".join(lines) + "."
-        menu._finish(reply, source, new_name, note,  # noqa: SLF001
+        menu.finish(reply, source, new_name, note,
                      prompt.message_id, prompt.card_id, reply.reply_id)
 
     ctx.ask(error + text, on_reply, card_id=card_id)
 
 
 # ---- the Settings screen ------------------------------------------------------------------------
-def _settings_spec(source: str) -> Any:
+def _settings_spec(source: str) -> SourceSpec:
     spec = SOURCES.get(source)
     if spec is None or not spec.settings_fields:
-        raise Refused("This button is no longer valid.")
+        raise Refused(INVALID)
     return spec
 
 
-def _setting_field(spec: Any, code: str) -> SettingField:
-    for field in spec.settings_fields:
-        if field.code == code:
-            return field  # type: ignore[no-any-return]
-    raise Refused("This button is no longer valid.")
+def _setting_field(spec: SourceSpec, code: str) -> SettingField:
+    return _by_code(spec.settings_fields, code)
 
 
 def _num(value: float) -> str:
     return str(int(value)) if float(value).is_integer() else str(value)
-
-
-def _setting_unit(field: SettingField) -> str:
-    return "seconds" if field.unit == "s" else "days"
 
 
 def _setting_now(field: SettingField, current: Any) -> str:
@@ -759,7 +796,7 @@ def settings_screen() -> Screen:
     return Screen(text, [*rows, [back_button(HOME)]])
 
 
-def source_settings_screen(ctx: AdminContext, spec: Any, note: str = "") -> Screen:
+def source_settings_screen(ctx: AdminContext, spec: SourceSpec, note: str = "") -> Screen:
     """One Source's settings: every setting with its value or default, each a button."""
     stored = source_settings(ctx, spec.name)
     lines = [f"{field.label}: {_setting_now(field, stored.get(field.key))}"
@@ -771,7 +808,7 @@ def source_settings_screen(ctx: AdminContext, spec: Any, note: str = "") -> Scre
 
 
 def _finish_settings(
-    ctx: AdminContext, spec: Any, note: str, *replaced: int | None
+    ctx: AdminContext, spec: SourceSpec, note: str, *replaced: int | None
 ) -> None:
     """After an accepted answer: the Source's settings are sent fresh at the bottom with the
     note, then the messages they replace (the prompt, the old screen, the reply) are deleted."""
@@ -782,7 +819,7 @@ def _finish_settings(
 
 
 def _ask_setting(
-    ctx: AdminContext, spec: Any, field: SettingField, text: str, card_id: int | None,
+    ctx: AdminContext, spec: SourceSpec, field: SettingField, text: str, card_id: int | None,
     error: str = "",
 ) -> None:
     def on_reply(reply: AdminContext, answer: str) -> None:
@@ -811,7 +848,7 @@ PLACES_EXPIRED = "That list expired; press Location again."
 def _location_spec(source: str) -> LocationField:
     location = SOURCES[source].location if source in SOURCES else None
     if location is None:
-        raise Refused("This button is no longer valid.")
+        raise Refused(INVALID)
     return location
 
 
@@ -838,7 +875,7 @@ def _with_place(watch: Mapping[str, Any], field: LocationField, place: Place,
 
 def _radius_rows(field: LocationField, callback: Callable[[int], str],
                  current: object = None) -> list[list[Button]]:
-    buttons = [(f"{'✅ ' if km == current else ''}{km} km", callback(km)) for km in field.radii]
+    buttons = [(f"{'✅ ' if km == current else ''}{km} km", callback(km)) for km in field.radii()]
     return [buttons[i:i + 4] for i in range(0, len(buttons), 4)]
 
 
@@ -859,13 +896,13 @@ def _ask_city(
         watch = _by_name(reply, source, name)
         if watch is None:
             reply.delete(prompt.message_id)
-            reply.say(STALE, buttons=[[("⬅ Watches", menu_button(WATCHES, "0"))]])
+            _say_stale(reply)
             return
         current = WatchView(source, watch)
         try:
             places = reply.control.suggest_places(source, answer)[:MAX_PLACES]
         except ConfigError as exc:  # blocked or failed: nothing to choose from, nothing saved
-            menu._finish(reply, source, name, f"Not changed: {exc}",  # noqa: SLF001
+            menu.finish(reply, source, name, f"Not changed: {exc}",
                          prompt.message_id, prompt.card_id, reply.reply_id)
             return
         reply.delete(prompt.message_id)
@@ -874,7 +911,7 @@ def _ask_city(
             _ask_city(menu, reply, current, prompt.card_id,
                       f"Not changed: no place found for '{answer}'.\n\n")
             return
-        key = menu._offer(places, prompt.card_id)  # noqa: SLF001
+        key = menu.remember_offer(places, prompt.card_id)
         rows: list[list[Button]] = [[(place.label, watch_button(LOCATION_PICK, current, key, str(i)))]
                                     for i, place in enumerate(places)]
         rows.append([("Type again", watch_button(LOCATION_AGAIN, current, key)),
@@ -893,7 +930,7 @@ def _finish_place(menu: Menu, ctx: AdminContext, view: WatchView, place: Place, 
     field = _location_spec(view.source)
     assert isinstance(radius, int)
     note = _save(ctx, view, _with_place(view.watch, field, place, radius), "Location")
-    menu._finish(ctx, view.source, view.name, f"Location is now {place.label}, {radius} km. {note}",  # noqa: SLF001
+    menu.finish(ctx, view.source, view.name, f"Location is now {place.label}, {radius} km. {note}",
                  ctx.message_id, card_id)
 
 
@@ -905,13 +942,13 @@ TOP = 0  # the "category" whose children are the top level of the tree
 def _category_spec(source: str) -> CategoryField:
     field = SOURCES[source].categories if source in SOURCES else None
     if field is None:
-        raise Refused("This button is no longer valid.")
+        raise Refused(INVALID)
     return field
 
 
 def _category_path(field: CategoryField, kind: str) -> tuple[str, ...]:
     if kind not in (INCLUDE, EXCLUDE):
-        raise Refused("This button is no longer valid.")
+        raise Refused(INVALID)
     return field.include_path if kind == INCLUDE else field.exclude_path
 
 
@@ -923,15 +960,6 @@ def _category_ids(watch: Mapping[str, Any], path: Sequence[str]) -> list[int]:
 def _category_label(tree: Mapping[int, CategoryNode] | None, cid: int) -> str:
     node = tree.get(cid) if tree is not None else None
     return f"{node.name} ({cid})" if node is not None else str(cid)
-
-
-def _category_tree(menu: Menu, ctx: AdminContext, source: str) -> dict[int, CategoryNode]:
-    """The tree for a button press; a failed lookup (ConfigError) is a toast, nothing changes."""
-    return menu.tree(ctx, source)
-
-
-def _short(text: str) -> str:
-    return text if len(text) <= LABEL_MAX else text[:LABEL_MAX - 1] + "…"
 
 
 def _categories_screen(menu: Menu, ctx: AdminContext, view: WatchView, note: str = "") -> Screen:
@@ -967,8 +995,8 @@ def _save_categories(ctx: AdminContext, view: WatchView, kind: str, ids: list[in
     Unknown ids, an id both included and excluded, an exclude that leaves nothing: the check
     refuses, nothing is saved (`ConfigError`)."""
     path = _category_path(_category_spec(view.source), kind)
-    note = _save(ctx, view, with_value(view.watch, path, ids or None), "Categories")
-    return f"{lead} {note}" if lead and not note.endswith("nothing changed.") else note
+    saved = _save_changes(ctx, view, with_value(view.watch, path, ids or None), "Categories")
+    return f"{lead} {saved.note}" if lead and saved.changed else saved.note
 
 
 def _browse_screen(view: WatchView, tree: Mapping[int, CategoryNode], level: int) -> Screen:
@@ -1021,7 +1049,7 @@ def register(d: Dispatcher) -> Menu:
 
     @menu.screen(WATCHES)
     def _watches(ctx: AdminContext, args: Sequence[str]) -> Screen:
-        return watches_screen(ctx, int(args[0]) if args and args[0].isdigit() else 0)
+        return watches_screen(ctx, max(_number(args, 0), 0))
 
     @menu.screen(ADD)
     def _add(ctx: AdminContext, args: Sequence[str]) -> Screen:
@@ -1034,9 +1062,9 @@ def register(d: Dispatcher) -> Menu:
 
     @menu.action(ADD_SOURCE)
     def _add_source(ctx: AdminContext, args: Sequence[str]) -> None:
-        source = args[0] if args else ""
+        source = _arg(args, 0)
         if source not in SOURCES:
-            ctx.say("This button is no longer valid.")
+            ctx.say(INVALID)
             return
         spec = SOURCES[source]
         todo = tuple(f for code in spec.new_fields for f in spec.value_fields if f.code == code)
@@ -1048,21 +1076,21 @@ def register(d: Dispatcher) -> Menu:
 
     @menu.screen(SETTINGS_SOURCE)
     def _settings_source(ctx: AdminContext, args: Sequence[str]) -> Screen:
-        return source_settings_screen(ctx, _settings_spec(args[0] if args else ""))
+        return source_settings_screen(ctx, _settings_spec(_arg(args, 0)))
 
     @menu.action(SETTING)
     def _setting(ctx: AdminContext, args: Sequence[str]) -> None:
-        spec = _settings_spec(args[0] if args else "")
-        field = _setting_field(spec, args[1] if len(args) > 1 else "")
+        spec = _settings_spec(_arg(args, 0))
+        field = _setting_field(spec, _arg(args, 1))
         current = source_settings(ctx, spec.name).get(field.key)
         text = (f"Send the new {field.label} for {spec.title}, a number"
-                f" ({_setting_unit(field)}).\nNow: {_setting_now(field, current)}")
+                f" ({field.unit_word}).\nNow: {_setting_now(field, current)}")
         _ask_setting(ctx, spec, field, text, ctx.message_id)
 
     @menu.action(SETTING_CLEAR)
     def _setting_clear(ctx: AdminContext, args: Sequence[str]) -> None:
-        spec = _settings_spec(args[0] if args else "")
-        field = _setting_field(spec, args[1] if len(args) > 1 else "")
+        spec = _settings_spec(_arg(args, 0))
+        field = _setting_field(spec, _arg(args, 1))
         prompt = ctx.prompts.take(ctx.message_id) if ctx.message_id is not None else None
         current = dict(source_settings(ctx, spec.name))
         if field.key not in current:
@@ -1093,7 +1121,7 @@ def register(d: Dispatcher) -> Menu:
     def _match(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
         spec = SOURCES[view.source]
         lines = [f"{field.label}: {field_value(view.watch, field)}"
-                 for field in spec.card_fields if field.path[0] == "match"]
+                 for field in spec.card_fields if field.group == "match"]
         return Screen(
             f"Match for {spec.title} Watch '{view.name}'\n\n" + "\n".join(lines),
             [*menu.screen_rows(MATCH, ctx, view), [back_button(CARD, view.source, view.token)]])
@@ -1113,22 +1141,22 @@ def register(d: Dispatcher) -> Menu:
 
     @menu.watch_action(TOGGLE)
     def _toggle(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> str:
-        field = _toggle_field(view.source, args[0] if args else "")
+        field = _toggle_field(view.source, _arg(args, 0))
         on = not _is_on(view.watch, field)
         new = with_value(view.watch, field.path, True if on else None)  # off: the key is removed
         return _save(ctx, view, new, field.label)
 
     @menu.watch_screen(MULTI)
     def _multi(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
-        return _multi_screen(view, _multi_field(view.source, args[0] if args else ""))
+        return _multi_screen(view, _multi_field(view.source, _arg(args, 0)))
 
     @menu.watch_screen(MULTI_FLIP)
     def _multi_flip(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
-        field = _multi_field(view.source, args[0] if args else "")
-        option = args[1] if len(args) > 1 else ""
+        field = _multi_field(view.source, _arg(args, 0))
+        option = _arg(args, 1)
         chosen = _chosen(view.watch, field)
         if option not in dict(field.options):
-            raise Refused("This button is no longer valid.")
+            raise Refused(INVALID)
         if chosen == {option}:
             raise Refused(f"That is the last {field.label.lower()} kept: tick another first.")
         chosen ^= {option}
@@ -1138,20 +1166,20 @@ def register(d: Dispatcher) -> Menu:
 
     @menu.watch_screen(MULTI_DEFAULT)
     def _multi_default(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
-        field = _multi_field(view.source, args[0] if args else "")
+        field = _multi_field(view.source, _arg(args, 0))
         note = _save(ctx, view, with_value(view.watch, field.path, None), field.label,
                      cleared=True)
         return _multi_screen(_reread(ctx, view), field, note)
 
     @menu.watch_screen(TERMS)
     def _terms(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
-        return _terms_screen(view, _term_field(view.source, args[0] if args else ""))
+        return _terms_screen(view, _term_field(view.source, _arg(args, 0)))
 
     @menu.watch_screen(TERM_DEL)
     def _term_del(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
-        field = _term_field(view.source, args[0] if args else "")
+        field = _term_field(view.source, _arg(args, 0))
         terms = _terms_of(view.watch, field)
-        index = int(args[1]) if len(args) > 1 and args[1].isdigit() else len(terms)
+        index = _number(args, 1) if _arg(args, 1).isdigit() else len(terms)
         if index >= len(terms):  # the list changed since the screen was drawn
             return _terms_screen(view, field, "That term is already gone.")
         note = _save_terms(ctx, view, field, terms[:index] + terms[index + 1:],
@@ -1160,13 +1188,13 @@ def register(d: Dispatcher) -> Menu:
 
     @menu.watch_screen(TERM_CLEAR)
     def _term_clear(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
-        field = _term_field(view.source, args[0] if args else "")
+        field = _term_field(view.source, _arg(args, 0))
         note = _save_terms(ctx, view, field, [], "", cleared=True)
         return _terms_screen(_reread(ctx, view), field, note)
 
     @menu.watch_prompt(TERM_ADD)
     def _term_add(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Ask:
-        field = _term_field(view.source, args[0] if args else "")
+        field = _term_field(view.source, _arg(args, 0))
         terms = _terms_of(view.watch, field)
         text = (f"Send the terms to add to {field.label.lower()} of '{view.name}', separated by "
                 f"commas.\nNow: {', '.join(terms) if terms else UNSET}")
@@ -1189,7 +1217,7 @@ def register(d: Dispatcher) -> Menu:
 
     @menu.watch_screen(TERM_GROUP)
     def _term_group(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
-        group = _term_group_of(view.source, args[0] if args else "")
+        group = _term_group_of(view.source, _arg(args, 0))
         lines = [f"{f.short}: {_terms_text(view.watch, f)}" for f in group.fields]
         return Screen(
             f"{group.label} of {source_title(view.source)} Watch '{view.name}'\n\n"
@@ -1208,9 +1236,9 @@ def register(d: Dispatcher) -> Menu:
 
     @menu.action(LOCATION)
     def _location_ask(ctx: AdminContext, args: Sequence[str]) -> None:
-        view = menu._read(ctx, args)  # noqa: SLF001
+        view = menu.read(ctx, args)
         if view is None:
-            ctx.show(*_unpack(_stale(ctx)))
+            _show_stale(ctx)
             return
         _location_spec(view.source)
         _ask_city(menu, ctx, view, ctx.message_id)
@@ -1225,23 +1253,23 @@ def register(d: Dispatcher) -> Menu:
 
     @menu.action(LOCATION_AGAIN)
     def _location_again(ctx: AdminContext, args: Sequence[str]) -> None:
-        view = menu._read(ctx, args)  # noqa: SLF001
+        view = menu.read(ctx, args)
         if view is None:
-            ctx.show(*_unpack(_stale(ctx)))
+            _show_stale(ctx)
             return
-        offered = menu._offers.pop(args[2], None) if len(args) > 2 else None  # noqa: SLF001
+        offered = menu.take_offer(_arg(args, 2))
         ctx.delete(ctx.message_id)
         _ask_city(menu, ctx, view, offered[1] if offered else None)
 
     @menu.action(LOCATION_PICK)
     def _location_pick(ctx: AdminContext, args: Sequence[str]) -> None:
-        view = menu._read(ctx, args)  # noqa: SLF001
+        view = menu.read(ctx, args)
         if view is None:
-            ctx.show(*_unpack(_stale(ctx)))
+            _show_stale(ctx)
             return
         field = _location_spec(view.source)
-        offered = menu._offers.get(args[2]) if len(args) > 2 else None  # noqa: SLF001
-        index = int(args[3]) if len(args) > 3 and args[3].isdigit() else -1
+        offered = menu.offer(_arg(args, 2))
+        index = _number(args, 3)
         if offered is None or not 0 <= index < len(offered[0]):
             raise Refused(PLACES_EXPIRED)
         place = offered[0][index]
@@ -1256,18 +1284,18 @@ def register(d: Dispatcher) -> Menu:
 
     @menu.action(LOCATION_RADIUS)
     def _location_radius(ctx: AdminContext, args: Sequence[str]) -> None:
-        view = menu._read(ctx, args)  # noqa: SLF001
+        view = menu.read(ctx, args)
         if view is None:
-            ctx.show(*_unpack(_stale(ctx)))
+            _show_stale(ctx)
             return
         field = _location_spec(view.source)
-        offered = menu._offers.get(args[2]) if len(args) > 2 else None  # noqa: SLF001
-        index = int(args[3]) if len(args) > 3 and args[3].isdigit() else -1
+        offered = menu.offer(_arg(args, 2))
+        index = _number(args, 3)
         if offered is None or not 0 <= index < len(offered[0]):
             raise Refused(PLACES_EXPIRED)
-        km = int(args[4]) if len(args) > 4 and args[4].isdigit() else -1
-        if km not in field.radii:
-            raise Refused("This button is no longer valid.")
+        km = _number(args, 4)
+        if km not in field.radii():
+            raise Refused(INVALID)
         _finish_place(menu, ctx, view, offered[0][index], km, offered[1])
 
     @menu.watch_screen(RADIUS)
@@ -1285,9 +1313,9 @@ def register(d: Dispatcher) -> Menu:
     @menu.watch_action(RADIUS_SET)
     def _radius_set(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> str:
         field = _location_spec(view.source)
-        km = int(args[0]) if args and args[0].isdigit() else -1
-        if km not in field.radii:
-            raise Refused("This button is no longer valid.")
+        km = _number(args, 0)
+        if km not in field.radii():
+            raise Refused(INVALID)
         return _save(ctx, view, with_value(view.watch, (field.radius_key,), km), "Radius")
 
     @menu.card_section(order=12)
@@ -1303,21 +1331,21 @@ def register(d: Dispatcher) -> Menu:
     @menu.watch_screen(CATS_BROWSE)
     def _cats_browse(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
         _category_spec(view.source)
-        tree = _category_tree(menu, ctx, view.source)
-        level = int(args[0]) if args and args[0].isdigit() else -1
+        tree = menu.tree(ctx, view.source)
+        level = _number(args, 0)
         if level != TOP and level not in tree:
-            raise Refused("This button is no longer valid.")
+            raise Refused(INVALID)
         return _browse_screen(view, tree, level)
 
     @menu.watch_screen(CATS_SET)
     def _cats_set(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
         field = _category_spec(view.source)
-        kind = args[0] if args else ""
+        kind = _arg(args, 0)
         path = _category_path(field, kind)
-        tree = _category_tree(menu, ctx, view.source)
-        cid = int(args[1]) if len(args) > 1 and args[1].isdigit() else -1
+        tree = menu.tree(ctx, view.source)
+        cid = _number(args, 1)
         if cid not in tree:
-            raise Refused("This button is no longer valid.")
+            raise Refused(INVALID)
         ids = _category_ids(view.watch, path)
         word = "Included" if kind == INCLUDE else "Excluded"
         label = _category_label(tree, cid)
@@ -1329,9 +1357,9 @@ def register(d: Dispatcher) -> Menu:
     @menu.watch_screen(CATS_DEL)
     def _cats_del(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
         field = _category_spec(view.source)
-        kind = args[0] if args else ""
+        kind = _arg(args, 0)
         ids = _category_ids(view.watch, _category_path(field, kind))
-        cid = int(args[1]) if len(args) > 1 and args[1].isdigit() else -1
+        cid = _number(args, 1)
         if cid not in ids:  # the list changed since the screen was drawn
             return _categories_screen(menu, ctx, view, "That category is already gone.")
         note = _save_categories(ctx, view, kind, [i for i in ids if i != cid],
@@ -1382,7 +1410,7 @@ def register(d: Dispatcher) -> Menu:
 
     @menu.watch_prompt(VALUE)
     def _value(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Ask:
-        field = _value_field(view.source, args[0] if args else "")
+        field = _value_field(view.source, _arg(args, 0))
         current = get_path(view.watch, field.path)
         text = (f"Send the new {field.label.lower()} for '{view.name}'.\n"
                 f"Now: {UNSET if current is None else current}"
@@ -1396,7 +1424,7 @@ def register(d: Dispatcher) -> Menu:
 
     @menu.prompt_action(VALUE_CLEAR)
     def _clear(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Done:
-        field = _value_field(view.source, args[0] if args else "")
+        field = _value_field(view.source, _arg(args, 0))
         if field.required:
             raise Refused(f"{field.label} cannot be cleared.")
         return Done(_save(ctx, view, with_value(view.watch, field.path, None), field.label,
@@ -1407,8 +1435,7 @@ def register(d: Dispatcher) -> Menu:
         def apply(ctx: AdminContext, view: WatchView, reply: str) -> Done:
             renamed = rename_watch(ctx, view.source, view.watch, reply)
             if not renamed.ok:
-                raise Refused(renamed.text.removeprefix("Not renamed: ")
-                              or "the rename failed (the warning says why)")
+                raise Refused(renamed.reason or "the rename failed (the warning says why)")
             return Done(renamed.text, renamed.name)
         return Ask(f"Send the new name for '{view.name}'.", apply)
 

@@ -15,7 +15,7 @@ import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
@@ -41,6 +41,7 @@ class CardField:
     path: tuple[str, ...]
     default: str | None = None
     unit: str = ""  # appended to a set value, e.g. " km"
+    group: Literal["match"] | None = None  # "match": a line of the Match screen too
 
 
 @dataclass(frozen=True)
@@ -53,8 +54,8 @@ class ValueField:
     code: str
     label: str
     path: tuple[str, ...]
-    kind: str  # "text" | "number"
-    group: str
+    kind: Literal["text", "number"]
+    group: Literal["search", "filters", "match"]
     required: bool = False
 
 
@@ -66,7 +67,7 @@ class ToggleField:
     code: str
     label: str
     path: tuple[str, ...]
-    group: str
+    group: Literal["filters", "delivery"]
 
 
 @dataclass(frozen=True)
@@ -80,7 +81,7 @@ class MultiField:
     path: tuple[str, ...]
     options: tuple[tuple[str, str], ...]
     default: tuple[str, ...]
-    group: str = "filters"
+    group: Literal["filters"] = "filters"
 
 
 @dataclass(frozen=True)
@@ -110,27 +111,32 @@ class TermGroup:
 @dataclass(frozen=True)
 class SettingField:
     """A Source-level setting typed in reply to a prompt on the Settings screen (see `menu.py`).
-    `key` is where it is stored in the Source's section; `default` reads the value an unset key
-    means (lazily, from the crawler package); `unit` is appended to values ("s", "days")."""
+    `key` is where it is stored in the Source's section (and what the Menu calls it); `default`
+    reads the value an unset key means (lazily, from the crawler package); `unit` is appended to
+    values ("s", "days") and `unit_word` names it in a prompt ("seconds", "days")."""
 
     code: str
-    label: str
     key: str
     default: Callable[[], float]
-    unit: str = ""
+    unit: str
+    unit_word: str
+
+    @property
+    def label(self) -> str:
+        return self.key
 
 
 @dataclass(frozen=True)
 class LocationField:
     """A Source whose Watches can be limited to a place and a radius around it. The keys of the
     raw Watch: `label_key` holds the chosen place's label, `id_key` its id, `radius_key` the
-    radius (one of `radii`, in km). The Location button on the card asks for a city, the Source
+    radius (one of `radii()`, in km). The Location button on the card asks for a city, the Source
     suggests places, and nationwide removes all three keys."""
 
     label_key: str
     id_key: str
     radius_key: str
-    radii: tuple[int, ...]
+    radii: Callable[[], tuple[int, ...]]  # what the Source accepts (lazily, from the crawler)
 
 
 @dataclass(frozen=True)
@@ -151,6 +157,12 @@ def _mydealz_default(name: str) -> Callable[[], float]:
     return read
 
 
+def _kleinanzeigen_radii() -> tuple[int, ...]:
+    from ka_crawler.config import VALID_RADII
+
+    return VALID_RADII
+
+
 _BACKFILL = ToggleField("bf", "Backfill", ("backfill",), "delivery")
 
 _MATCH_VALUES = (
@@ -166,12 +178,12 @@ _MATCH_TERMS = (
 )
 
 _MATCH_FIELDS = (
-    CardField("Match all", ("match", "all")),
-    CardField("Match any", ("match", "any")),
-    CardField("Match none", ("match", "none")),
-    CardField("Regex", ("match", "regex")),
-    CardField("Price min", ("match", "price", "min"), unit=" €"),
-    CardField("Price max", ("match", "price", "max"), unit=" €"),
+    CardField("Match all", ("match", "all"), group="match"),
+    CardField("Match any", ("match", "any"), group="match"),
+    CardField("Match none", ("match", "none"), group="match"),
+    CardField("Regex", ("match", "regex"), group="match"),
+    CardField("Price min", ("match", "price", "min"), unit=" €", group="match"),
+    CardField("Price max", ("match", "price", "max"), unit=" €", group="match"),
 )
 
 _KLEINANZEIGEN_FIELDS = (
@@ -353,7 +365,7 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         reseed=_reseed_kleinanzeigen, new_fields=("term",), settings_fields=(),
         first_run_pending=_first_run_pending_kleinanzeigen,
         location=LocationField("location", "location_id", "radius_km",
-                               (5, 10, 20, 30, 50, 100, 150, 200)),
+                               _kleinanzeigen_radii),
         categories=CategoryField(("categories", "include"), ("categories", "exclude")),
     ),
     SourceSpec(
@@ -381,11 +393,11 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         forget=_forget_mydealz, rename=_rename_mydealz, reseed=_reseed_mydealz,
         new_fields=(), first_run_pending=_first_run_pending_mydealz,
         settings_fields=(
-            SettingField("iv", "interval", "interval", _mydealz_default("DEFAULT_INTERVAL"), "s"),
-            SettingField("rc", "recheck_interval", "recheck_interval",
-                         _mydealz_default("DEFAULT_RECHECK_INTERVAL"), "s"),
-            SettingField("ex", "expired_watch_days", "expired_watch_days",
-                         _mydealz_default("DEFAULT_EXPIRED_WATCH_DAYS"), "days")),
+            SettingField("iv", "interval", _mydealz_default("DEFAULT_INTERVAL"), "s", "seconds"),
+            SettingField("rc", "recheck_interval", _mydealz_default("DEFAULT_RECHECK_INTERVAL"),
+                         "s", "seconds"),
+            SettingField("ex", "expired_watch_days",
+                         _mydealz_default("DEFAULT_EXPIRED_WATCH_DAYS"), "days", "days")),
     ),
 )}
 

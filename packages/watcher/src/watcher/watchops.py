@@ -75,6 +75,7 @@ class Renamed:
     ok: bool
     text: str  # what to tell the user (empty: the change failed and was reported already)
     name: str  # the Watch's name now (the old one while the rename waits for a cycle to end)
+    reason: str = ""  # why it failed, without the "Not renamed: " lead ("": reported already)
 
 
 def rename_watch(
@@ -86,12 +87,12 @@ def rename_watch(
         return Renamed(True, "Nothing changed: that is already its name.", old_name)
     title = source_title(source)
     if any(w["name"] == new_name for w in ctx.store.watches(source)):
-        return Renamed(False, f"Not renamed: there is already a Watch '{new_name}' in {title}.",
-                       old_name)
+        reason = f"there is already a Watch '{new_name}' in {title}."
+        return Renamed(False, f"Not renamed: {reason}", old_name, reason)
     try:  # the parser decides which names are valid
         ctx.control.check_section(source, {SOURCES[source].watch_key: [{**old, "name": new_name}]})
     except ConfigError as exc:
-        return Renamed(False, f"Not renamed: {exc}", old_name)
+        return Renamed(False, f"Not renamed: {exc}", old_name, str(exc))
     ctx.control.changed(source, Rename(old_name, new_name))
     names = {w["name"] for w in ctx.store.watches(source)}
     if new_name in names:
@@ -103,7 +104,7 @@ def rename_watch(
                            f"cycle of {title}, between two cycles. Its state, Posts and place "
                            "in the list are kept.", old_name)
         return Renamed(False, "", old_name)  # the change failed and was reported already
-    return Renamed(False, "That Watch no longer exists.", old_name)
+    return Renamed(False, "That Watch no longer exists.", old_name, "That Watch no longer exists.")
 
 
 def set_paused(ctx: AdminContext, source: str, name: str, paused: bool) -> str:

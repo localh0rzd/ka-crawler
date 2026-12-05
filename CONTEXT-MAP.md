@@ -20,6 +20,10 @@ _Avoid_: search (outside Kleinanzeigen), filter, alert
 **Admin chat**:
 The one Telegram chat that receives warnings and from which Watches and Source settings are added, edited, removed, imported and exported. Anyone in it may change them. It is a private chat with the bot or a group, set by claiming it with a Setup code.
 
+**Menu**:
+The button-driven way to work the Admin chat: one message whose inline buttons lead from Home to a Source, a Watch and a single field, rewritten in place on every press. Free-text values are given by replying to the bot's prompt. Everything the YAML commands can change, the Menu can change too.
+_Avoid_: keyboard, wizard, panel
+
 **Setup code**:
 A one-time code the process writes to its log when a chat that is not the Admin chat writes to the bot (or at start while there is no Admin chat). `/claim <code>` in that chat makes it the Admin chat. Bound to that chat, single-use, valid for an hour.
 _Avoid_: token (that is the bot token), password, PIN

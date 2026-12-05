@@ -235,6 +235,7 @@ class _Session:
         run_cycle(
             self._config, self._store, self._http, clock=self._ctx.clock, sleep=self._ctx.sleep,
             state=self._state, rng=self._rng, ka=self._ka, should_stop=self._ctx.should_stop,
+            stop_reason=self._ctx.stop_reason,
             poster=self._ctx.telegram, poll_hearts=False, progress=self._source.status,
         )
 

@@ -72,6 +72,7 @@ class CycleReport:
     errors: list[str] = field(default_factory=list)
     layout_changed: bool = False
     retry_after: float | None = None  # set by a block: seconds to wait before the next poll
+    stopped: bool = False  # `should_stop` cut the cycle short: Threads are left unjudged
 
     def line(self) -> str:
         return (f"source=mydealz seen={self.seen} matches={self.matches} "
@@ -91,6 +92,8 @@ def run_cycle(
     sleep: Callable[[float], None] = time.sleep,
     rng: random.Random | None = None,
     progress: PostCurrentProgress | None = None,
+    should_stop: Callable[[], bool] = lambda: False,
+    stop_reason: Callable[[], str] = lambda: "shutting down",
 ) -> CycleReport:
     """Read `/alles` page 1 and post every Thread that matches a Watch and was not posted for it
     yet (one Post per Watch) with the full description as the Post's body. A Watch that has never run records the
@@ -123,6 +126,12 @@ def run_cycle(
     (`report.retry_after`, admin warning); a Thread page that loads without a description is a
     layout change (admin warning, hourly); any other failure is only reported.
 
+    `should_stop` is checked before each Thread is judged (never mid-send): it is true at
+    shutdown and while a change of the settings waits (`stop_reason` says which). A cycle it cuts
+    short (`report.stopped`) leaves the rest of the Threads unjudged and does not mark any Watch
+    seeded, so an unfinished first run (a backfill) and a "Post current matches" pass go on at the
+    next cycle, which skips what was decided already (nothing is posted twice).
+
     `progress` hears how the "Post current matches" requests of Watches go (not in a dry run):
     reading, which Thread of how many is judged, and whether the request is done or stays
     pending."""
@@ -132,11 +141,11 @@ def run_cycle(
     passes.reading()
     try:
         report = _run_cycle(config, store, http, poster, dry_run, out, state, clock, sleep, rng,
-                            passes)
+                            passes, should_stop)
     except Exception as exc:
         passes.end(state, None, f"{type(exc).__name__}: {exc}")
         raise
-    passes.end(state, report, None)
+    passes.end(state, report, stop_reason() if report.stopped else None)
     return report
 
 
@@ -189,6 +198,7 @@ def _run_cycle(
     config: Config, store: Store, http: httpx.Client, poster: PostSender | None, dry_run: bool,
     out: Callable[[str], None], state: MdState, clock: Callable[[], float],
     sleep: Callable[[float], None], rng: random.Random | None, passes: _Passes,
+    should_stop: Callable[[], bool],
 ) -> CycleReport:
     warner = AdminWarner(poster, config.admin_chat_id, clock, state.last_warning,
                          dry_run=dry_run, out=out)
@@ -256,6 +266,9 @@ def _run_cycle(
     forced = set(passes.watches)
     passes.begin(len(ordered))
     for number, thread in enumerate(ordered, 1):
+        if should_stop():
+            report.stopped = True
+            break
         store.save_thread(thread)
         for watch in config.watches:
             if watch.name in forced:
@@ -272,9 +285,10 @@ def _run_cycle(
             _decide(watch, thread, store, poster, silent, dry_run, out, report, pages)
         if report.retry_after is None:  # after a block the Threads are skipped, not judged
             passes.judged(number)
-    for watch in config.watches:
-        store.mark_seeded(watch.name)
-    if forced and report.retry_after is None and report.seen > 0 and not any(
+    if not report.stopped:  # a first run that was cut short goes on where it stopped
+        for watch in config.watches:
+            store.mark_seeded(watch.name)
+    if forced and not report.stopped and report.retry_after is None and report.seen > 0 and not any(
         e.startswith("telegram:") for e in report.errors
     ):
         state.post_current -= forced  # done; after a block or a failed send it stays pending
@@ -487,6 +501,7 @@ def run_recheck(
     sleep: Callable[[float], None] = time.sleep,
     rng: random.Random | None = None,
     skip: Collection[str] = (),
+    should_stop: Callable[[], bool] = lambda: False,
 ) -> RecheckReport:
     """Re-check the Hearted Threads that are due and bring their Posts up to date.
 
@@ -506,7 +521,8 @@ def run_recheck(
     block on a list page; the Thread stays due. Threads of the Watches in `skip` (paused ones) are
     left alone, neither checked nor stopped. Any other failure (fetch, Telegram, a Thread
     page that does not read) is reported and the Thread waits for its next interval, so one
-    broken Thread never starves the rest. Never raises for those."""
+    broken Thread never starves the rest. `should_stop` is checked before each Thread. Never
+    raises for those."""
     report = RecheckReport()
     if poster is None:
         return report
@@ -519,6 +535,8 @@ def run_recheck(
     for watch_name, thread_id, expired_since in store.due_rechecks(
         start, config.recheck_interval, RECHECK_LIMIT, exclude=skip
     ):
+        if should_stop():
+            break
         watch = next((w for w in config.watches if w.name == watch_name), None)
         if watch is None:  # the Watch left the config: its Posts have no chat to be edited in
             store.stop_rechecking(watch_name, thread_id)

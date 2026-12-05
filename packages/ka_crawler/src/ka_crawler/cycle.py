@@ -132,6 +132,7 @@ def run_cycle(
     out: Callable[[str], None] = print,
     ka: KaClient | None = None,
     should_stop: Callable[[], bool] = lambda: False,
+    stop_reason: Callable[[], str] = lambda: "shutting down",
     poster: PostSender | Poster | None = None,
     poll_hearts: bool = True,
     progress: PostCurrentProgress | None = None,
@@ -141,7 +142,11 @@ def run_cycle(
     `ka` lets the caller share one politeness state (request pacing) across cycles and
     startup; `poster` the long-lived Telegram client of a long-running process (it knows
     which chats are channels with comments); `poll_hearts` reads the hearts at the start of the cycle when `poster` is a `Poster` (a view
-    of a shared bot cannot: its owner reads them); `should_stop` is checked between searches and between listings, never mid-send.
+    of a shared bot cannot: its owner reads them); `should_stop` is checked between searches, result pages and listings, never mid-send:
+    it is true at shutdown and while a change of the settings waits (`stop_reason` says which).
+    A search it cuts short is not marked polled (it is due again at once), a first run that was
+    cut is not marked seeded, and a "Post current matches" pass stays pending: the next cycle
+    continues, and what was posted already is not posted again.
     `progress` hears how a "Post current matches" request of a search goes (not in a dry run).
     """
     state = state if state is not None else RuntimeState()
@@ -153,7 +158,7 @@ def run_cycle(
         poster = make_poster(client, config.bot_token or "", sleep, ka, clock, store)
     runner = _Runner(
         config, store, ka, poster, clock, state, dry_run, out, should_stop,
-        None if dry_run else progress,
+        None if dry_run else progress, stop_reason,
     )
     read_hearts = poster.poll_reactions if poll_hearts and isinstance(poster, Poster) else None
     reports: list[SearchReport] = []
@@ -169,8 +174,8 @@ def run_cycle(
             continue
         report = SearchReport(search.name)
         try:
-            runner.run_search(search, report)
-            state.record_polled(search.name, _next_poll(clock, rng, config.interval))
+            if runner.run_search(search, report):
+                state.record_polled(search.name, _next_poll(clock, rng, config.interval))
         except Blocked as exc:
             delay = state.record_blocked([search.name], clock(), config.backoff_max)
             report.errors.append(f"blocked: {exc}")
@@ -205,6 +210,7 @@ class _Runner:
         out: Callable[[str], None],
         should_stop: Callable[[], bool],
         progress: PostCurrentProgress | None = None,
+        stop_reason: Callable[[], str] = lambda: "shutting down",
     ) -> None:
         self.config = config
         self.store = store
@@ -215,6 +221,8 @@ class _Runner:
         self.dry_run = dry_run
         self.out = out
         self.should_stop = should_stop
+        self.stop_reason = stop_reason
+        self.stopped = False  # the search in hand was cut short by `should_stop`
         self.progress = progress
         self._pass: tuple[str, _Pass] | None = None  # the "Post current matches" pass under way
         self._warner = AdminWarner(
@@ -245,15 +253,25 @@ class _Runner:
         self._pass = None
         self.progress.finished(name, run.done, run.posted)
 
-    def run_search(self, search: Search, report: SearchReport) -> None:
+    def _stop_now(self) -> bool:
+        """A checkpoint: True (and remembered) when the search in hand is to stop here."""
+        if self.should_stop():
+            self.stopped = True
+        return self.stopped
+
+    def run_search(self, search: Search, report: SearchReport) -> bool:
+        """Scan and re-check one search. False when `should_stop` cut it short: it is not
+        polled yet, the caller leaves it due."""
+        self.stopped = False
         fetched: set[str] = set()  # listings fetched this cycle (not fetched twice)
         if self._scan(search, report, fetched) and not self.dry_run:
             self._recheck(search, report, fetched)
+        return not self.stopped
 
     def _recheck(self, search: Search, report: SearchReport, fetched: set[str]) -> None:
         """Re-fetch every watched listing the results page did not already bring along."""
         for rec in self.store.watched(search.name):
-            if self.should_stop():
+            if self._stop_now():
                 return
             if rec.ad_id in fetched or rec.url is None:
                 continue
@@ -294,6 +312,8 @@ class _Runner:
         seeding = not self.dry_run and not self.store.is_seeded(search.name)
         if seeding or forced:
             for n in range(2, self.config.seed_pages + 1):
+                if self._stop_now():
+                    break
                 if forced and self.progress is not None:
                     self.progress.reading(search.name, n, self.config.seed_pages)
                 more = parse_search_page(self.ka.get_page(search_url(search, n)))
@@ -303,6 +323,9 @@ class _Runner:
                 stubs.extend(s for s in more.stubs if s.ad_id not in known)
         elif not self.dry_run:
             self._read_until_known(search, page.stubs, stubs, report)
+        if self.stopped:  # cut while reading pages: nothing judged, the next cycle starts over
+            self.interrupted(search.name, self.stop_reason())
+            return False
         report.seen = len(stubs)
         if self._pass is not None:
             self._pass[1].total = len(stubs)
@@ -323,7 +346,7 @@ class _Runner:
 
         ok = True
         for stub in stubs:
-            if self.should_stop():
+            if self._stop_now():
                 break
             matches_before = report.matches
             try:
@@ -334,15 +357,15 @@ class _Runner:
                 report.errors.append(str(exc))
                 log.warning("search %s: %s", search.name, exc)
             self._judged(search.name, report.matches - matches_before)
-        if seeding:
+        if seeding and not self.stopped:  # a cut first run goes on where it stopped
             self.store.mark_seeded(search.name)
-        if forced and ok and not self.should_stop():
+        if forced and ok and not self.stopped:
             self.state.post_current.discard(search.name)  # an interrupted pass stays pending
             self._finished(search.name)
         elif forced:
             last_error = report.errors[-1] if report.errors else None
             self.interrupted(
-                search.name, "shutting down" if ok and self.should_stop() else last_error)
+                search.name, self.stop_reason() if ok and self.stopped else last_error)
         return ok
 
     def _judged(self, name: str, posted: int) -> None:
@@ -378,7 +401,7 @@ class _Runner:
                     "listings may have been missed", search.name, self.config.max_pages,
                 )
                 break
-            if self.should_stop():
+            if self._stop_now():
                 break
             try:
                 more = parse_search_page(self.ka.get_page(search_url(search, pages + 1)))

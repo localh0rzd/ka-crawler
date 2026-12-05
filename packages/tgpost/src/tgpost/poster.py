@@ -120,11 +120,17 @@ class Poster:
 
     def _pace(self) -> None:
         """Sleep only the remainder of TELEGRAM_MIN_GAP_S since the previous send finished."""
-        if self._last_send_end is None:
-            return
-        remaining = TELEGRAM_MIN_GAP_S - (self._clock() - self._last_send_end)
-        if remaining > 0:
+        # `sleep` may let other threads use this Poster meanwhile (the hub releases its lock), and
+        # one of them may send: look again after waking. No yield between the last check and the
+        # send, so the gap holds.
+        while self._last_send_end is not None:
+            remaining = TELEGRAM_MIN_GAP_S - (self._clock() - self._last_send_end)
+            if remaining <= 0:
+                return
+            before = self._clock()
             self._sleep(remaining)
+            if self._clock() == before:  # a sleep that does not move the clock (a test double)
+                return
 
     def _post(
         self,

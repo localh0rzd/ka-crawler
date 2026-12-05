@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from tgpost import ChatCheck
+from tgpost import ChatCheck, limit_wal
 
 from .sources import SOURCES
 
@@ -163,6 +163,7 @@ class WatchStore:
         self.path = Path(path)  # the state file (`:memory:` for tests)
         self._db = sqlite3.connect(str(path), timeout=30.0)
         self._db.execute("PRAGMA journal_mode=WAL")  # no-op for :memory:
+        limit_wal(self._db)
         self._db.executescript(_SCHEMA)
         if not _has_paused(self._db):  # a state file from before Watches could be paused
             self._db.execute("ALTER TABLE watches ADD COLUMN paused INTEGER NOT NULL DEFAULT 0")

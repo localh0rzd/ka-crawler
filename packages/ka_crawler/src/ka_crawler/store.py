@@ -5,14 +5,29 @@ The Telegram side of a sent listing (Message map, send progress, hearts) lives i
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from tgpost import PostKey, PostStore, forget_watch, rename_watch
+from tgpost import (
+    PostKey, PostStore, due, forget_watch, limit_wal, post_exists_sql, rename_watch, tables_exist,
+    truncate_wal,
+)
 
 from .posting import SOURCE, post_key
+
+log = logging.getLogger(__name__)
+
+# Pruning (see `Store.prune`). `last_seen` is only refreshed when a listing is saved, not each time
+# it shows on a result page, so these are generous: a rejected listing is judged again if it comes
+# back (harmless); a seeded one (matched NULL) would be POSTED if it came back, so it stays much
+# longer. Listings that matched, were notified or are watched are never pruned.
+REJECTED_RETENTION_DAYS = 90
+SEEDED_RETENTION_DAYS = 365
+PRUNE_PERIOD_S = 24 * 3600.0
 
 
 @dataclass(frozen=True)
@@ -35,6 +50,7 @@ class Store:
     def __init__(self, path: Path | str) -> None:
         self._db = sqlite3.connect(str(path), timeout=30.0)
         self._db.execute("PRAGMA journal_mode=WAL")  # no-op for :memory:
+        limit_wal(self._db)
         self._db.executescript(
             """
             CREATE TABLE IF NOT EXISTS searches (
@@ -75,6 +91,48 @@ class Store:
         if columns & {"album_sent", "chunks_sent", "post_ids"}:  # send progress used to be kept here
             self._move_progress_to_posts()
         self._db.commit()
+        self._next_prune_check = 0.0
+        self.prune_if_due()  # at most once a day, however often the Store is opened
+
+    def prune_if_due(self, now: datetime | None = None) -> int:
+        """`prune`, at most once per PRUNE_PERIOD_S (kept in the state file); returns how many
+        listings were deleted (0 when not due)."""
+        stamp = now or datetime.now(UTC)
+        if not due(self._db, "ka_prune", PRUNE_PERIOD_S, stamp.timestamp):
+            return 0
+        return self.prune(stamp)
+
+    def prune(self, now: datetime | None = None) -> int:
+        """Delete listings not saved for REJECTED_RETENTION_DAYS (judged and rejected,
+        `matched = 0`) or SEEDED_RETENTION_DAYS (seeded, `matched` NULL), measured from the newest
+        `last_seen` when that is older than `now` (the service was off). Never one that matched, was
+        notified or is watched, or has a Post (`posts` / `messages` rows)."""
+        at = now or datetime.now(UTC)
+        newest = self._db.execute("SELECT MAX(last_seen) FROM listings").fetchone()[0]
+        if newest is None:
+            return 0
+        try:
+            reference = min(at, datetime.fromisoformat(newest))
+        except ValueError:  # not a time this code wrote: leave the table alone
+            return 0
+        rejected = (reference - timedelta(days=REJECTED_RETENTION_DAYS)).isoformat(timespec="seconds")
+        seeded = (reference - timedelta(days=SEEDED_RETENTION_DAYS)).isoformat(timespec="seconds")
+        post = ""
+        params: list[object] = [rejected, seeded]
+        if tables_exist(self._db, "posts", "messages"):
+            post = " AND NOT " + post_exists_sql("listings", "search_name", "ad_id")
+            params += [SOURCE, SOURCE]
+        cur = self._db.execute(
+            "DELETE FROM listings WHERE watched = 0 AND notified = 0 AND matched IS NOT 1 "
+            "AND ((matched = 0 AND last_seen < ?) OR (matched IS NULL AND last_seen < ?))" + post,
+            params,
+        )
+        deleted = cur.rowcount
+        self._db.commit()
+        if deleted:
+            log.info("kleinanzeigen: forgot %d listings not seen for a long time", deleted)
+            truncate_wal(self._db)
+        return deleted
 
     def _columns(self, table: str) -> set[str]:
         return {row[1] for row in self._db.execute(f"PRAGMA table_info({table})")}
@@ -133,11 +191,23 @@ class Store:
 
     def reseed(self, search_name: str) -> None:
         """Forget what the search has seen, so its next scan seeds it again like a first run.
-        Hearted listings keep their record: they are still re-checked and keep their Post."""
+        Hearted listings keep their record: they are still re-checked and keep their Post.
+
+        A search whose first run is not finished (an interrupted backfill) is not quiet: its
+        backfill goes on under the new settings. It keeps the listings it already sent (or
+        started to send), which must not be posted again; the ones it only judged are judged
+        again."""
+        seeded = self.is_seeded(search_name)
         self._db.execute("DELETE FROM searches WHERE search_name = ?", (search_name,))
-        self._db.execute(
-            "DELETE FROM listings WHERE search_name = ? AND watched = 0", (search_name,))
-        self._db.execute("INSERT OR IGNORE INTO ka_quiet (search_name) VALUES (?)", (search_name,))
+        if seeded:
+            self._db.execute(
+                "DELETE FROM listings WHERE search_name = ? AND watched = 0", (search_name,))
+            self._db.execute(
+                "INSERT OR IGNORE INTO ka_quiet (search_name) VALUES (?)", (search_name,))
+        else:
+            self._db.execute(
+                "DELETE FROM listings WHERE search_name = ? AND watched = 0 AND notified = 0 "
+                "AND matched IS NOT 1", (search_name,))
         self._db.commit()
 
     def get(self, search_name: str, ad_id: str) -> Record | None:
@@ -166,6 +236,9 @@ class Store:
         url: str | None = None,
     ) -> None:
         """Upsert a record. `url` left as None keeps its stored value."""
+        if time.monotonic() >= self._next_prune_check:
+            self._next_prune_check = time.monotonic() + PRUNE_PERIOD_S / 24
+            self.prune_if_due()
         now = _now()
         self._db.execute(
             """

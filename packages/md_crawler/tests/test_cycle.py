@@ -1014,3 +1014,74 @@ def test_progress_is_not_told_about_a_normal_poll_or_a_dry_run(
     run_cycle(cfg, Store(":memory:"), site.client, poster=None, dry_run=True,
               sleep=FakeClock().sleep, state=state, progress=progress)
     assert progress.events == [] and "all" in state.post_current
+
+
+# ---- a cycle cut short by a pending change -------------------------------------------------
+def _cut_backfill(site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram, state: MdState):
+    """A first run with backfill over three Threads, stopped after the first Post (oldest first)."""
+    site.threads = [thread_json(3, "Dritter"), thread_json(2, "Zweiter"), thread_json(1, "Erster")]
+    report = run_cycle(Config((watch(backfill=True),)), store, site.client, poster=poster,
+                       sleep=FakeClock().sleep, state=state, should_stop=lambda: len(tg.sent) >= 1)
+    assert report.stopped and posted_ids(tg) == ["1"]
+    assert not store.is_seeded("all")
+
+
+def test_a_cut_backfill_is_not_seeded_and_resumes_without_repeats(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    state = MdState()
+    _cut_backfill(site, store, poster, tg, state)
+    cycle(site, store, poster, watch(backfill=True))
+    assert posted_ids(tg) == ["1", "2", "3"] and store.is_seeded("all")
+
+
+def test_backfill_switched_off_mid_first_run_records_the_rest_silently(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    _cut_backfill(site, store, poster, tg, MdState())
+    cycle(site, store, poster, watch(backfill=False))
+    assert posted_ids(tg) == ["1"] and store.is_seeded("all")
+    assert store.handled("all", "2") and store.handled("all", "3")
+
+
+def test_a_filter_changed_mid_backfill_applies_to_the_rest(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    _cut_backfill(site, store, poster, tg, MdState())
+    store.reseed("all")  # a fetch key changed: what was posted is kept, the rest is judged anew
+    assert not store.is_quiet("all")
+    cycle(site, store, poster, watch(backfill=True, any=("Zweiter",)))
+    assert posted_ids(tg) == ["1", "2"]  # 3 does not match the new filter, 1 is not posted twice
+
+
+def test_reseed_of_a_seeded_watch_is_quiet_one_not_yet_seeded_is_not(store: Store):
+    store.reseed("fresh")
+    assert not store.is_quiet("fresh")
+    store.mark_seeded("done")
+    store.reseed("done")
+    assert store.is_quiet("done")
+
+
+def test_a_cut_cycle_says_why_and_keeps_the_pass_pending(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    site.threads = [thread_json(2), thread_json(1)]
+    state = MdState()
+    cycle(site, store, poster)
+    state.post_current.add("all")
+    events: list[tuple] = []
+
+    class Progress:
+        def reading(self, watch: str, *a: object) -> None: ...
+        def checking(self, *a: object) -> None: ...
+        def finished(self, *a: object) -> None:
+            events.append(("finished", *a))
+
+        def interrupted(self, watch: str, done: int, total: int | None, posted: int,
+                        reason: str | None) -> None:
+            events.append(("interrupted", reason))
+
+    run_cycle(Config((watch(),)), store, site.client, poster=poster, sleep=FakeClock().sleep,
+              state=state, progress=Progress(), should_stop=lambda: True,
+              stop_reason=lambda: "settings changed")
+    assert events == [("interrupted", "settings changed")] and "all" in state.post_current

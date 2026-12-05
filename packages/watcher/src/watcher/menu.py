@@ -260,6 +260,7 @@ class Menu:
                 except (Refused, ConfigError) as exc:  # a toast; the card stays, nothing saved
                     ctx.answer(str(exc))
                     return
+                ctx.screen = _screen_key(CARD, args)  # a redraw of the card: the same screen
                 ctx.show(*_unpack(self.card(ctx, view.source, view.name, note)))
             self._actions[name] = run
             return handler
@@ -364,14 +365,15 @@ class Menu:
         else:
             sent = (screen(WatchView(source, watch)) if screen
                     else self.card(ctx, source, name, note))
-            ctx.say(sent.text, buttons=sent.rows)
+            ctx.say(sent.text, buttons=sent.rows,
+                    screen=None if screen else _screen_key(CARD, [source, watch_token(name)]))
         for message_id in replaced:
             ctx.delete(message_id)
 
     # ---- opening ----------------------------------------------------------------------------
     def open(self, ctx: AdminContext, screen: str, *args: str) -> None:
         """Send a screen as a new message (a command; no pressed button to edit)."""
-        self._actions[screen](replace(ctx, message_id=None), args)
+        self._actions[screen](replace(ctx, message_id=None, screen=_screen_key(screen, args)), args)
 
     def open_card(self, ctx: AdminContext, source: str, name: str) -> None:
         self.open(ctx, CARD, source, watch_token(name))
@@ -420,10 +422,17 @@ class Menu:
         if action is None:
             ctx.say(INVALID)
             return
+        ctx.screen = _screen_key(args[0], args[1:]) if args else None
         try:
             action(ctx, args[1:])
         except (Refused, ConfigError) as exc:  # a toast; the screen stays as it is
             ctx.answer(str(exc))
+
+
+def _screen_key(name: str, args: Sequence[str]) -> str:
+    """The identity of what a press shows: the screen and its Watch (a Source and a token);
+    buttons that redraw the same screen share it, so a prompt asked there survives them."""
+    return ":".join([name, *args[:2]])
 
 
 def _arg(args: Sequence[str], index: int) -> str:

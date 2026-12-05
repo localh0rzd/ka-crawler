@@ -363,3 +363,73 @@ def test_the_real_kleinanzeigen_source_reloads_its_searches_and_idles_without_an
     finally:
         session.close()
         source.close()
+
+
+# ---- a change stops the cycle that is running -------------------------------------------
+def long_first_poll(src_reasons: list[str], started: threading.Event):
+    """An `on_poll` whose first cycle runs until its checkpoint says stop (like a backfill)."""
+    def on_poll(session: FakeSession) -> None:
+        if session.source.polls != 1:
+            return
+        started.set()
+        deadline = time.monotonic() + 10
+        while not session.ctx.should_stop() and time.monotonic() < deadline:
+            time.sleep(0.002)
+        src_reasons.append(session.ctx.stop_reason())
+    return on_poll
+
+
+def test_a_change_cuts_the_running_cycle_short_and_is_applied_before_the_next(
+    tg: FakeTelegram, db: Path
+):
+    reasons: list[str] = []
+    started = threading.Event()
+    src = FakeSource("mydealz", on_poll=long_first_poll(reasons, started))
+    with Running([src], tg, db, source_builder=Sources()) as run:  # type: ignore[list-item]
+        wait_until(started.is_set)
+        change(db, interval=600)
+        run.orchestrator.changed("mydealz", PostCurrent("tv"))
+        wait_until(lambda: bool(src.applied) and src.polls >= 2)
+    assert reasons == ["settings changed"]
+    [(section, changes)] = src.applied
+    assert section["interval"] == 600 and changes == [PostCurrent("tv")]
+    assert not src.applied_during_poll  # the cycle had returned when the change was applied
+
+
+def test_shutdown_still_says_it_is_shutting_down(tg: FakeTelegram, db: Path):
+    reasons: list[str] = []
+    started = threading.Event()
+    src = FakeSource("mydealz", on_poll=long_first_poll(reasons, started))
+    with Running([src], tg, db, source_builder=Sources()) as run:  # type: ignore[list-item]
+        wait_until(started.is_set)
+        run.stop.set()
+    assert reasons == ["shutting down"]
+
+
+def test_pausing_a_watch_cuts_the_cycle_and_reloads_without_it(tg: FakeTelegram, db: Path):
+    reasons: list[str] = []
+    started = threading.Event()
+    src = FakeSource("mydealz", on_poll=long_first_poll(reasons, started))
+    with Running([src], tg, db, source_builder=Sources()) as run:  # type: ignore[list-item]
+        wait_until(started.is_set)
+        with WatchStore(db) as store:
+            store.set_paused("mydealz", "tv", True)
+        run.orchestrator.changed("mydealz")
+        wait_until(lambda: bool(src.applied))
+    assert reasons == ["settings changed"]
+    [(section, _)] = src.applied
+    assert "tv" not in [w["name"] for w in section["watches"]]
+
+
+def test_pausing_the_last_watch_stops_the_cycle_and_the_source(tg: FakeTelegram, db: Path):
+    reasons: list[str] = []
+    started = threading.Event()
+    src = FakeSource("mydealz", on_poll=long_first_poll(reasons, started))
+    with Running([src], tg, db, source_builder=Sources()) as run:  # type: ignore[list-item]
+        wait_until(started.is_set)
+        with WatchStore(db) as store:
+            for w in store.all_sections()["mydealz"]["watches"]:
+                store.set_paused("mydealz", w["name"], True)
+        run.orchestrator.changed("mydealz")
+        wait_until(lambda: not run.orchestrator.is_running("mydealz"))
+    assert reasons == ["settings changed"] and src.polls == 1

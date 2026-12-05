@@ -1890,3 +1890,103 @@ def test_progress_is_not_told_about_a_normal_poll_or_a_dry_run(store: Store, clo
     state.for_search("rad").next_due = 0
     cycle(w, clock, Store(":memory:"), cfg, state=state, progress=progress, dry_run=True)
     assert progress.events == [] and "rad" in state.post_current
+
+
+# ---- a cycle cut short by a pending change ---------------------------------------------
+def _backfill_world() -> World:
+    w = World()
+    w.set_search(item("no_photos"), item("private_vb"))
+    w.add_listing("no_photos", with_description(listing_html("no_photos"), "unbenutzt"))
+    w.add_listing("private_vb", with_description(listing_html("private_vb"), "unbenutzt"))
+    return w
+
+
+def _backfill_messages(clock: FakeClock) -> int:
+    """How many messages the whole backfill of `_backfill_world` sends (a Post is several)."""
+    w = _backfill_world()
+    cycle(w, clock, Store(":memory:"),
+          make_config(make_search(backfill=True, match={"all": ["unbenutzt"]})))
+    return len(w.sent)
+
+
+def _cut_backfill(store: Store, clock: FakeClock) -> tuple[World, RuntimeState]:
+    """A first run with backfill, stopped after its first Post."""
+    w = _backfill_world()
+    state = RuntimeState()
+    cfg = make_config(make_search(backfill=True, match={"all": ["unbenutzt"]}))
+    cycle(w, clock, store, cfg, state=state, should_stop=lambda: len(w.sent) >= 1)
+    assert 0 < len(w.sent) < _backfill_messages(clock)
+    return w, state
+
+
+def test_a_cut_backfill_is_not_seeded_nor_polled_and_resumes_without_repeats(
+    store: Store, clock: FakeClock
+):
+    w, state = _cut_backfill(store, clock)
+    assert not store.is_seeded("rad")
+    assert state.for_search("rad").next_due == 0.0  # still due: the next cycle goes on at once
+    cfg = make_config(make_search(backfill=True, match={"all": ["unbenutzt"]}))
+    cycle(w, clock, store, cfg, state=state)
+    assert store.is_seeded("rad")
+    assert len(w.sent) == _backfill_messages(clock)  # each listing exactly once
+
+
+def test_backfill_switched_off_mid_first_run_seeds_the_rest_silently(
+    store: Store, clock: FakeClock
+):
+    w, state = _cut_backfill(store, clock)
+    cfg = make_config(make_search(backfill=False, match={"all": ["unbenutzt"]}))
+    sent = len(w.sent)
+    cycle(w, clock, store, cfg, state=state)
+    assert len(w.sent) == sent and store.is_seeded("rad")
+    rest = store.get("rad", listing_id("private_vb"))
+    assert rest is not None and not rest.notified
+
+
+def test_a_filter_changed_mid_backfill_applies_to_the_rest(store: Store, clock: FakeClock):
+    w, state = _cut_backfill(store, clock)
+    cfg = make_config(make_search(backfill=True, match={"none": ["unbenutzt"]}))
+    sent = len(w.sent)
+    cycle(w, clock, store, cfg, state=state)
+    assert len(w.sent) == sent and store.is_seeded("rad")  # the rest no longer matches
+
+
+def test_reseed_of_an_unfinished_backfill_keeps_the_backfill_and_what_was_posted(
+    store: Store, clock: FakeClock
+):
+    w, state = _cut_backfill(store, clock)
+    store.reseed("rad")
+    assert not store.is_quiet("rad")
+    posted = [i for i in (listing_id("no_photos"), listing_id("private_vb"))
+              if (r := store.get("rad", i)) is not None and r.notified]
+    assert len(posted) == 1  # remembered: not posted again
+    cfg = make_config(make_search(backfill=True, match={"all": ["unbenutzt"]}))
+    cycle(w, clock, store, cfg, state=state)
+    assert len(w.sent) == _backfill_messages(clock)
+
+
+def test_reseed_of_a_seeded_search_still_makes_the_next_seeding_silent(
+    store: Store, clock: FakeClock
+):
+    seeded(store)
+    store.reseed("rad")
+    assert store.is_quiet("rad") and not store.is_seeded("rad")
+
+
+def test_a_stop_while_reading_the_pages_does_not_seed(store: Store, clock: FakeClock):
+    w = _backfill_world()
+    calls = iter([False, True])  # the search loop passes, the page reading is cut
+    cycle(w, clock, store, make_config(make_search(backfill=False)),
+          should_stop=lambda: next(calls, True))
+    assert not store.is_seeded("rad") and w.nothing_sent()
+
+
+def test_the_pass_says_why_it_was_cut(store: Store, clock: FakeClock):
+    w, cfg, state = _pending_post_now(store, clock)
+    progress = Progress()
+    calls = iter([False, False, False, True])
+    cycle(w, clock, store, cfg, state=state, progress=progress,
+          should_stop=lambda: next(calls, True), stop_reason=lambda: "settings changed")
+    assert progress.events[-1][0] == "interrupted"
+    assert progress.events[-1][5] == "settings changed"
+    assert "rad" in state.post_current

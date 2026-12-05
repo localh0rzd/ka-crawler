@@ -177,12 +177,15 @@ class _Session:
     def poll(self) -> None:
         cfg = self._config
         retry_after: float | None = None
+        cut = False
         try:
-            retry_after = run_cycle(
+            report = run_cycle(
                 cfg, self._store, self._http, poster=self._ctx.telegram,
                 state=self._schedule.state, clock=self._ctx.clock, sleep=self._ctx.sleep,
-                progress=self._schedule.status,
-            ).retry_after
+                progress=self._schedule.status, should_stop=self._ctx.should_stop,
+                stop_reason=self._ctx.stop_reason,
+            )
+            retry_after, cut = report.retry_after, report.stopped
         finally:  # whatever happened, the next poll is one (jittered) interval away,
             # or the block back-off away when the site refused us
             wait = cfg.interval * self._schedule.rng.uniform(1 - JITTER, 1 + JITTER)
@@ -190,6 +193,8 @@ class _Session:
             if retry_after is not None:
                 wait = max(wait, retry_after)
             self._schedule.next_due = self._ctx.clock() + wait
+        if cut:  # cut short by a change: what is left is polled at the next turn
+            self._wake()
 
     def recheck(self) -> None:
         """Re-check the Hearted Threads that are due (a few per cycle), unless the poll of this
@@ -200,7 +205,7 @@ class _Session:
         report = run_recheck(
             self._config, self._store, self._http, poster=self._ctx.telegram, now=time.time,
             state=self._schedule.state, clock=self._ctx.clock, sleep=self._ctx.sleep,
-            rng=self._schedule.rng, skip=self._paused,
+            rng=self._schedule.rng, skip=self._paused, should_stop=self._ctx.should_stop,
         )
         if report.retry_after is not None:  # blocked: the list polls back off as well
             self._schedule.next_due = max(

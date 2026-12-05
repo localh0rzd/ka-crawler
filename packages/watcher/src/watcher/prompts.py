@@ -23,18 +23,21 @@ class Prompt:
     on_reply: Callable[[AdminContext, str], None]
     card_id: int | None  # the Menu message the prompt came from: replaced once it is answered
     expires: float
+    screen: str | None = None  # what that message showed when the prompt was asked
 
 
 class Prompts:
     def __init__(self, clock: Callable[[], float] = time.monotonic, ttl: float = TTL) -> None:
         self._clock, self._ttl = clock, ttl
         self._pending: dict[int, Prompt] = {}  # in the order they were asked
+        self._screens: dict[int, str] = {}  # Menu message -> the screen it shows (newest 500)
 
     def add(
         self, message_id: int, on_reply: Callable[[AdminContext, str], None],
         card_id: int | None = None,
     ) -> Prompt:
-        prompt = Prompt(message_id, on_reply, card_id, self._clock() + self._ttl)
+        screen = self._screens.get(card_id) if card_id is not None else None
+        prompt = Prompt(message_id, on_reply, card_id, self._clock() + self._ttl, screen)
         self._pending[message_id] = prompt
         return prompt
 
@@ -51,6 +54,30 @@ class Prompts:
     def pending(self) -> list[Prompt]:
         self._drop_expired()
         return list(self._pending.values())
+
+    def shown(self, message_id: int, screen: str | None) -> list[Prompt]:
+        """Note that the Menu message now shows `screen`. The prompts asked from it under another
+        screen are dropped and returned: the user left that screen without answering."""
+        if screen is None:
+            return []
+        self._screens.pop(message_id, None)
+        self._screens[message_id] = screen
+        while len(self._screens) > 500:
+            del self._screens[next(iter(self._screens))]
+        self._drop_expired()
+        gone = [p for p in self._pending.values()
+                if p.card_id == message_id and p.screen is not None and p.screen != screen]
+        for prompt in gone:
+            del self._pending[prompt.message_id]
+        return gone
+
+    def drop_card(self, card_id: int) -> list[Prompt]:
+        """Remove the prompts asked from this Menu message (it is gone, or asks again)."""
+        self._drop_expired()
+        gone = [p for p in self._pending.values() if p.card_id == card_id]
+        for prompt in gone:
+            del self._pending[prompt.message_id]
+        return gone
 
     def clear(self) -> list[Prompt]:
         """Remove every pending prompt; the ones that were live."""

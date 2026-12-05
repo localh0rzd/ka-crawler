@@ -283,3 +283,59 @@ def test_a_reply_for_a_watch_that_was_removed_meanwhile_says_so(tg: FakeTelegram
         tg.message(ADMIN, "gravel", reply_to=prompt_id(prompt))
         wait_until(lambda: len(sent(tg)) == 2)
     assert sent(tg)[1].text == "This Watch no longer exists."
+
+
+# ---- leaving the screen a prompt came from ------------------------------------------------------
+def test_back_from_the_card_deletes_the_prompt_and_a_plain_reply_is_no_answer(
+    tg: FakeTelegram, db: Path
+):
+    with running(tg, db):
+        prompt = press_field(tg, ADMIN, "kleinanzeigen", "Rennrad", "Term")
+        tg.press(ADMIN, data_of(edits(tg)[-1], "⬅ Watches"), query_id="b", message_id=CARD_ID)
+        wait_until(lambda: len(edits(tg)) == 2)
+        wait_until(lambda: prompt_id(prompt) in deleted(tg))
+        tg.message(ADMIN, "gravel")
+        tg.message(ADMIN, "/help")  # a command after it: the reply has been handled by then
+        wait_until(lambda: len(sent(tg)) == 2)
+    assert stored(db, "kleinanzeigen", "Rennrad")["term"] == "rennrad"
+
+
+def test_a_command_that_opens_a_menu_deletes_the_prompt(tg: FakeTelegram, db: Path):
+    with running(tg, db):
+        prompt = press_field(tg, ADMIN, "kleinanzeigen", "Rennrad", "Term")
+        tg.message(ADMIN, "/list")
+        wait_until(lambda: prompt_id(prompt) in deleted(tg))
+        tg.message(ADMIN, "gravel")
+        tg.message(ADMIN, "/help")
+        wait_until(lambda: len(sent(tg)) == 3)
+    assert stored(db, "kleinanzeigen", "Rennrad")["term"] == "rennrad"
+
+
+def test_a_toggle_that_redraws_the_same_card_keeps_the_prompt(tg: FakeTelegram, db: Path):
+    with running(tg, db):
+        prompt = press_field(tg, ADMIN, "kleinanzeigen", "Rennrad", "Term")
+        tg.press(ADMIN, data_of(edits(tg)[-1], "✅ Private only"), query_id="t", message_id=CARD_ID)
+        wait_until(lambda: len(edits(tg)) == 2)
+        tg.message(ADMIN, "gravel", reply_to=prompt_id(prompt))
+        wait_until(lambda: len(sent(tg)) == 2)
+    assert stored(db, "kleinanzeigen", "Rennrad")["term"] == "gravel"
+
+
+def test_asking_again_from_the_same_card_deletes_the_older_prompt(tg: FakeTelegram, db: Path):
+    with running(tg, db):
+        first = press_field(tg, ADMIN, "kleinanzeigen", "Rennrad", "Term")
+        tg.press(ADMIN, data_of(edits(tg)[-1], "Name"), query_id="n", message_id=CARD_ID)
+        wait_until(lambda: len(sent(tg)) == 2)
+        wait_until(lambda: prompt_id(first) in deleted(tg))
+        tg.message(ADMIN, "gravel", reply_to=prompt_id(first))
+        wait_until(lambda: len(sent(tg)) == 3)
+    assert sent(tg)[2].text == EXPIRED
+    assert stored(db, "kleinanzeigen", "Rennrad")["term"] == "rennrad"
+
+
+def test_cancel_deletes_the_prompt_and_nothing_else(tg: FakeTelegram, db: Path):
+    with running(tg, db):
+        prompt = press_field(tg, ADMIN, "kleinanzeigen", "Rennrad", "Term")
+        tg.press(ADMIN, data_of(prompt, "Cancel"), query_id="x", message_id=prompt_id(prompt))
+        wait_until(lambda: prompt_id(prompt) in deleted(tg))
+    assert deleted(tg) == [prompt_id(prompt)]

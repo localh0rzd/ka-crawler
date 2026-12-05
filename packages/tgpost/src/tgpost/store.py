@@ -9,6 +9,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterable
 
+from .housekeeping import limit_wal
 from .post import PostKey, SendProgress, SentMessage
 
 _ROLE_ORDER = "CASE role WHEN 'header' THEN 0 WHEN 'album' THEN 1 WHEN 'desc' THEN 2 ELSE 3 END"
@@ -59,6 +60,7 @@ class PostStore:
         source belongs to (its Message map has no `source` column yet). Such a file is migrated
         in place, once; without `legacy_source` it is refused."""
         self._db = db
+        limit_wal(db)
         columns = self._columns("messages")
         if columns and "source" not in columns:
             if legacy_source is None:

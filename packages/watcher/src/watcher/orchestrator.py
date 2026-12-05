@@ -58,7 +58,7 @@ class _Runner:
 
     source: Source
     prepared: bool  # False: the thread runs the startup steps (Telegram check, prepare) first
-    off: threading.Event = field(default_factory=threading.Event)  # stop after this cycle
+    off: threading.Event = field(default_factory=threading.Event)  # stop at the next checkpoint
     wake: threading.Event = field(default_factory=threading.Event)  # leave the idle wait now
     lock: threading.Lock = field(default_factory=threading.Lock)
     dirty: bool = False  # the section in the store changed; reload before the next cycle
@@ -70,9 +70,12 @@ class Orchestrator:
 
     Live changes (`changed`, the `SourceControl` the Admin chat commands use): a Source whose
     store state says it should run is started (its thread runs the Telegram check and `prepare`
-    first, then the usual loop); one that should not is stopped after its current cycle; a
-    running one reloads its section and gets the `Change`s between two cycles, never inside
-    one. `source_builder` makes the Source for a start from the store (without it, only the
+    first, then the usual loop); one that should not is stopped; a running one reloads its
+    section and gets the `Change`s between two cycles, never inside one. A cycle that is running
+    when a change arrives is cut short at its next checkpoint (`SourceContext.should_stop` is
+    true while the runner is `dirty` or `off`), so the change is applied at once and the next
+    cycle continues under it, instead of the old settings running on for minutes (a backfill
+    posts for a long time). `source_builder` makes the Source for a start from the store (without it, only the
     `sources` given here can run, and sections cannot be validated).
 
     The listener's pauses are real time (`stop.wait`), never the injectable `sleep`, which tests
@@ -518,8 +521,17 @@ class Orchestrator:
     def _serve(self, runner: _Runner) -> None:
         source, hub = runner.source, self._hub
         assert hub is not None
+        def should_stop() -> bool:
+            # a pending change cuts the running cycle short (read without the lock: the flags
+            # only ever flip, and a late read just means one more item)
+            return self._stop.is_set() or runner.off.is_set() or runner.dirty
+
+        def stop_reason() -> str:
+            return "shutting down" if self._stop.is_set() else "settings changed"
+
         ctx = SourceContext(
-            self._db_path, hub.view(source.name), self._clock, self._sleep, self._stop.is_set
+            self._db_path, hub.view(source.name), self._clock, self._sleep, should_stop,
+            stop_reason,
         )
         session = source.open(ctx)
         try:
@@ -535,7 +547,8 @@ class Orchestrator:
                     continue
                 self._hand_over_hearts(hub, source, session)
                 session.poll()
-                session.recheck()
+                if not should_stop():  # else the change comes first
+                    session.recheck()
         finally:
             try:
                 session.close()

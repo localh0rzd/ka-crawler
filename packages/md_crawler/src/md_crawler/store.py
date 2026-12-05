@@ -6,16 +6,32 @@ The Telegram side of a sent Post (Message map, send progress, hearts) lives in t
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
+import time
 from collections.abc import Collection
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from tgpost import PostKey, forget_watch, rename_watch
+from tgpost import (
+    PostKey, due, forget_watch, limit_wal, post_exists_sql, rename_watch, tables_exist, truncate_wal,
+)
 
 from .models import Thread
 from .posting import SOURCE
+
+log = logging.getLogger(__name__)
+
+
+# Pruning (see `Store.prune_if_due`). A Thread not seen on any list page for this long is
+# forgotten, with its `md_thread_watch` rows. /alles pages newest first and /hot is the last days,
+# so a Thread this old does not come back.
+RETENTION_DAYS = 30
+# A Thread some Watch posted keeps its row longer even when its Post is gone (deleted or marked
+# gone): if it did come back it would be posted again, so the margin is generous.
+NOTIFIED_RETENTION_DAYS = 180
+PRUNE_PERIOD_S = 24 * 3600.0
 
 
 def _now() -> str:
@@ -27,6 +43,7 @@ class Store:
         self.warned_groups: set[tuple[str, str]] = set()  # (watch, group name) already warned about
         self._db = sqlite3.connect(str(path), timeout=30.0)
         self._db.execute("PRAGMA journal_mode=WAL")  # no-op for :memory:
+        limit_wal(self._db)
         self._db.executescript(
             """
             CREATE TABLE IF NOT EXISTS md_threads (
@@ -61,6 +78,60 @@ class Store:
             """
         )
         self._db.commit()
+        self._next_prune_check = 0.0
+        self.prune_if_due()  # at most once a day, however often the Store is opened
+
+    def prune_if_due(self, now: datetime | None = None) -> int:
+        """Forget old Threads, at most once per PRUNE_PERIOD_S (kept in the state file). Returns
+        how many were deleted (0 when not due). Called when the Store is opened and from
+        `save_thread` (cheap check), so a long-running session prunes too."""
+        stamp = now or datetime.now(UTC)
+        if not due(self._db, "md_prune", PRUNE_PERIOD_S, stamp.timestamp):
+            return 0
+        return self.prune(stamp)
+
+    def prune(self, now: datetime | None = None) -> int:
+        """Delete the Threads (and their `md_thread_watch` rows) not seen for RETENTION_DAYS
+        (NOTIFIED_RETENTION_DAYS for those a Watch posted), except Threads that are Hearted or
+        have a Post (`posts` / `messages` rows). A pruned Thread that came back would be judged
+        (and posted) as new. The cutoff is measured from the newest `last_seen` when that is
+        older than `now` (the service was off): after a long outage the Threads from before it
+        are not all thrown away. Returns the number of Threads deleted."""
+        at = now or datetime.now(UTC)
+        newest = self._db.execute("SELECT MAX(last_seen) FROM md_threads").fetchone()[0]
+        if newest is None:
+            return 0
+        try:
+            reference = min(at, datetime.fromisoformat(newest))
+        except ValueError:  # not a time this code wrote: leave the table alone
+            return 0
+        cutoff = (reference - timedelta(days=RETENTION_DAYS)).isoformat(timespec="seconds")
+        notified_cutoff = (
+            reference - timedelta(days=NOTIFIED_RETENTION_DAYS)).isoformat(timespec="seconds")
+        keep = ["EXISTS (SELECT 1 FROM md_hearted h WHERE h.thread_id = t.thread_id AND h.hearted = 1)"]
+        params: list[object] = [cutoff, notified_cutoff]
+        if tables_exist(self._db, "posts", "messages"):
+            keep.append("EXISTS (SELECT 1 FROM posts p WHERE p.source = ? AND p.item_id = t.thread_id)")
+            keep.append(
+                "EXISTS (SELECT 1 FROM messages m WHERE m.source = ? AND m.item_id = t.thread_id)")
+            params += [SOURCE, SOURCE]
+        victims = (
+            "SELECT t.thread_id FROM md_threads t WHERE t.last_seen < ? "
+            "AND (t.last_seen < ? OR NOT EXISTS (SELECT 1 FROM md_thread_watch w "
+            "WHERE w.thread_id = t.thread_id AND w.notified = 1)) "
+            f"AND NOT ({' OR '.join(keep)})"
+        )
+        ids = [r[0] for r in self._db.execute(victims, params)]
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            marks = ",".join("?" * len(chunk))
+            self._db.execute(f"DELETE FROM md_thread_watch WHERE thread_id IN ({marks})", chunk)
+            self._db.execute(f"DELETE FROM md_threads WHERE thread_id IN ({marks})", chunk)
+        self._db.commit()
+        if ids:
+            log.info("mydealz: forgot %d Threads not seen since %s", len(ids), cutoff)
+            truncate_wal(self._db)  # the deletes made the WAL big; pages are reused by new rows
+        return len(ids)
 
     def thread_count(self) -> int:
         return int(self._db.execute("SELECT COUNT(*) FROM md_threads").fetchone()[0])
@@ -76,6 +147,9 @@ class Store:
         self._db.close()
 
     def save_thread(self, thread: Thread) -> None:
+        if time.monotonic() >= self._next_prune_check:
+            self._next_prune_check = time.monotonic() + PRUNE_PERIOD_S / 24
+            self.prune_if_due()
         now = _now()
         self._db.execute(
             """
@@ -125,11 +199,16 @@ class Store:
 
     def reseed(self, watch_name: str) -> None:
         """Forget what the Watch has decided, so its next cycle seeds it again like a first run.
-        The Threads it posted keep their record: they are not posted again."""
+        The Threads it posted keep their record: they are not posted again. A Watch whose first
+        run is not finished (an interrupted backfill) is not made quiet: its backfill goes on
+        under the new settings."""
+        seeded = self.is_seeded(watch_name)
         self._db.execute("DELETE FROM md_watches WHERE watch_name = ?", (watch_name,))
         self._db.execute(
             "DELETE FROM md_thread_watch WHERE watch_name = ? AND notified = 0", (watch_name,))
-        self._db.execute("INSERT OR IGNORE INTO md_quiet (watch_name) VALUES (?)", (watch_name,))
+        if seeded:
+            self._db.execute(
+                "INSERT OR IGNORE INTO md_quiet (watch_name) VALUES (?)", (watch_name,))
         self._db.commit()
 
     def knows_thread(self, thread_id: str) -> bool:

@@ -5,6 +5,30 @@ getUpdates offset and the Message map writes of the Poster are shared by all Sou
 only one request is in flight at a time. A Source gets a `SourceTelegram` view that takes the
 lock per call; callbacks (the `on_progress` of `send_post`) run in the calling Source's thread,
 holding the lock.
+
+Keeping the Admin chat responsive. The lock is held only while a Telegram request (or Poster
+bookkeeping) is in progress, never while idle:
+
+* The Poster's `sleep` (the 2 s send gap, retry back-offs) and its photo `download` are routed
+  through the hub, which releases the lock for their duration and takes it again afterwards.
+  The Poster re-checks the send gap after waking (another Source may have sent meanwhile), and
+  checks it and sends without releasing in between, so the gap between channel Posts holds across
+  all Sources. The Poster and its PostStore connection are only touched with the lock held; a
+  released thread touches nothing but its own locals. Every Poster call is self-contained
+  (progress is saved after each confirmed request), so another call interleaving at those
+  points is safe.
+* A Source call holds the "Source turn" for its whole duration: while it has let go of the lock
+  in a sleep or download, only Admin-chat calls may use the lock, never another Source's call. So
+  the messages of one Post (album, description chunks) are never split by another Source's Post.
+* The lock is a priority lock: Admin-chat calls (everything but `call_as`) go before Source
+  calls. A Source call does not start while an Admin-chat call waits, so a Source in a loop cannot
+  starve the listener. An Admin call never waits for more than the one request in flight.
+  Source calls can in theory starve while the Admin chat is non-stop busy; the listener pauses
+  between polls, which lets them in.
+* Trade-off: a getUpdates long poll of the listener (a few seconds) still holds the lock, so a
+  Source's request waits for it, and a Source's request in flight (e.g. an album upload) delays
+  an Admin call by its duration. `_find_forward` (comments mode) polls getUpdates in the Source's
+  thread with the lock held for up to 5 s a time.
 """
 
 from __future__ import annotations
@@ -37,7 +61,12 @@ class TelegramHub:
         store: PostStore,
         sources: Iterable[str],
     ) -> None:
-        self._lock = threading.Lock()
+        self._cond = threading.Condition(threading.Lock())
+        self._held = False  # the lock is taken (guarded by `_cond`)
+        self._holder: int | None = None  # thread id of the holder
+        self._turn_held = False  # a Source call is under way (it may have let go of the lock)
+        self._admin_waiting = 0  # Admin-chat calls waiting for the lock: Sources let them pass
+        self._sleep_real = sleep
         self._downloads: dict[str, Callable[[str], bytes]] = {}
         self._active: str | None = None  # the Source whose call holds the lock
         self._username: str | None = None
@@ -46,7 +75,7 @@ class TelegramHub:
         self._updates: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
         # The Poster (and its PostStore connection) is only ever used with `_lock` held.
         self._poster = Poster(
-            http, token, sleep, clock, store, download=self._download,
+            http, token, self._sleep, clock, store, download=self._download,
             on_hearted=self._on_hearted, on_update=self._updates.put,
         )
 
@@ -172,20 +201,75 @@ class TelegramHub:
             self._hearts[source][:0] = hearts
 
     # ---- internals ---------------------------------------------------------------------------
+    def _acquire(self, source: str | None) -> None:
+        with self._cond:
+            if source is None:
+                self._admin_waiting += 1
+                try:
+                    while self._held:
+                        self._cond.wait()
+                finally:
+                    self._admin_waiting -= 1
+            else:
+                while self._held or self._admin_waiting:
+                    self._cond.wait()
+            self._held = True
+            self._holder = threading.get_ident()
+            self._active = source
+
+    def _release(self) -> None:
+        with self._cond:
+            self._held = False
+            self._holder = None
+            self._active = None
+            self._cond.notify_all()
+
     @contextmanager
     def _exclusive(self, source: str | None = None) -> Iterator[None]:
-        with self._lock:
-            self._active = source
+        if source is not None:  # a Source's turn lasts the whole call, gaps included
+            with self._cond:
+                while self._turn_held:
+                    self._cond.wait()
+                self._turn_held = True
+        try:
+            self._acquire(source)
             try:
                 yield
             finally:
-                self._active = None
+                self._release()
+        finally:
+            if source is not None:
+                with self._cond:
+                    self._turn_held = False
+                    self._cond.notify_all()
+
+    @contextmanager
+    def _unlocked(self) -> Iterator[None]:
+        """Inside a call: give the lock up for a wait or a download and take it again after,
+        with the same priority and as the same Source. Nothing may touch the Poster or the
+        PostStore in between."""
+        if self._holder != threading.get_ident():
+            yield
+            return
+        source = self._active
+        self._release()
+        try:
+            yield
+        finally:
+            self._acquire(source)
+
+    def _sleep(self, seconds: float) -> None:
+        with self._unlocked():
+            self._sleep_real(seconds)
 
     def _download(self, url: str) -> bytes:
         # called by the Poster, inside a call of `_active`: photos come through that Source's
-        # own client
-        assert self._active is not None, "photo download outside a Source's call"
-        return self._downloads[self._active](url)
+        # own client, outside the lock (a slow site must not hold up the Admin chat)
+        source = self._active
+        assert source is not None, "photo download outside a Source's call"
+        download = self._downloads[source]
+        with self._unlocked():
+            return download(url)
 
     def _on_hearted(self, key: PostKey, hearted: bool) -> None:
         with self._hearts_lock:

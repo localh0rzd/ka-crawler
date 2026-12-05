@@ -26,7 +26,11 @@ class SourceContext:
     one bot and paced together. `db_path` is the shared state file: a Source opens its own
     SQLite connection to it (WAL) in the thread that uses it. `clock` / `sleep` /
     `should_stop` are the Orchestrator's, so tests and shutdown reach every Source alike
-    (`sleep` returns early on stop).
+    (`sleep` returns early on stop). `should_stop` is true at shutdown and also while a change
+    (a new section, a `Change`, a switch-off) waits for this Source: a cycle checks it at its
+    checkpoints (between searches / items, never mid-send), stops there and leaves what is not
+    done pending, so the change is applied before the next cycle starts. `stop_reason` says
+    which of the two it is, in words for the user.
     """
 
     db_path: Path
@@ -34,6 +38,7 @@ class SourceContext:
     clock: Callable[[], float]
     sleep: Callable[[float], None]
     should_stop: Callable[[], bool]
+    stop_reason: Callable[[], str] = lambda: "shutting down"
 
 
 @dataclass(frozen=True)
@@ -112,8 +117,9 @@ class SourceControl(Protocol):
     def changed(self, source: str, *changes: Change) -> None:
         """The enabled flag, settings or Watches of `source` changed in the store (write them
         first). The Orchestrator starts the Source if it should run now and does not, stops it
-        after its current cycle if it should not, and otherwise hands the new section and
-        `changes` to its session between two cycles."""
+        if it should not, and otherwise hands the new section and `changes` to its session
+        between two cycles. A cycle that is running stops early for it (at the next checkpoint
+        of `SourceContext.should_stop`), so it does not go on with the old settings."""
         ...
 
     def chats_changed(self) -> None:
@@ -166,7 +172,8 @@ class SourceSession(Protocol):
         ...
 
     def apply_changes(self, section: Mapping[str, Any], changes: Sequence[Change]) -> None:
-        """Between two cycles, never inside one: the Source's section in the store changed
+        """Between two cycles, never inside one (a running cycle is stopped early for it, see
+        `SourceContext.should_stop`): the Source's section in the store changed
         (`section`, in the layout of the config: settings and the Watch list; the Source is
         enabled). Replace the Watches and settings you work with, then carry out `changes`, in
         order. A `ConfigError` keeps the old configuration (the Orchestrator reports it); any
@@ -176,7 +183,9 @@ class SourceSession(Protocol):
     def poll(self) -> None:
         """Run the work that is due: read the site, match, send Posts. Never talks to Telegram
         except through `SourceContext.telegram`. May raise; the Orchestrator restarts the
-        Source after a pause."""
+        Source after a pause. It checks `SourceContext.should_stop` at its checkpoints and
+        returns early; what it did not finish stays pending (an unfinished first run is not
+        seeded) and `due_at` stays due, so the next cycle continues."""
         ...
 
     def recheck(self) -> None:

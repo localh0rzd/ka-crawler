@@ -100,24 +100,40 @@ class AdminContext:
     prompts: Prompts = field(default_factory=Prompts)  # the Dispatcher's pending prompts
     prompt: Prompt | None = None  # set while a reply is being handled: the prompt it answers
     reply_id: int | None = None  # the user's reply message, while one is being handled
+    screen: str | None = None  # the Menu screen this press or command shows (see `show`)
     answered: bool = field(default=False, init=False)
 
     def say(
-        self, text: str, *, html_text: bool = False, buttons: Sequence[Sequence[Button]] = ()
-    ) -> None:
-        """Send one message. `html_text`: `text` is Telegram HTML (escape with `html.escape`)."""
-        self.hub.send_message(
+        self, text: str, *, html_text: bool = False, buttons: Sequence[Sequence[Button]] = (),
+        screen: str | None = None
+    ) -> int | None:
+        """Send one message (its id). `html_text`: `text` is Telegram HTML (escape with
+        `html.escape`); `screen` names the Menu screen it shows, for prompts asked from it."""
+        message_id = self.hub.send_message(
             self.chat_id, text, parse_mode="HTML" if html_text else None,
             reply_markup=keyboard(buttons) if buttons else None,
         )
+        if message_id is not None and screen is not None:
+            self.prompts.shown(message_id, screen)
+        return message_id
 
     def show(self, text: str, buttons: Sequence[Sequence[Button]] = ()) -> None:
         """Show a Menu screen: edit the message of the pressed button in place (a new message
-        when there is none, or it is gone)."""
+        when there is none, or it is gone).
+
+        This is the one place that notices the user leaving a Menu screen: a prompt asked from
+        a message that now shows another `self.screen` is deleted, and a new Menu message (a
+        command) deletes every pending prompt, so no stale question waits for an answer."""
         if self.message_id is not None and self.hub.edit_message_text(
                 self.chat_id, self.message_id, text, reply_markup=keyboard(buttons)):
+            self._delete_prompts(self.prompts.shown(self.message_id, self.screen))
             return
-        self.say(text, buttons=buttons)
+        self.cancel_prompts()
+        self.say(text, buttons=buttons, screen=self.screen)
+
+    def _delete_prompts(self, gone: Sequence[Prompt]) -> None:
+        for prompt in gone:
+            self.delete(prompt.message_id)
 
     def ask(
         self, text: str, on_reply: Callable[[AdminContext, str], None], *,
@@ -125,16 +141,22 @@ class AdminContext:
     ) -> None:
         """Send a prompt and remember it: the user's reply to it calls `on_reply(ctx, text)`.
         `buttons` come above [Cancel]; `card_id` (the pressed message by default) is the Menu
-        message that is replaced when the prompt is answered."""
+        message that is replaced when the prompt is answered; a card has one prompt at a time,
+        so asking again from it deletes the older one."""
+        card = card_id if card_id is not None else self.message_id
+        if card is not None:
+            self._delete_prompts(self.prompts.drop_card(card))
         rows = [*buttons, [("Cancel", encode_callback(PROMPT_CANCEL))]]
         message_id = self.hub.send_message(self.chat_id, text, reply_markup=keyboard(rows))
         if message_id is not None:
-            self.prompts.add(message_id, on_reply, card_id if card_id is not None else self.message_id)
+            self.prompts.add(message_id, on_reply, card)
 
     def delete(self, message_id: int | None) -> None:
         """Delete a message of the Admin chat, best effort."""
         if message_id is not None:
             self.hub.delete_message(self.chat_id, message_id)
+            for prompt in self.prompts.drop_card(message_id):  # its prompts have no card left
+                self.hub.delete_message(self.chat_id, prompt.message_id)
 
     def cancel_prompts(self) -> int:
         """Drop every pending prompt (and delete the prompt messages); how many there were."""

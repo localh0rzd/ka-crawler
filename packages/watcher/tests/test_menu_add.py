@@ -210,6 +210,7 @@ def test_a_paused_watch_that_was_seeded_shows_resume_not_start(tg: FakeTelegram,
 def test_a_watch_waiting_for_a_silent_reseed_resumes_without_asking(tg: FakeTelegram, db: Path):
     pause(db, "mydealz", "tv")
     with closing(MdStore(db)) as md:
+        md.mark_seeded("tv")
         md.reseed("tv")  # seeded before, a change made it seed again, silently
     with running(tg, db):
         card = paused_watch_card(tg, "mydealz", "tv")

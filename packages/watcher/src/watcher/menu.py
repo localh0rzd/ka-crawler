@@ -25,7 +25,7 @@ Extending it (later tickets add field buttons, prompts, screens):
     def _(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Done: ...
 
 Toggles and choices are declared per Source (`ToggleField`, `MultiField` in `sources.py`) and need no
-code here; a `watch_screen` handler may raise `Refused` to answer with a toast and leave the screen.
+code here; a `watch_screen` or `watch_action` handler may raise `Refused`, or let a `ConfigError` of `save_watch` rise, to answer with a toast and leave the screen.
 
 Replies (spec 4, 6): `Ask.text` names the field and its current value; `Ask.apply(ctx, view,
 reply)` returns `Done(note)` (saved: the prompt, the old card and the reply are deleted and the
@@ -228,7 +228,7 @@ class Menu:
                 view = self._read(ctx, args)
                 try:
                     screen = handler(ctx, view, args[2:]) if view else _stale(ctx)
-                except Refused as exc:  # a toast; the screen stays as it is
+                except (Refused, ConfigError) as exc:  # a toast; the screen stays, nothing saved
                     ctx.answer(str(exc))
                     return
                 ctx.show(*_unpack(screen))
@@ -249,7 +249,11 @@ class Menu:
                 if view is None:
                     ctx.show(*_unpack(_stale(ctx)))
                     return
-                note = handler(ctx, view, args[2:])
+                try:
+                    note = handler(ctx, view, args[2:])
+                except (Refused, ConfigError) as exc:  # a toast; the card stays, nothing saved
+                    ctx.answer(str(exc))
+                    return
                 ctx.show(*_unpack(self.card(ctx, view.source, view.name, note)))
             self._actions[name] = run
             return handler
@@ -287,7 +291,7 @@ class Menu:
                     return
                 try:
                     ask = handler(ctx, view, args[2:])
-                except Refused as exc:
+                except (Refused, ConfigError) as exc:
                     ctx.answer(str(exc))
                     return
                 self._ask(ctx, view.source, view.name, ask, ctx.message_id)
@@ -400,7 +404,7 @@ class Menu:
             return
         try:
             action(ctx, args[1:])
-        except Refused as exc:  # a toast; the screen stays as it is
+        except (Refused, ConfigError) as exc:  # a toast; the screen stays as it is
             ctx.answer(str(exc))
 
 
@@ -629,12 +633,9 @@ def _terms_screen(view: WatchView, field: TermField, note: str = "") -> Screen:
 def _save_terms(ctx: AdminContext, view: WatchView, field: TermField, terms: list[str],
                 lead: str, *, cleared: bool = False) -> str:
     """Store the list (empty removes the key and its empty blocks); the note for the screen.
-    A ConfigError (e.g. a term both included and excluded) becomes a Refused: nothing saved."""
+    A ConfigError (e.g. a term both included and excluded) leaves nothing saved."""
     new = with_value(view.watch, field.path, terms or None)
-    try:
-        note = _save(ctx, view, new, field.label, cleared=cleared)
-    except ConfigError as exc:
-        raise Refused(str(exc)) from None
+    note = _save(ctx, view, new, field.label, cleared=cleared)
     return f"{lead} {note}" if lead and not note.endswith("nothing changed.") else note
 
 
@@ -653,6 +654,17 @@ def _save(ctx: AdminContext, view: WatchView, new: Mapping[str, Any], label: str
 
 
 # ---- adding a Watch -----------------------------------------------------------------------------
+def _check_name(ctx: AdminContext, source: str, name: str) -> None:
+    """Let the Source's parser judge the name now (with placeholders for the fields that are asked
+    for later), so a bad name is asked again at once, not after the last field. ConfigError."""
+    spec = SOURCES[source]
+    probe: dict[str, Any] = {"name": name}
+    for field in spec.value_fields:
+        if field.code in spec.new_fields:
+            probe = with_value(probe, field.path, 1 if field.kind == "number" else "x")
+    ctx.control.check_section(source, {spec.watch_key: [probe]})
+
+
 def _ask_new(
     menu: Menu, ctx: AdminContext, source: str, card_id: int | None, name: str | None,
     todo: Sequence[ValueField], values: Mapping[str, str | int | float], error: str = "",
@@ -679,6 +691,7 @@ def _ask_new(
                     raise Refused("A name cannot be empty.")
                 if any(w["name"] == new_name for w in reply.store.watches(source)):
                     raise Refused(f"there is already a Watch '{new_name}' in {title}.")
+                _check_name(reply, source, new_name)
             else:
                 got[todo[0].code] = _parse_value(todo[0], answer)
                 rest = todo[1:]
@@ -878,11 +891,7 @@ def _finish_place(menu: Menu, ctx: AdminContext, view: WatchView, place: Place, 
     pressed message (the suggestions or radius buttons) and the old card."""
     field = _location_spec(view.source)
     assert isinstance(radius, int)
-    try:
-        note = _save(ctx, view, _with_place(view.watch, field, place, radius), "Location")
-    except ConfigError as exc:  # e.g. the place is gone, or Kleinanzeigen blocks
-        ctx.answer(str(exc))
-        return
+    note = _save(ctx, view, _with_place(view.watch, field, place, radius), "Location")
     menu._finish(ctx, view.source, view.name, f"Location is now {place.label}, {radius} km. {note}",  # noqa: SLF001
                  ctx.message_id, card_id)
 
@@ -916,11 +925,8 @@ def _category_label(tree: Mapping[int, CategoryNode] | None, cid: int) -> str:
 
 
 def _category_tree(menu: Menu, ctx: AdminContext, source: str) -> dict[int, CategoryNode]:
-    """The tree for a button press; a failed lookup is a toast and nothing changes."""
-    try:
-        return menu.tree(ctx, source)
-    except ConfigError as exc:
-        raise Refused(str(exc)) from None
+    """The tree for a button press; a failed lookup (ConfigError) is a toast, nothing changes."""
+    return menu.tree(ctx, source)
 
 
 def _short(text: str) -> str:
@@ -1060,11 +1066,7 @@ def register(d: Dispatcher) -> Menu:
             note = f"{field.label} is not set; nothing changed."
         else:
             del current[field.key]
-            try:
-                note = f"{field.label} cleared; " + save_settings(ctx, spec.name, current)
-            except ConfigError as exc:
-                ctx.answer(str(exc))
-                return
+            note = f"{field.label} cleared; " + save_settings(ctx, spec.name, current)
         _finish_settings(ctx, spec, note, ctx.message_id, prompt.card_id if prompt else None)
 
     @menu.action("chats")
@@ -1312,10 +1314,7 @@ def register(d: Dispatcher) -> Menu:
         label = _category_label(tree, cid)
         if cid in ids:
             return _categories_screen(menu, ctx, view, f"{label} is already there.")
-        try:
-            note = _save_categories(ctx, view, kind, [*ids, cid], f"{word} {label}.")
-        except ConfigError as exc:
-            raise Refused(str(exc)) from None
+        note = _save_categories(ctx, view, kind, [*ids, cid], f"{word} {label}.")
         return _categories_screen(menu, ctx, _reread(ctx, view), note)
 
     @menu.watch_screen(CATS_DEL)
@@ -1326,11 +1325,8 @@ def register(d: Dispatcher) -> Menu:
         cid = int(args[1]) if len(args) > 1 and args[1].isdigit() else -1
         if cid not in ids:  # the list changed since the screen was drawn
             return _categories_screen(menu, ctx, view, "That category is already gone.")
-        try:
-            note = _save_categories(ctx, view, kind, [i for i in ids if i != cid],
-                                    f"Removed {cid}.")
-        except ConfigError as exc:
-            raise Refused(str(exc)) from None
+        note = _save_categories(ctx, view, kind, [i for i in ids if i != cid],
+                                f"Removed {cid}.")
         return _categories_screen(menu, ctx, _reread(ctx, view), note)
 
     @menu.watch_prompt(CATS_ADD)

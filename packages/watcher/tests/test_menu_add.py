@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from ka_crawler.store import Store as KaStore
 from md_crawler.store import Store as MdStore
+from watchconfig import ConfigError
 from tgpost.testing import FakeTelegram, TgRequest
 
 from watcher.adminchat import watch_token
@@ -243,3 +244,24 @@ def test_changing_a_fetch_key_of_a_watch_that_never_ran_keeps_start_and_reseeds_
     assert not any(isinstance(c, Reseed) for _, changes in src.applied for c in changes)
     with closing(KaStore(db)) as ka:
         assert ka._db.execute("SELECT count(*) FROM ka_quiet").fetchone()[0] == 0  # noqa: SLF001
+
+
+class PickySources(Sources):
+    """The parser of these Sources dislikes the name 'bad'."""
+
+    def __call__(self, name: str, section: Any) -> Any:
+        for key in ("searches", "watches"):
+            if any(w.get("name") == "bad" for w in section.get(key, [])):
+                raise ConfigError("Watch 'bad': that name is not allowed")
+        return super().__call__(name, section)
+
+
+def test_a_name_the_parser_refuses_is_asked_again_at_the_name_step(tg: FakeTelegram, db: Path):
+    with Running([], tg, db, source_builder=PickySources()):
+        first = choose_source(tg, "Kleinanzeigen")
+        tg.message(ADMIN, "bad", reply_to=prompt_id(first))
+        wait_until(lambda: len(sent(tg)) == 2)
+    retry = sent(tg)[1]
+    assert retry.text.startswith("Not added: Watch 'bad': that name is not allowed")
+    assert "name for the new Kleinanzeigen Watch" in retry.text  # the name again, not the term
+    assert "bad" not in names(db, "kleinanzeigen")

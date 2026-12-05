@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from watchconfig import ConfigError
 from tgpost.testing import FakeTelegram, TgRequest
 
 from watcher.adminchat import watch_token
@@ -171,3 +172,31 @@ def test_the_kleinanzeigen_card_has_no_types_button(tg: FakeTelegram, db: Path):
         shown = open_card(tg, "kleinanzeigen", "bare")
     assert "Types ▸" not in labels(shown)
     assert watch_token("bare")
+
+
+@pytest.mark.parametrize(("source", "name", "path"), [
+    ("kleinanzeigen", "Rennrad", ["✅ Private only"]),             # a toggle
+    ("kleinanzeigen", "Rennrad", ["Radius", "50 km"]),                # a radius button
+    ("mydealz", "tv", ["Types ▸", "⬜ Voucher"]),                  # a multi-select
+    ("mydealz", "tv", ["Types ▸", "Default"]),                     # its Default
+])
+def test_a_refusal_of_the_source_check_is_a_toast_and_saves_nothing(
+    tg: FakeTelegram, db: Path, source: str, name: str, path: list[str]
+):
+    src = FakeSource(source)
+    before = stored(db, source, name)
+    with running(tg, db, src):
+        shown = open_card(tg, source, name)
+        for label in path[:-1]:
+            shown = press_button(tg, shown, label)
+        src.check_error = ConfigError("Kleinanzeigen is backing off; try again later")
+        count = len(edits(tg))
+        tg.press(ADMIN, data_of(shown, path[-1]), query_id="boom", message_id=CARD_ID)
+        wait_until(lambda: any(
+            (r.json or {}).get("callback_query_id") == "boom"
+            for r in by_method(tg, "answerCallbackQuery")))
+    [toast] = [r for r in by_method(tg, "answerCallbackQuery")
+               if (r.json or {}).get("callback_query_id") == "boom"]
+    assert toast.json and toast.json["text"] == "Kleinanzeigen is backing off; try again later"
+    assert len(edits(tg)) == count and stored(db, source, name) == before
+    assert not by_method(tg, "sendMessage")

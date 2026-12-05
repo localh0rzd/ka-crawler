@@ -23,7 +23,7 @@ from tgpost import (
 from watchconfig import ConfigError
 
 from .adminchat import Dispatcher
-from .chatreport import ChatReporter, make_inspector
+from .chatreport import ChatReporter, make_inspector, make_lookup
 from .commands import build_dispatcher
 from .hub import TelegramHub
 from .listener import AdminListener
@@ -158,7 +158,8 @@ class Orchestrator:
                 poll_timeout=self._listen_poll, gap=self._listen_gap,
                 error_pause=self._error_pause, control=self, codes=self._codes,
                 reporter=ChatReporter(
-                    hub, make_inspector(self._token, self._http, self._sleep)),
+                    hub, make_inspector(self._token, self._http, self._sleep),
+                    make_lookup(self._token, self._http, self._sleep)),
             )
             listener_thread = threading.Thread(target=listener.run, name="admin-listener")
             listener_thread.start()

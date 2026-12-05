@@ -138,7 +138,7 @@ class FakeTelegram:
 
     def add_channel(
         self, channel_id: int, discussion_id: int, *, title: str | None = None,
-        discussion_title: str | None = None,
+        discussion_title: str | None = None, username: str | None = None,
     ) -> None:
         self.channels[channel_id] = discussion_id
         self.chats[channel_id] = {
@@ -147,6 +147,8 @@ class FakeTelegram:
         self.chats[discussion_id] = {"id": discussion_id, "type": "supergroup"}
         if title is not None:
             self.chats[channel_id]["title"] = title
+        if username is not None:
+            self.chats[channel_id]["username"] = username
         if discussion_title is not None:
             self.chats[discussion_id]["title"] = discussion_title
 
@@ -193,11 +195,14 @@ class FakeTelegram:
     def message(
         self, chat: int, text: str, *, user: int = 7, document: str | None = None,
         chat_type: str | None = None, title: str | None = None, first_name: str | None = None,
+        forward_channel: int | None = None,
     ) -> None:
         """A user writes `text` into `chat` (an ordinary `message` update). `document` is the
         file id of an attached file (see `send_file`); `text` then is its caption. `chat_type`
         defaults to a private chat for a positive id, a supergroup for a negative one. `title`
-        (groups) or `first_name` (private chats) is how Telegram names the chat."""
+        (groups) or `first_name` (private chats) is how Telegram names the chat.
+        `forward_channel`: the message is a post forwarded from that channel (`forward_origin`
+        of type "channel", as the current Bot API has it)."""
         kind = chat_type or ("private" if chat > 0 else "supergroup")
         chat_info: dict[str, Any] = {"id": chat, "type": kind}
         if title is not None:
@@ -208,6 +213,11 @@ class FakeTelegram:
             "message_id": 9000 + self._update_id, "chat": chat_info,
             "from": {"id": user}, "text": text,
         }
+        if forward_channel is not None:
+            origin = {k: v for k, v in self.chats.get(forward_channel, {}).items()
+                      if k != "linked_chat_id"} or {"id": forward_channel, "type": "channel"}
+            msg["forward_origin"] = {"type": "channel", "chat": origin, "message_id": 1,
+                                     "date": 1700000000}
         if document is not None:
             msg["document"] = {"file_id": document, "file_name": self.file_names.get(document)}
             msg["caption"] = msg.pop("text")
@@ -332,6 +342,12 @@ class FakeTelegram:
             if chat_id in self.chat_errors:
                 code, text = self.chat_errors[chat_id]
                 return httpx.Response(code, json={"ok": False, "description": text})
+            if isinstance(chat_id, str) and chat_id.startswith("@"):  # a public chat by name
+                chat_id = next((c for c, info in self.chats.items() if str(
+                    info.get("username", "")).lower() == chat_id[1:].lower()), chat_id)
+                if isinstance(chat_id, str):
+                    return httpx.Response(400, json={
+                        "ok": False, "description": "Bad Request: chat not found"})
             chat = self.chats.get(chat_id, {"id": chat_id, "type": "private"})
             return httpx.Response(200, json={"ok": True, "result": chat})
         self.tg.append(rec)

@@ -41,6 +41,24 @@ def build_dispatcher() -> Dispatcher:
 
     d.command("start", "")(_help)  # what Telegram sends when a chat with the bot is opened
 
+    @d.command("addchat", "how to add the bot to a channel or group")
+    def _addchat(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
+        bot = ctx.hub.bot_username()
+        rights = "post_messages+edit_messages+delete_messages"
+        ctx.say(
+            "To post into a channel or group:\n\n"
+            "1. Add the bot to the channel as an administrator (Post messages is required; "
+            "Edit messages and Delete messages let it update and remove its Posts):\n"
+            f"https://t.me/{bot}?startchannel&admin={rights}\n\n"
+            "2. If the channel has a linked discussion group, add the bot there too (as "
+            "an administrator, so it sees the forwarded posts):\n"
+            f"https://t.me/{bot}?startgroup\n\n"
+            "A report of what the bot can do there follows here automatically, with buttons "
+            "to use the chat as the default chat.\n\n"
+            "If no report comes, or to look at a chat again: send its @username here, or "
+            "forward one of its posts (for a private channel). The bot then checks it and "
+            "sends the same report.")
+
     @d.command("list", "the Watches of every Source, with a button to show each")
     def _list(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
         sections = ctx.store.all_sections()

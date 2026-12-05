@@ -406,3 +406,100 @@ def test_the_known_chats_table_is_added_to_an_older_state_file(tmp_path: Path):
     con.close()
     with WatchStore(path) as store:
         assert store.known_chats() == []
+
+
+# ---- /addchat: the guide and the @username / forwarded post fallback ---------------------------
+def test_addchat_explains_the_steps_with_deep_links_to_the_bot(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        tg.message(ADMIN, "/addchat")
+        wait_until(lambda: bool(texts(tg)))
+    [text] = texts(tg)
+    assert "https://t.me/ka_test_bot?startchannel&admin=post_messages+edit_messages+delete_messages" \
+        in text
+    assert "https://t.me/ka_test_bot?startgroup" in text
+    assert "discussion group" in text and "report" in text.lower()
+    assert "@username" in text and "forward" in text.lower()  # the fallback is explained
+
+
+def test_help_lists_addchat(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        tg.message(ADMIN, "/help")
+        wait_until(lambda: bool(texts(tg)))
+    assert "/addchat" in texts(tg)[0]
+
+
+def test_a_username_in_the_admin_chat_produces_the_same_report(tg: FakeTelegram, db: Path):
+    tg.chats[CH]["username"] = "newsflash"
+    with Running([], tg, db):
+        tg.message(ADMIN, "@NewsFlash")
+        wait_until(lambda: bool(texts(tg)))
+    [report] = by_method(tg, "sendMessage")
+    assert report.chat_id == ADMIN
+    assert 'Channel "News"' in report.text and f"(id {CH})" in report.text
+    assert "Bot: administrator" in report.text and "Ready" in report.text
+    assert [label for label, _ in buttons(report)] == ["Use as default chat", "Remember", "Ignore"]
+    chat = known(db, CH)
+    assert chat is not None and chat.usable and chat.report_message_id == 501
+    assert any(q.method == "getChat" and q.json == {"chat_id": "@NewsFlash"} for q in tg.queries)
+
+
+def test_a_forwarded_channel_post_produces_the_report_with_what_to_fix(
+    tg: FakeTelegram, db: Path
+):
+    tg.members[CH] = {"status": "left"}  # the bot was never added: the report says so
+    with Running([], tg, db):
+        tg.message(ADMIN, "A post text", forward_channel=CH)
+        wait_until(lambda: bool(texts(tg)))
+    [report] = by_method(tg, "sendMessage")
+    assert 'Channel "News"' in report.text and "Not usable yet" in report.text
+    assert "Bot: left" in report.text and "Post messages right" in report.text
+    assert [label for label, _ in buttons(report)] == ["Ignore"]
+    assert known(db, CH) is not None
+
+
+def test_a_forwarded_post_of_a_known_chat_edits_its_report_and_buttons_work(
+    tg: FakeTelegram, db: Path
+):
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.message(ADMIN, "", forward_channel=CH)
+        wait_until(lambda: bool(edits(tg)))
+        tg.press(ADMIN, encode_callback("chatdef", str(CH)), message_id=501)
+        wait_until(lambda: len(edits(tg)) >= 2)
+    assert len(texts(tg)) == 1
+    with WatchStore(db) as store:
+        assert store.chat_settings()["default_chat_id"] == CH
+
+
+def test_an_unknown_username_gets_a_clear_error(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        tg.message(ADMIN, "@nosuchchannel")
+        wait_until(lambda: bool(texts(tg)))
+    [text] = texts(tg)
+    assert "@nosuchchannel" in text and "chat not found" in text
+    assert "forward" in text.lower()  # private channels have no @username
+    assert not by_method(tg, "getChatMember")
+
+
+def test_a_username_of_a_person_or_the_admin_chat_is_refused(tg: FakeTelegram, db: Path):
+    tg.chats[321] = {"id": 321, "type": "private", "first_name": "Ann", "username": "ann_x"}
+    tg.chats[ADMIN] = {"id": ADMIN, "type": "supergroup", "username": "adminplace"}
+    with Running([], tg, db):
+        tg.message(ADMIN, "@ann_x")
+        wait_until(lambda: len(texts(tg)) == 1)
+        tg.message(ADMIN, "@adminplace")
+        wait_until(lambda: len(texts(tg)) == 2)
+    assert "only channels and groups" in texts(tg)[0]
+    assert "this chat" in texts(tg)[1]
+    assert known(db, 321) is None and known(db, ADMIN) is None
+
+
+def test_ordinary_talk_and_other_chats_do_not_trigger_the_fallback(tg: FakeTelegram, db: Path):
+    tg.chats[CH]["username"] = "newsflash"
+    with Running([], tg, db):
+        tg.message(ADMIN, "see @newsflash for news")
+        tg.message(555, "@newsflash")
+        settle(tg)
+    assert not by_method(tg, "sendMessage") or all(
+        "ka_test_bot" not in t and "News" not in t for t in texts(tg))
+    assert known(db, CH) is None

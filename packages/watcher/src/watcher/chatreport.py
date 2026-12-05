@@ -28,6 +28,8 @@ log = logging.getLogger(__name__)
 REPORTED_KINDS = frozenset({"channel", "group", "supergroup"})
 GONE = frozenset({"left", "kicked"})
 Inspector = Callable[[int], ChatCheck]
+Lookup = Callable[[int | str], Mapping[str, Any]]  # getChat of an id or a `@name`
+USERNAME = re.compile(r"@[A-Za-z][A-Za-z0-9_]{3,31}")
 
 
 def numeric_chat_id(value: int | str | None) -> int | None:
@@ -53,6 +55,34 @@ def make_inspector(
         return inspect_chat(call, chat_id, bot.bot_id, bot.can_read_all_group_messages)
 
     return inspect
+
+
+def make_lookup(token: str, http: httpx.Client, sleep: Callable[[float], None]) -> Lookup:
+    """A function that resolves a chat id or `@name` with `getChat` (a TelegramError if
+    Telegram refuses)."""
+    call = make_call(token, http, sleep)
+
+    def lookup(target: int | str) -> Mapping[str, Any]:
+        chat = call("getChat", chat_id=target)
+        if not isinstance(chat, dict):
+            raise TelegramError("getChat: malformed response from Telegram")
+        return chat
+
+    return lookup
+
+
+def pasted_chat(message: Mapping[str, Any]) -> int | str | None:
+    """The chat a message in the Admin chat points at: the channel of a forwarded channel post
+    (`forward_origin`), else the `@username` that is the whole text; None for anything else."""
+    origin = message.get("forward_origin")
+    if isinstance(origin, Mapping):
+        chat = origin.get("chat")
+        chat_id = chat.get("id") if isinstance(chat, Mapping) else None
+        if origin.get("type") == "channel" and numeric_chat_id(chat_id) is not None:
+            return numeric_chat_id(chat_id)
+        return None
+    text = str(message.get("text") or "").strip()
+    return text if USERNAME.fullmatch(text) else None
 
 
 @dataclass(frozen=True)
@@ -166,8 +196,45 @@ def _warning(known: KnownChat, users: Users, changed: ChatCheck | None = None) -
 class ChatReporter:
     """Turns `my_chat_member` updates into reports and warnings in the Admin chat."""
 
-    def __init__(self, hub: TelegramHub, inspect: Inspector) -> None:
-        self._hub, self._inspect = hub, inspect
+    def __init__(
+        self, hub: TelegramHub, inspect: Inspector, lookup: Lookup | None = None
+    ) -> None:
+        self._hub, self._inspect, self._lookup = hub, inspect, lookup
+
+    def report_pasted(self, store: WatchStore, admin: int, target: int | str) -> None:
+        """The `@username` or forwarded channel post an admin pasted: resolve it with getChat
+        and show the report of 04 (checked now, the existing report edited in place). A chat
+        that cannot be resolved or is not a channel or group is answered with why."""
+        name = target if isinstance(target, str) else "that chat"
+        try:
+            if self._lookup is None:
+                raise TelegramError("resolving chats is not available")
+            chat = self._lookup(target)
+        except TelegramError as exc:
+            detail = getattr(exc, "description", "") or str(exc)
+            self._tell(admin, f"I can't find {name}: {detail}. Check the spelling. A private "
+                       "channel has no @username: forward one of its posts here instead.")
+            return
+        chat_id, kind = chat.get("id"), chat.get("type")
+        if kind not in REPORTED_KINDS or not isinstance(chat_id, int):
+            self._tell(admin, f"{name} is not a channel or group (it is a {kind}): only "
+                       "channels and groups can be posting targets.")
+            return
+        if chat_id == admin:
+            self._tell(admin, "That is this chat, the Admin chat. Name a channel or group.")
+            return
+        title = str(chat.get("title") or chat.get("username") or chat_id)
+        result = self._check(chat_id, str(kind), title)
+        store.save_known_chat(chat_id, result)
+        known = store.known_chat(chat_id)
+        assert known is not None
+        self._publish(store, admin, known, gone=False)
+
+    def _tell(self, admin: int, text: str) -> None:
+        try:
+            self._hub.send_message(admin, text)
+        except TelegramError as exc:
+            log.error("could not answer the Admin chat: %s (%s)", text, exc)
 
     def on_my_chat_member(
         self, store: WatchStore, admin: int | None, event: Mapping[str, Any]
@@ -225,11 +292,14 @@ class ChatReporter:
             shown = known or KnownChat(chat_id, result)
             self._warn(admin, _warning(shown, users, changed))
 
-    def _publish(self, store: WatchStore, admin: int, known: KnownChat) -> None:
-        """Send the report, or edit it in place when it is already in the Admin chat."""
+    def _publish(
+        self, store: WatchStore, admin: int, known: KnownChat, *, gone: bool | None = None
+    ) -> None:
+        """Send the report, or edit it in place when it is already in the Admin chat.
+        `gone`: the bot left the chat (default: the stored status says so)."""
         default = numeric_chat_id(store.chat_settings().get("default_chat_id"))
         text, rows = render(known, is_default=default == known.chat_id,
-                            gone=known.check.status in GONE)
+                            gone=known.check.status in GONE if gone is None else gone)
         send_or_edit(self._hub, store, admin, known, text, rows)
 
     def _warn(self, admin: int, text: str) -> None:

@@ -217,6 +217,8 @@ Limits: album ≤ 10 photos, caption ≤ 1024 chars, text message ≤ 4096 chars
 
 `tgpost/check.py` holds one rights check, `inspect_chat`, returning a `ChatCheck` (status, rights, linked group, list of problems). The startup check and the Admin chat report both use it. The listener asks for `my_chat_member` in `allowed_updates` (one identical list for every getUpdates call) and hands those updates to `watcher/chatreport.py`, which checks the chat, stores it in `known_chats`, and sends or edits (`editMessageText`) the report in the Admin chat. Buttons: use as default (`default_chat_id` setting), remember, ignore (confirm, `leaveChat`, forget). If a chat in use by a Watch or as the default becomes unusable, the Admin chat gets a warning naming the Watches; nothing is paused.
 
+`/addchat` replies with the guide (deep links built from the bot's username). A message in the Admin chat that is a bare `@username`, or a forwarded channel post (`forward_origin` of type `channel`; not the deprecated `forward_from_chat`), is resolved with `getChat` and goes through the same check, storage and report as a `my_chat_member` update (`ChatReporter.report_pasted`), so it works also when no update arrived.
+
 ## Failure handling
 
 - HTTP 403/429 or a captcha/challenge page → treat as blocked, exponential backoff.

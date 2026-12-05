@@ -17,7 +17,7 @@ from typing import Any
 from tgpost import TelegramError
 
 from .adminchat import AdminContext, Dispatcher
-from .chatreport import ChatReporter, numeric_chat_id
+from .chatreport import ChatReporter, numeric_chat_id, pasted_chat
 from .hub import TelegramHub
 from .setupcode import SetupCodes
 from .source import SourceControl
@@ -118,7 +118,11 @@ class AdminListener:
                 self._dispatcher.handle_callback(ctx, str(query.get("data") or ""))
             else:
                 assert message is not None
-                self._dispatcher.handle_message(ctx, message)
+                pasted = pasted_chat(message) if self._reporter is not None else None
+                if pasted is not None and self._reporter is not None:
+                    self._reporter.report_pasted(store, self._admin, pasted)
+                else:
+                    self._dispatcher.handle_message(ctx, message)
         except TelegramError as exc:
             log.warning("could not answer in the Admin chat: %s", exc)
         except Exception:  # noqa: BLE001 - a bug in one command must not end the listener

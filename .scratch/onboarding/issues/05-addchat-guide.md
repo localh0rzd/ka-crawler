@@ -4,8 +4,8 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: `/addchat` text contains working deep links with the bot's username; `@username` and a forwarded channel post produce the report; an unknown username gives a clear error
-- [ ] README: `/addchat`
-- [ ] No deprecated libraries or APIs
+- [x] Tests: `/addchat` text contains working deep links with the bot's username; `@username` and a forwarded channel post produce the report; an unknown username gives a clear error
+- [x] README: `/addchat`
+- [x] No deprecated libraries or APIs

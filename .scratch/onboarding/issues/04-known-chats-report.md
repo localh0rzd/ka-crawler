@@ -9,3 +9,7 @@
 - [x] Tests (fake Telegram world): channel without rights → what to fix; rights granted → report edited, buttons offered; linked group missing the bot → listed; Ignore → Confirm → `leaveChat`; Cancel changes nothing; removal from a chat in use warns with the Watch names
 - [x] README: the chat report and what each line means
 - [x] No deprecated libraries or APIs
+
+## Comments
+
+- Review fix: [Ignore] is refused (at the press and at Confirm) while a Watch or the default chat uses the chat, as [Forget] is. A chat the bot is added to before the first claim is now stored, and reported to the new Admin chat right after the claim (private chats never). The removal warning also counts Watches of switched-off Sources.

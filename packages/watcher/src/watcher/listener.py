@@ -41,7 +41,7 @@ class AdminListener:
     """`admin_chat_id` None (or a `@name`, which updates cannot be matched against): only
     hearts are read and `/claim` is listened for; every other message is ignored. Updates are
     read from every chat. A chat that is not the Admin chat gets a Setup code bound to it in
-    the log when it writes (once per code a neutral reply), and can claim the Admin chat with
+    the log when it writes (a group only when it sends a bot command; once per code a neutral reply), and can claim the Admin chat with
     it (`codes`), also while one exists: the listener then serves the new chat at once and the
     old one is told. `sleep` must return early on stop."""
 
@@ -146,8 +146,9 @@ class AdminListener:
     def _try_claim(self, store: WatchStore, message: Mapping[str, Any]) -> None:
         """A message from a chat that is not the Admin chat. `/claim <code>` (or
         `/claim@<bot> <code>`) from a private chat or group makes it the Admin chat if the code
-        is valid; a wrong code gets no reply. Any other message asks for access: a Setup code
-        bound to that chat is logged and the chat gets one neutral reply."""
+        is valid; a wrong code gets no reply. Any other message from a private chat, and a bot
+        command (a text starting with `/`) from a group, asks for access: a Setup code bound to
+        that chat is logged and the chat gets one neutral reply. Other group talk is ignored."""
         chat = message.get("chat") or {}
         chat_id = chat.get("id")
         if not isinstance(chat_id, int) or isinstance(chat_id, bool):
@@ -159,7 +160,10 @@ class AdminListener:
             return
         code = self._claim_code(message)
         if code is None:
-            self._request_access(chat_id, _chat_name(chat))
+            if chat.get("type") == "private" or str(message.get("text") or "").startswith("/"):
+                self._request_access(chat_id, _chat_name(chat))
+            else:  # talk in a group the bot happens to be in
+                log.debug("ignored a message from group %s (not a command)", chat_id)
         elif self._codes.redeem(code, chat_id):
             self._claimed(store, chat_id, _chat_name(chat))
         else:
@@ -187,6 +191,11 @@ class AdminListener:
                    "managed from here. Anyone in this chat may change them.\n\n"
                    + "\n".join(self._dispatcher.help_lines()))
         self._try(lambda: self._hub.send_message(chat_id, welcome))
+        if self._reporter is not None:  # chats the bot was added to before this claim
+            try:
+                self._reporter.report_unreported(store, chat_id)
+            except TelegramError as exc:
+                log.warning("could not report the Known chats to the new Admin chat: %s", exc)
 
     def _claim_code(self, message: Mapping[str, Any]) -> str | None:
         """The code of a `/claim` message for this bot, else None."""

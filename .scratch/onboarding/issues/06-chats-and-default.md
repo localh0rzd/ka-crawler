@@ -10,3 +10,7 @@
 - [x] `/export` and `/import` unaffected (default chat is not part of the Source sections)
 - [x] README: `/chats`
 - [x] No deprecated libraries or APIs
+
+## Comments
+
+- Review fix: `users_of` counts Watches of every Source, enabled or not (paused too), so such a chat can't be forgotten/ignored and `/chats` lists its users.

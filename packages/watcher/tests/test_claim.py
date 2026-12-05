@@ -265,7 +265,7 @@ def test_a_group_is_named_by_its_title(
 ):
     caplog.set_level(logging.WARNING)
     with Running([], tg, db):
-        tg.message(GROUP, "hi", title="Family")
+        tg.message(GROUP, "/start", title="Family")
         requested_code(caplog, GROUP, "Family")
 
 
@@ -334,6 +334,26 @@ def test_ten_codes_per_hour_overall(
                for r in caplog.records)
 
 
+def test_ordinary_group_messages_request_nothing_but_a_command_does(
+    tg: FakeTelegram, db: Path, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.INFO)
+    with Running([], tg, db):
+        for i in range(MAX_CODES_PER_HOUR + 2):  # more groups than the hourly budget
+            tg.message(-5000 - i, "nice post, thanks", title=f"Chat {i}")
+        tg.message(GROUP, "see /start", title="Family")  # a command is the first word only
+        settle(tg, timeout=60)
+        assert not any(texts(tg, -5000 - i) for i in range(MAX_CODES_PER_HOUR + 2))
+        assert texts(tg, GROUP) == []
+        assert not any(r.levelno >= logging.INFO and r.name.startswith("watcher")
+                       and "Setup" in r.getMessage() for r in caplog.records)
+        tg.message(GROUP, "/start@ka_test_bot", title="Family")  # budget is untouched
+        code = requested_code(caplog, GROUP, "Family")
+        wait_until(lambda: len(texts(tg, GROUP)) == 1)
+        tg.message(GROUP, f"/claim {code}", title="Family")
+        wait_until(lambda: admin_in_db(db) == GROUP)
+
+
 def test_a_channel_or_unknown_update_requests_no_code(
     tg: FakeTelegram, db: Path, caplog: pytest.LogCaptureFixture
 ):
@@ -356,7 +376,7 @@ def test_a_claim_moves_the_admin_chat_and_the_old_one_is_told_and_then_ignored(
 ):
     caplog.set_level(logging.WARNING)
     with Running([], tg, db):
-        tg.message(GROUP, "hi", title="Family")
+        tg.message(GROUP, "/start", title="Family")
         code = requested_code(caplog, GROUP, "Family")
         wait_until(lambda: bool(texts(tg, GROUP)))
         tg.message(GROUP, f"/claim@ka_test_bot {code}", title="Family")

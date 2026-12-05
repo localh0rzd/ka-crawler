@@ -9,3 +9,7 @@
 - [x] Tests: code bound to its chat (rejected elsewhere); both rate limits; claim moves the Admin chat and notifies the old one; a failing notification does not undo the move; the old chat is ignored afterwards
 - [x] README: recovery and moving the Admin chat to a group
 - [x] No deprecated libraries or APIs
+
+## Comments
+
+- Review fix: in a group only a bot command (text starting with `/`) asks for a Setup code; ordinary group messages are ignored silently (debug log only, no reply, no use of the 10-per-hour budget). Private chats still ask with any message.

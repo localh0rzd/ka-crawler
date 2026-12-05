@@ -3,6 +3,7 @@ decisions 9, 11, 12, 16), seen through a running Orchestrator and the fake Bot A
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from watcher.testing import wait_until
 from watcher.watchstore import WatchStore
 
 from .test_admin import buttons, by_method, texts
-from .test_claim import settle
+from .test_claim import NEW, logged_code, settle
 from .test_orchestrator import ADMIN, Running
 
 CH = -1001000000001
@@ -147,20 +148,36 @@ def test_a_plain_group_is_reported_with_whether_the_bot_may_send(tg: FakeTelegra
     assert "may not send messages" in report.text
 
 
-def test_private_chats_and_chats_while_there_is_no_admin_chat_are_not_reported(
-    tg: FakeTelegram, db: Path
-):
+def test_private_chats_are_not_reported(tg: FakeTelegram, db: Path):
     tg.chats[321] = {"id": 321, "type": "private", "first_name": "Ann"}
     with Running([], tg, db):
         tg.my_chat_member(321, "kicked", old_status="member")  # a user blocked the bot
         settle(tg)
     assert not tg.tg and known(db, 321) is None
-    tg2 = FakeTelegram()
-    tg2.add_channel(CH, GR)
-    with Running([], tg2, db.with_name("other.db"), admin=None):
-        tg2.my_chat_member(CH, "administrator", **FULL)
-        settle(tg2)
-    assert not tg2.tg and known(db.with_name("other.db"), CH) is None
+
+
+def test_a_chat_added_before_the_first_claim_is_stored_and_reported_after_it(
+    tg: FakeTelegram, db: Path, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.WARNING)
+    tg.chats[321] = {"id": 321, "type": "private", "first_name": "Ann"}
+    with Running([], tg, db, admin=None):
+        code = logged_code(caplog)
+        tg.my_chat_member(CH, "administrator", **FULL)
+        tg.my_chat_member(321, "member")
+        settle(tg)
+        assert not tg.tg  # no Admin chat yet: nothing is sent
+        stored = known(db, CH)
+        assert stored is not None and stored.report_message_id is None and known(db, 321) is None
+        tg.message(NEW, f"/claim {code}")
+        wait_until(lambda: len(texts(tg, NEW)) == 2)  # the welcome, then the report
+        settle(tg)
+    welcome, report = texts(tg, NEW)
+    assert "Admin chat" in welcome
+    assert report.startswith('Channel "News"') and "Ready" in report
+    assert [m for m in by_method(tg, "sendMessage") if m.chat_id != NEW] == []
+    stored = known(db, CH)
+    assert stored is not None and stored.report_chat_id == NEW and stored.report_message_id
 
 
 # ---- the buttons --------------------------------------------------------------------------------
@@ -264,15 +281,6 @@ def test_cancel_changes_nothing(tg: FakeTelegram, db: Path):
     back = edits(tg)[1]
     assert [label for label, _ in buttons(back)] == ["Use as default chat", "Remember", "Ignore"]
     assert known(db, CH) is not None
-
-
-def test_ignoring_a_chat_in_use_names_the_watches_in_the_question(tg: FakeTelegram, db: Path):
-    with_watches(db, tech=CH)
-    with Running([], tg, db):
-        ready_report(tg)
-        tg.press(ADMIN, encode_callback("chatign", str(CH)), message_id=501)
-        wait_until(lambda: bool(edits(tg)))
-    assert "tech" in edit_text(edits(tg)[0])
 
 
 def test_a_button_of_a_forgotten_chat_is_answered(tg: FakeTelegram, db: Path):
@@ -624,3 +632,54 @@ def test_export_does_not_contain_the_default_chat(tg: FakeTelegram, db: Path):
     [doc] = by_method(tg, "sendDocument")
     body = doc.files["document"].decode()
     assert "default_chat_id" not in body and str(CH) not in body
+
+
+# ---- review fixes: Ignore while in use, Watches of a disabled Source ----------------------------
+def test_ignore_is_refused_while_a_watch_uses_the_chat(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=CH, tv=CH)
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.press(ADMIN, encode_callback("chatign", str(CH)), message_id=501)
+        wait_until(lambda: len(texts(tg)) == 2)
+        # a stale Confirm (the Watch was added after the question) is refused as well
+        tg.press(ADMIN, encode_callback("chatleave", str(CH)), message_id=501)
+        wait_until(lambda: len(texts(tg)) == 3)
+        settle(tg)
+    for refusal in texts(tg)[1:]:
+        assert "Watches tech, tv" in refusal and "ignore" in refusal
+    assert edits(tg) == [] and tg.left == [] and by_method(tg, "leaveChat") == []
+    assert known(db, CH) is not None
+
+
+def test_ignore_is_refused_for_the_default_chat(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.press(ADMIN, encode_callback("chatdef", str(CH)), message_id=501)
+        wait_until(lambda: bool(edits(tg)))
+        tg.press(ADMIN, encode_callback("chatign", str(CH)), message_id=501)
+        tg.press(ADMIN, encode_callback("chatleave", str(CH)), message_id=501)
+        wait_until(lambda: len(texts(tg)) == 3)
+        settle(tg)
+    assert all("the default chat" in t for t in texts(tg)[1:])
+    assert tg.left == [] and len(edits(tg)) == 1
+    with WatchStore(db) as store:
+        assert store.chat_settings().get("default_chat_id") == CH
+    assert known(db, CH) is not None
+
+
+def test_watches_of_a_disabled_source_count_as_users(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=CH)
+    with WatchStore(db) as store:
+        store.set_enabled("mydealz", False)
+        assert users_of(store, CH).watches == ("tech",)
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.press(ADMIN, encode_callback("chatforget", str(CH)), message_id=501)
+        tg.message(ADMIN, "/chats")
+        wait_until(lambda: len(texts(tg)) == 3)
+        tg.my_chat_member(CH, "kicked", old_status="administrator")
+        wait_until(lambda: len(texts(tg)) == 4)
+        settle(tg)
+    assert "tech" in texts(tg)[1] and known(db, CH) is not None
+    assert "Used by: tech" in texts(tg)[2]
+    assert texts(tg)[3].startswith("Removed from News:") and "Watch tech" in texts(tg)[3]

@@ -131,14 +131,15 @@ class Users:
 
 
 def users_of(store: WatchStore, chat_id: int, username: str | None = None) -> Users:
-    """The running Watches that post to `chat_id` (a Watch without `chat_id` follows the default
-    chat, else the Admin chat) and whether it is the default chat."""
+    """The Watches that post to `chat_id` (a Watch without `chat_id` follows the default chat,
+    else the Admin chat), of every Source, switched off or not, paused Watches too, and whether
+    it is the default chat."""
     settings = store.chat_settings()
     default = numeric_chat_id(settings.get("default_chat_id"))
     admin = numeric_chat_id(settings.get("admin_chat_id"))
     follows = default if default is not None else admin
     names: list[str] = []
-    for section in store.enabled_sections().values():
+    for section in store.all_sections().values():
         for key, value in section.items():
             if not isinstance(value, list) or not value or not isinstance(value[0], dict):
                 continue
@@ -208,6 +209,18 @@ def _use_phrase(users: Users) -> str:
     parts = ([f"Watches {', '.join(users.watches)}"] if users.watches else []) \
         + (["the default chat"] if users.default else [])
     return " and ".join(parts)
+
+
+def refuse_in_use(ctx: AdminContext, known: KnownChat, action: str) -> bool:
+    """True, after saying so, when a Watch or the default chat uses the chat: it can be neither
+    forgotten nor ignored (the bot would leave) until they point elsewhere."""
+    users = users_of(ctx.store, known.chat_id)
+    if not users:
+        return False
+    ctx.say(f'Can\'t {action} "{known.title}": {_use_phrase(users)} use it. Point them at '
+            "another chat (or set another default chat) first.")
+    ctx.answer("In use.")
+    return True
 
 
 def render_entry(known: KnownChat, users: Users) -> tuple[str, list[list[Button]]]:
@@ -318,10 +331,6 @@ class ChatReporter:
         if not isinstance(chat_id, int) or isinstance(chat_id, bool) or kind not in REPORTED_KINDS:
             log.debug("ignored a my_chat_member update from chat %s (%s)", chat_id, kind)
             return
-        if admin is None:
-            log.info("the bot's membership in chat %s changed, but there is no Admin chat to "
-                     "report to", chat_id)
-            return
         if chat_id == admin:
             return  # the Admin chat is not a target; claiming it is its own business
         status = str((event.get("new_chat_member") or {}).get("status"))
@@ -349,8 +358,20 @@ class ChatReporter:
                 f"the check could not run ({exc}); it is repeated when the bot's rights "
                 "there change.",))
 
+    def report_unreported(self, store: WatchStore, admin: int) -> None:
+        """Right after a claim: report every Known chat that has no report message in the new
+        Admin chat yet (chats the bot was added to before there was one), checked afresh."""
+        for known in store.known_chats():
+            if known.chat_id == admin or known.report_chat_id == admin:
+                continue
+            if known.check.status not in GONE:
+                store.save_known_chat(
+                    known.chat_id, self._check(known.chat_id, known.check.kind, known.title))
+                known = store.known_chat(known.chat_id) or known
+            self._publish(store, admin, known)
+
     def _update(
-        self, store: WatchStore, admin: int, chat_id: int, result: ChatCheck,
+        self, store: WatchStore, admin: int | None, chat_id: int, result: ChatCheck,
         previous: KnownChat | None, username: str | None, *, changed: ChatCheck | None = None,
     ) -> None:
         gone = result.status in GONE
@@ -360,7 +381,10 @@ class ChatReporter:
             store.save_known_chat(chat_id, result)
             known = store.known_chat(chat_id)
             assert known is not None
-            self._publish(store, admin, known)
+            if admin is not None:  # before the first claim: stored, reported after it
+                self._publish(store, admin, known)
+        if admin is None:
+            return
         users = users_of(store, chat_id, username)
         if users and not result.ok and (previous is None or previous.usable):
             shown = known or KnownChat(chat_id, result)
@@ -487,11 +511,7 @@ def register_callbacks(d: Dispatcher) -> None:
         known = find(ctx, args)
         if known is None:
             return
-        users = users_of(ctx.store, known.chat_id)
-        if users:
-            ctx.say(f'Can\'t forget "{known.title}": {_use_phrase(users)} use it. Point '
-                    "them at another chat (or set another default chat) first.")
-            ctx.answer("In use.")
+        if refuse_in_use(ctx, known, "forget"):
             return
         ctx.store.forget_known_chat(known.chat_id)
         note = f'Forgot "{known.title}". The bot is still in the chat.'
@@ -519,12 +539,9 @@ def register_callbacks(d: Dispatcher) -> None:
         known = find(ctx, args)
         if known is None:
             return
-        users = users_of(ctx.store, known.chat_id)
+        if refuse_in_use(ctx, known, "ignore"):
+            return
         text = f'Leave "{known.title}" and forget it? The bot leaves the chat.'
-        if users:
-            in_use = ([f"Watches {', '.join(users.watches)}"] if users.watches else []) \
-                + (["the default chat"] if users.default else [])
-            text += f"\nIt is in use: {' and '.join(in_use)} will not be able to post."
         markup = [[("Confirm", encode_callback("chatleave", str(known.chat_id))),
                    ("Cancel", encode_callback("chatno", str(known.chat_id)))]]
         send_or_edit(ctx.hub, ctx.store, ctx.chat_id, known, text, markup, ctx.message_id)
@@ -538,7 +555,7 @@ def register_callbacks(d: Dispatcher) -> None:
     @d.callback("chatleave")
     def _leave(ctx: AdminContext, args: Sequence[str]) -> None:
         known = find(ctx, args)
-        if known is None:
+        if known is None or refuse_in_use(ctx, known, "ignore"):  # it may be in use by now
             return
         note = f'Left "{known.title}" and forgot it.'
         try:

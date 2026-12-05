@@ -33,6 +33,7 @@ class Running:
         admin: int | str | None = ADMIN, **kwargs: Any
     ) -> None:
         self.stop = threading.Event()
+        self.tg = tg
         self.error: BaseException | None = None
         self.orchestrator = Orchestrator(
             sources, token=TOKEN, admin_chat_id=admin, db_path=db, http=tg.client,
@@ -63,6 +64,9 @@ class Running:
             deadline = time.monotonic() + 2
             while time.monotonic() < deadline and any(
                     r.dirty for r in list(self.orchestrator._runners.values())):  # noqa: SLF001
+                time.sleep(0.002)
+            # an update still unconfirmed would be delivered again to the next Running on this bot
+            while time.monotonic() < deadline and self.tg.unconfirmed_updates:
                 time.sleep(0.002)
         self.stop.set()
         self.thread.join(timeout=10)

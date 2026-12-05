@@ -378,9 +378,10 @@ def test_add_and_edit_offer_the_button_but_an_add_with_backfill_does_not(
     tg.sent.clear()
     with Running([], tg, db, source_builder=Sources()):
         tg.message(ADMIN, "/add mydealz\nname: gpu2\nbackfill: true\n")
-        wait_until(lambda: bool(texts(tg)))
-    req = by_method(tg, "sendMessage")[-1]
-    assert "added" in texts(tg)[-1].lower()
+        # the /edit of before may be delivered again if its update was not acknowledged in time
+        wait_until(lambda: any("gpu2" in text and "added" in text.lower() for text in texts(tg)))
+    [req] = [r for r in by_method(tg, "sendMessage")
+             if r.json and "gpu2" in r.json["text"] and "added" in r.json["text"].lower()]
     assert req.json is not None and "reply_markup" not in req.json
 
 

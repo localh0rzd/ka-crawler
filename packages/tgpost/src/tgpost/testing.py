@@ -275,6 +275,12 @@ class FakeTelegram:
             }))
         return messages
 
+    @property
+    def unconfirmed_updates(self) -> int:
+        """Queued updates the bot has not confirmed with a later `getUpdates` offset yet; one
+        left over when a bot stops is delivered again to the next one."""
+        return len(self._updates)
+
     def _get_updates(self, rec: TgRequest) -> httpx.Response:
         assert rec.json is not None
         self._polls += 1

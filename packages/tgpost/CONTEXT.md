@@ -12,7 +12,7 @@ _Avoid_: notification, message (a Post is usually several Telegram messages)
 The record of which Telegram messages make up a Post, so the Post can be edited or deleted later.
 
 **Hearted**:
-A Post's item is hearted (followed) from the moment one of the Post's messages gets a ❤ reaction until it is stopped: the ❤ is removed from the original, a 💔 is put on its Hearted copy, or the item is gone. Its item is re-checked, its Post (or Hearted copy) kept up to date, and changes that matter get a Change notice. Hearting again after a stop starts afresh. Hearted belongs to the item within its Source, not to one Post: hearting a second Post of the same item (from another Watch) changes nothing but a marker. An item stays hearted when it no longer matches, and when its Watch is paused or removed.
+A Post's item is hearted (followed) from the moment one of the Post's messages gets a ❤ reaction until it is stopped: the ❤ is removed from the original, a 💩 is put on its Hearted copy, or the item is gone. Its item is re-checked, its Post (or Hearted copy) kept up to date, and changes that matter get a Change notice. Hearting again after a stop starts afresh. Hearted belongs to the item within its Source, not to one Post: hearting a second Post of the same item (from another Watch) changes nothing but a marker. An item stays hearted when it no longer matches, and when its Watch is paused or removed.
 _Avoid_: favourite, starred
 
 **Hearted chat**:

@@ -852,7 +852,7 @@ def settings_screen() -> Screen:
 
 def hearted_screen(ctx: AdminContext, note: str = "") -> Screen:
     """The Hearted chat: what it is now, and a button for each Known chat that can be it (its
-    check passed, and it has the delete right and allows ❤ and 💔). Known chats that cannot are
+    check passed, and it has the delete right and allows ❤ and 💩). Known chats that cannot are
     listed with why; unset returns to Change notices as replies to the original Posts."""
     current = ctx.store.hearted_chat()
     shown = ctx.store.known_chat(current.chat_id) if current is not None else None

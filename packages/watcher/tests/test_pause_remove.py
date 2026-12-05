@@ -382,7 +382,7 @@ def test_a_failed_removal_changes_nothing_and_warns(tg: FakeTelegram, db: Path, 
 
 
 def seed_stopped_copy(db: Path, chat_id: int) -> None:
-    """A Hearted copy of an item that is no longer followed: it was stopped (💔) and is still to
+    """A Hearted copy of an item that is no longer followed: it was stopped (💩) and is still to
     be ended in `chat_id`."""
     con = sqlite3.connect(db)
     PostStore(con)  # creates the tables

@@ -202,13 +202,13 @@ def deletes(tg: FakeTelegram, n: int = 0) -> list[int]:
 
 
 def break_heart(poster: Poster, store: Store, message_id: int) -> None:
-    """The user puts a 💔 on a message of the copy, as the Poster's reaction handling does."""
+    """The user puts a 💩 on a message of the copy, as the Poster's reaction handling does."""
     stopped = poster.store.stop_copy(HEARTED, message_id)
     assert stopped is not None
     store.on_hearted(*stopped)
 
 
-def test_a_broken_heart_on_the_copy_stops_following_and_deletes_it(
+def test_a_poo_on_the_copy_stops_following_and_deletes_it(
     site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram, wall: Wall
 ):
     cfg = setup(site, store, poster, wall)

@@ -116,7 +116,7 @@ def copy_key(source: str, item_id: str, chat_id: int) -> PostKey:
 class CopyRecord:
     """What is remembered of one Hearted copy: the Watches it names, the Watches whose original
     Post got the `❤ → Merkliste` marker, and whether the copy was sent in full (until then the
-    intent stands and a restart resumes the send). `stopped`: following was stopped (a 💔 on
+    intent stands and a restart resumes the send). `stopped`: following was stopped (a 💩 on
     the copy, the ❤ removed from the original): the copy is to be deleted and the record never
     resumed."""
 
@@ -143,7 +143,7 @@ class PostStore:
         if "stopped" not in self._columns("hearted_copies"):  # from before copies could be stopped
             self._db.execute(
                 "ALTER TABLE hearted_copies ADD COLUMN stopped INTEGER NOT NULL DEFAULT 0")
-        if "heart_stale" not in self._columns("messages"):  # from before a 💔 stop was remembered
+        if "heart_stale" not in self._columns("messages"):  # from before a 💩 stop was remembered
             self._db.execute(
                 "ALTER TABLE messages ADD COLUMN heart_stale INTEGER NOT NULL DEFAULT 0")
         self._db.commit()
@@ -285,11 +285,11 @@ class PostStore:
         and whether its item is Hearted now (a message of any Post of the item carries a heart:
         Hearted belongs to the item within its Source, not to one Post), or None for an unmapped
         message. A heart on a message of a Hearted copy is not recorded and reports nothing: only
-        the originals carry hearts, and a 💔 on the copy is `stop_copy`. Taking the last heart
+        the originals carry hearts, and a 💩 on the copy is `stop_copy`. Taking the last heart
         off an original stops the Hearted copies of the item (`stopped`).
 
         `from_count` says the news is a reaction total (channels), which cannot tell a new heart
-        from another reaction: after a 💔 stop the message is `heart_stale`, and a total above 0
+        from another reaction: after a 💩 stop the message is `heart_stale`, and a total above 0
         is ignored until it has been 0 once."""
         row = self._db.execute(
             "SELECT source, watch, item_id, hearted, heart_stale FROM messages "
@@ -326,7 +326,7 @@ class PostStore:
     def stop_copy(
         self, chat_id: int, message_id: int, *, current_chat: int | None = None
     ) -> tuple[PostKey, bool] | None:
-        """A 💔 on a message of a Hearted copy: following the item stops. The copy is marked
+        """A 💩 on a message of a Hearted copy: following the item stops. The copy is marked
         `stopped` (to be deleted) and every heart of the item is taken off, so the item is not
         Hearted any more. Returns the copy's key and False (the item's Hearted state, as
         `set_hearted` does), or None when the message does not belong to a Hearted copy, or (with

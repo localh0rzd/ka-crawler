@@ -45,7 +45,7 @@ ALLOWED_UPDATES = [
     "message", "message_reaction", "message_reaction_count", "callback_query", "my_chat_member",
 ]
 HEART = "❤"
-BROKEN_HEART = "💔"  # on a Hearted copy: stop following the item
+STOP_REACTION = "💩"  # on a Hearted copy: stop following the item
 MAX_FILE_BYTES = 256 * 1024  # largest file `download_file` accepts by default
 
 
@@ -295,7 +295,7 @@ class Poster:
             return
         count = update.get("message_reaction_count")
         if count:  # channels: anonymous totals per reaction
-            if any(_is_reaction(r.get("type"), BROKEN_HEART) and int(r.get("total_count", 0)) > 0
+            if any(_is_reaction(r.get("type"), STOP_REACTION) and int(r.get("total_count", 0)) > 0
                    for r in count.get("reactions", [])):
                 stopped = self._stop_copy(int(count["chat"]["id"]), int(count["message_id"]))
                 if stopped is not None:  # any message of a Hearted copy: stop following
@@ -310,8 +310,8 @@ class Poster:
             return
         change = update.get("message_reaction")
         if change:  # groups / private chats: one user's change
-            if (any(_is_reaction(r, BROKEN_HEART) for r in change.get("new_reaction", []))
-                    and not any(_is_reaction(r, BROKEN_HEART) for r in change.get("old_reaction", []))):
+            if (any(_is_reaction(r, STOP_REACTION) for r in change.get("new_reaction", []))
+                    and not any(_is_reaction(r, STOP_REACTION) for r in change.get("old_reaction", []))):
                 stopped = self._stop_copy(int(change["chat"]["id"]), int(change["message_id"]))
                 if stopped is not None:
                     self._report(stopped)
@@ -325,7 +325,7 @@ class Poster:
                 ))
 
     def _stop_copy(self, chat_id: int, message_id: int) -> tuple[PostKey, bool] | None:
-        """A 💔 on a copy stops it only in the current Hearted chat (when the Poster knows it):
+        """A 💩 on a copy stops it only in the current Hearted chat (when the Poster knows it):
         copies in a former chat, or with no Hearted chat set, are left alone."""
         if self._hearted_chat is None:
             return self._store.stop_copy(chat_id, message_id)

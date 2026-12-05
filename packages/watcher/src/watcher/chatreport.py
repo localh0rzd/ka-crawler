@@ -8,7 +8,7 @@ place. A chat in use (by a Watch, as the default chat or as the Hearted chat) th
 unusable is announced to the Admin chat at once, naming the Watches; nothing is paused.
 
 The Hearted chat (spec decision 3) is chosen among the Known chats whose check passed and whose
-extra Hearted checks pass too (`ChatCheck.hearted_problems`: delete right, ❤ and 💔 allowed); the
+extra Hearted checks pass too (`ChatCheck.hearted_problems`: delete right, ❤ and 💩 allowed); the
 report says why a chat fails them. It is set from the Menu (Settings) or `/hearted`.
 """
 

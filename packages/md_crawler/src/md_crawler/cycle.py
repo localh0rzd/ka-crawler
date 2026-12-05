@@ -568,7 +568,7 @@ def run_recheck(
     chat = hearted_chat()
     copies = HeartedCopies(store.posts, poster, SOURCE) if chat is not None else None
     if copies is not None and chat is not None:
-        copies.end_stopped(chat)  # following stopped (💔, un-hearted): the copies go
+        copies.end_stopped(chat)  # following stopped (💩, un-hearted): the copies go
     start = now()
     for thread_id, _ in store.long_expired(start - config.expired_watch_days * 86400.0):
         if should_stop():

@@ -226,14 +226,14 @@ channel). Hearting the same item from another Watch makes no second copy: that P
 the marker and the Watch is added to the copy. An item that stops matching keeps its copy. The
 copy appears at the Source's next cycle after the heart. Setting the Hearted chat (or changing it) copies all items already Hearted there, paced, and the Admin chat says how many; copies in a former Hearted chat are left as they are, and unsetting the chat sends later notices as replies to the originals. Without a Hearted chat nothing changes.
 
-**Stopping.** Put a **💔** on any message of the copy, or take the ❤ off the original (every
+**Stopping.** Put a **💩** on any message of the copy, or take the ❤ off the original (every
 user's, in a group), and the item is no longer followed: at the Source's next cycle the copy is
 deleted. If Telegram will not let the bot delete it (a message older than 48 hours in some
 chats), it is edited to `✖ Nicht mehr verfolgt` and left alone. A ❤ on the copy itself does
 nothing. Hearting the item again later makes a new copy; the old one is never resumed. When the
 item is gone (also a mydealz Thread that was deleted or Expired too long), its copy stays, marked
-`❌ Nicht mehr verfügbar`, with one notice, and following ends. A 💔 in a former Hearted chat is
-ignored, and a ❤ count on a channel post does not restart following after a 💔 until it has
+`❌ Nicht mehr verfügbar`, with one notice, and following ends. A 💩 in a former Hearted chat is
+ignored, and a ❤ count on a channel post does not restart following after a 💩 until it has
 dropped to zero. An item whose post was deleted for not matching still gets its copy. Removing a
 Watch does not stop following its Hearted items.
 If you delete a copy by hand while the item is still Hearted, the bot notices at its next edit
@@ -690,7 +690,7 @@ When the bot is added to a channel or group, or its status or rights there chang
 | `Discussion group: "..."`, `Bot there: ...` | Channel only: the linked discussion group (comments mode) and the bot's status in it. The bot must be an administrator there. |
 | `Not usable yet. To fix:` | A list of what is missing. It is the same check the watcher runs at startup. The report is edited as soon as the fix is made, also when the bot is added to the discussion group. Only **Ignore** is offered. |
 | `Ready: the bot can post here.` | The checks pass. **Use as default chat** and **Remember** are offered. |
-| `Can't be the Hearted chat yet. To fix:` | Only when the chat is ready but fails what the Hearted chat additionally needs: the delete right, or ❤ / 💔 not an allowed reaction. It names the reason. The chat stays usable as a default chat or for a Watch. |
+| `Can't be the Hearted chat yet. To fix:` | Only when the chat is ready but fails what the Hearted chat additionally needs: the delete right, or ❤ / 💩 not an allowed reaction. It names the reason. The chat stays usable as a default chat or for a Watch. |
 | `This is the Hearted chat.` | The chat is the Hearted chat. |
 
 **Use as default chat** stores the chat as the default: Watches without a `chat_id` post there (and not to the Admin chat). **Remember** keeps the chat in the list of known chats. **Ignore** is refused, naming the Watches or the default chat, while any uses the chat (like **Forget**); otherwise it asks **Confirm** / **Cancel**; on Confirm the bot leaves the chat and forgets it, Cancel changes nothing. Known chats (id, kind, title, linked group, last check result) are stored in the database. A chat the bot already posts to without ever having been reported (the default chat or a Watch's `chat_id` from `config.yaml`) is checked and reported once when the process starts, so `/chats` lists it too.
@@ -700,7 +700,7 @@ When the bot is added to a channel or group, or its status or rights there chang
 The **Hearted chat** is one optional chat for all Sources, where Hearted items are kept together. Set it up like this:
 
 1. Add the bot to a channel (or group) as for any Watch chat (`/addchat`), and make it an administrator with **Post messages**, **Edit messages** and **Delete messages**. Without the delete right the bot cannot remove the copy of an item that is no longer followed.
-2. In the chat's settings under *Reactions*, allow **❤ and 💔** (allowing all reactions does it). The heart starts following an item, the broken heart stops it. A chat that restricts the reactions to others cannot be the Hearted chat.
+2. In the chat's settings under *Reactions*, allow **❤ and 💩** (allowing all reactions does it). The heart starts following an item, the 💩 stops it. A chat that restricts the reactions to others cannot be the Hearted chat.
 3. In the Admin chat press **Settings › Hearted chat** (or send `/hearted`) and choose the chat. Only Known chats whose check passed and that meet the two points above are offered; the others are listed with the reason, and the chat's report says the same. **Unset** (or `/hearted off`) removes it again.
 4. Keep the Hearted chat unmuted and mute the Watch chats instead: Telegram never notifies about an edit, so a Hearted item should arrive where a notification rings.
 

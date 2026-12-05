@@ -1,5 +1,5 @@
 """The Hearted chat setting (spec decision 3): chosen among Known chats whose check passed and that
-also have the delete right and allow ❤ and 💔; set and unset from the Menu (Settings) and with
+also have the delete right and allow ❤ and 💩; set and unset from the Menu (Settings) and with
 `/hearted`; a warning when it loses its rights; Forget and Ignore refuse it. Nothing is posted to it."""
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from .test_menu import data_of, labels
 from .test_orchestrator import ADMIN, Running
 
 HEART = {"type": "emoji", "emoji": "❤"}
-BROKEN = {"type": "emoji", "emoji": "💔"}
+BROKEN = {"type": "emoji", "emoji": "💩"}
 
 
 @pytest.fixture
@@ -63,8 +63,8 @@ def test_a_channel_without_the_delete_right_is_not_usable_as_the_hearted_chat(
 
 
 @pytest.mark.parametrize("allowed, named", [
-    ([HEART], "💔"), ([BROKEN], "❤"), ([], "❤ and 💔"),
-    ([{"type": "custom_emoji", "custom_emoji_id": "1"}], "❤ and 💔"),
+    ([HEART], "💩"), ([BROKEN], "❤"), ([], "❤ and 💩"),
+    ([{"type": "custom_emoji", "custom_emoji_id": "1"}], "❤ and 💩"),
 ])
 def test_a_chat_that_does_not_allow_both_reactions_says_which_is_missing(
     tg: FakeTelegram, db: Path, allowed: list[dict[str, str]], named: str
@@ -172,7 +172,7 @@ def test_hearted_refuses_a_chat_without_the_rights_and_says_why(tg: FakeTelegram
         wait_until(lambda: len(texts(tg)) == 2)
         tg.message(ADMIN, "/hearted nowhere")
         wait_until(lambda: len(texts(tg)) == 3)
-    assert "Not changed" in texts(tg)[1] and "💔" in texts(tg)[1]
+    assert "Not changed" in texts(tg)[1] and "💩" in texts(tg)[1]
     assert "don't know a chat" in texts(tg)[2]
     assert stored(db) is None
 
@@ -218,7 +218,7 @@ def test_the_settings_screen_offers_the_hearted_chat_screen_with_candidates(
     [screen] = [r for r in by_method(tg, "sendMessage")][2:]
     assert "not set" in screen.text
     assert labels(screen) == ["News", "⬅ Back"]  # Deals cannot be chosen
-    assert '"Deals" can\'t be it yet' in screen.text and "❤ and 💔" in screen.text
+    assert '"Deals" can\'t be it yet' in screen.text and "❤ and 💩" in screen.text
 
 
 def test_choosing_and_unsetting_from_the_menu_shows_the_current_choice(tg: FakeTelegram, db: Path):

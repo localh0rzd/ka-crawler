@@ -229,11 +229,11 @@ def copy_deletes(s: CopyScene, n: int = 0) -> list[int]:
                   if r.method == "deleteMessage" and to(r, HEARTED))
 
 
-def test_a_broken_heart_on_any_message_of_the_copy_stops_following_and_deletes_it(cs: CopyScene):
+def test_a_poo_on_any_message_of_the_copy_stops_following_and_deletes_it(cs: CopyScene):
     cs.watch()
     rows = cs.copy_rows()
     n = len(cs.w.sent)
-    cs.w.heart(rows[1].chat_id, rows[1].message_id, emoji="💔")
+    cs.w.heart(rows[1].chat_id, rows[1].message_id, emoji="💩")
     cs.cycle()
     assert copy_deletes(cs, n) == sorted(r.message_id for r in rows)
     assert cs.copy_rows() == [] and cs.store.posts.copy(SOURCE, cs.ad, HEARTED) is None
@@ -246,11 +246,11 @@ def test_a_broken_heart_on_any_message_of_the_copy_stops_following_and_deletes_i
     assert cs.copy_rows() == []
 
 
-def test_a_broken_heart_count_on_a_channel_copy_stops_following(cs: CopyScene):
+def test_a_poo_count_on_a_channel_copy_stops_following(cs: CopyScene):
     cs.watch()
     rows = cs.copy_rows()
     n = len(cs.w.sent)
-    cs.w.heart_count(rows[0].chat_id, rows[0].message_id, 1, emoji="💔")
+    cs.w.heart_count(rows[0].chat_id, rows[0].message_id, 1, emoji="💩")
     cs.cycle()
     assert copy_deletes(cs, n) == sorted(r.message_id for r in rows)
     assert not cs.store.is_watched(cs.ad)

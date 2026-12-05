@@ -202,14 +202,14 @@ def deletes(tg: FakeTelegram, chat: int) -> list[int]:
 
 
 @pytest.mark.parametrize("which", ["first", "last"])
-def test_a_broken_heart_count_on_any_message_of_the_copy_stops_and_deletes_it(
+def test_a_poo_count_on_any_message_of_the_copy_stops_and_deletes_it(
     copies: HeartedCopies, poster: Poster, store: PostStore, tg: FakeTelegram,
     hearted_log: list[tuple[object, bool]], which: str,
 ):
     key = copied(copies, poster, store)
     rows = store.messages(key)
     row = rows[0] if which == "first" else rows[-1]
-    tg.heart_count(row.chat_id, row.message_id, 1, emoji="💔")
+    tg.heart_count(row.chat_id, row.message_id, 1, emoji="💩")
     poster.poll_reactions()
     assert hearted_log == [(key, False)]
     assert not store.is_item_hearted(SOURCE, ITEM)
@@ -220,18 +220,18 @@ def test_a_broken_heart_count_on_any_message_of_the_copy_stops_and_deletes_it(
     assert not copies.has_stopped(HEARTED)
 
 
-def test_a_broken_heart_from_a_user_in_a_group_stops_the_copy(
+def test_a_poo_from_a_user_in_a_group_stops_the_copy(
     copies: HeartedCopies, poster: Poster, store: PostStore, tg: FakeTelegram,
     hearted_log: list[tuple[object, bool]],
 ):
     key = copied(copies, poster, store)
     row = store.messages(key)[1]
-    tg.heart(row.chat_id, row.message_id, emoji="💔", user=5)
+    tg.heart(row.chat_id, row.message_id, emoji="💩", user=5)
     poster.poll_reactions()
     assert hearted_log == [(key, False)] and copies.has_stopped(HEARTED)
 
 
-def test_a_broken_heart_on_an_original_changes_nothing(
+def test_a_poo_on_an_original_changes_nothing(
     copies: HeartedCopies, poster: Poster, store: PostStore, tg: FakeTelegram,
     hearted_log: list[tuple[object, bool]],
 ):
@@ -240,7 +240,7 @@ def test_a_broken_heart_on_an_original_changes_nothing(
     tg.queue_update({"message_reaction_count": {
         "chat": {"id": row.chat_id}, "message_id": row.message_id, "reactions": [
             {"type": {"type": "emoji", "emoji": "❤"}, "total_count": 1},
-            {"type": {"type": "emoji", "emoji": "💔"}, "total_count": 1}]}})
+            {"type": {"type": "emoji", "emoji": "💩"}, "total_count": 1}]}})
     poster.poll_reactions()
     assert not copies.has_stopped(HEARTED) and store.is_item_hearted(SOURCE, ITEM)
 
@@ -398,10 +398,10 @@ def test_a_new_marker_replaces_the_one_of_an_earlier_copy(poster: Poster, store:
 FORMER = -1004444444444
 
 
-def test_a_broken_heart_in_a_former_hearted_chat_changes_nothing(
+def test_a_poo_in_a_former_hearted_chat_changes_nothing(
     tg: FakeTelegram, clock, store: PostStore, hearted_log: list[tuple[object, bool]],
 ):
-    """Review round 1, finding 3: the copies in a former chat are left alone, and a 💔 on one of
+    """Review round 1, finding 3: the copies in a former chat are left alone, and a 💩 on one of
     them neither takes the hearts off the item nor stops the copy in the current chat."""
     from tgpost.testing import FakeClock  # noqa: F401  (clock fixture comes from conftest)
 
@@ -415,7 +415,7 @@ def test_a_broken_heart_in_a_former_hearted_chat_changes_nothing(
     assert old is not None
     assert copies.sync(ITEM, HEARTED, post(), "") is not None
     row = store.messages(old)[0]
-    tg.heart_count(row.chat_id, row.message_id, 1, emoji="💔")
+    tg.heart_count(row.chat_id, row.message_id, 1, emoji="💩")
     poster.poll_reactions()
     assert hearted_log == [] and store.is_item_hearted(SOURCE, ITEM)
     assert not copies.has_stopped(HEARTED) and not copies.has_stopped(FORMER)
@@ -426,9 +426,9 @@ def test_a_heart_count_after_a_stop_does_not_restart_following_until_it_was_zero
     hearted_log: list[tuple[object, bool]],
 ):
     """Review round 1, finding 7: in a channel, any later reaction count of the original (the
-    heart count still above 0) is not a new heart after a 💔 stop."""
+    heart count still above 0) is not a new heart after a 💩 stop."""
     key = copied(copies, poster, store)
-    tg.heart_count(*(lambda m: (m.chat_id, m.message_id))(store.messages(key)[0]), 1, emoji="💔")
+    tg.heart_count(*(lambda m: (m.chat_id, m.message_id))(store.messages(key)[0]), 1, emoji="💩")
     poster.poll_reactions()
     assert hearted_log == [(key, False)] and not store.is_item_hearted(SOURCE, ITEM)
     row = store.messages(A)[0]
@@ -447,7 +447,7 @@ def test_a_user_heart_after_a_stop_in_a_group_is_a_new_heart(
     hearted_log: list[tuple[object, bool]],
 ):
     key = copied(copies, poster, store)
-    tg.heart(*(lambda m: (m.chat_id, m.message_id))(store.messages(key)[0]), emoji="💔", user=5)
+    tg.heart(*(lambda m: (m.chat_id, m.message_id))(store.messages(key)[0]), emoji="💩", user=5)
     poster.poll_reactions()
     row = store.messages(A)[0]
     tg.heart(row.chat_id, row.message_id, user=6)

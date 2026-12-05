@@ -46,7 +46,7 @@ CHANNEL_RIGHTS = (
     ("Delete messages", "can_delete_messages"),
 )
 Rights = tuple[tuple[str, bool], ...]  # (what the bot may do, whether it may), in report order
-HEARTED_REACTIONS = ("❤", "💔")  # the Hearted chat must allow both (start and stop following)
+HEARTED_REACTIONS = ("❤", "💩")  # the Hearted chat must allow both (start and stop following)
 STALE_HEARTED = (
     "this chat was last checked before the Hearted chat existed; send its @username here "
     "(or forward one of its posts) to check it again.",
@@ -81,7 +81,7 @@ class ChatCheck:
     linked_rights: Rights = ()
     problems: tuple[str, ...] = ()
     # What the Hearted chat needs on top of `problems`: why this chat cannot be the Hearted chat
-    # (no delete right, ❤ or 💔 not an allowed reaction). Independent of `ok`.
+    # (no delete right, ❤ or 💩 not an allowed reaction). Independent of `ok`.
     hearted_problems: tuple[str, ...] = ()
 
     @property
@@ -266,8 +266,8 @@ def inspect_chat(
 
 def _hearted_problems(can_delete: bool, available: object) -> tuple[str, ...]:
     """Why the chat cannot be the Hearted chat: the bot needs the delete right (it deletes the
-    Hearted copy of an item that is no longer followed) and ❤ and 💔 must be allowed reactions
-    (❤ starts following, 💔 stops it). `available` is getChat's `available_reactions`: absent
+    Hearted copy of an item that is no longer followed) and ❤ and 💩 must be allowed reactions
+    (❤ starts following, 💩 stops it). `available` is getChat's `available_reactions`: absent
     (python-telegram-bot: None) means every reaction is allowed, a list names the allowed ones."""
     problems: list[str] = []
     if not can_delete:
@@ -281,7 +281,7 @@ def _hearted_problems(can_delete: bool, available: object) -> tuple[str, ...]:
             names = " and ".join(missing)
             problems.append(
                 f"{names} {'is' if len(missing) == 1 else 'are'} not allowed as a reaction here; "
-                "allow all reactions, or at least ❤ and 💔, in the chat's Reactions settings.")
+                "allow all reactions, or at least ❤ and 💩, in the chat's Reactions settings.")
     return tuple(problems)
 
 

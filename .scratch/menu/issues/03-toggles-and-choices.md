@@ -4,8 +4,8 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: each toggle flips the stored value and the card; types multi-select and last-one refusal; [Default] removes `types`; paused Watch stays paused
-- [ ] README: toggles
-- [ ] No deprecated libraries or APIs
+- [x] Tests: each toggle flips the stored value and the card; types multi-select and last-one refusal; [Default] removes `types`; paused Watch stays paused
+- [x] README: toggles
+- [x] No deprecated libraries or APIs

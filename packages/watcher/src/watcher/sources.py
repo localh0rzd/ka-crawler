@@ -58,6 +58,33 @@ class ValueField:
     required: bool = False
 
 
+@dataclass(frozen=True)
+class ToggleField:
+    """An on/off Watch field: a card button showing ✅/⬜ whose press flips and saves it. `group`
+    places it on the card: "filters" or "delivery". An unset field reads as off."""
+
+    code: str
+    label: str
+    path: tuple[str, ...]
+    group: str
+
+
+@dataclass(frozen=True)
+class MultiField:
+    """A Watch field holding a subset of `options` ((stored value, label) in display order),
+    picked on a screen of its own (`<label> ▸` on the card, group "filters"). Unset means
+    `default`; the subset is never empty."""
+
+    code: str
+    label: str
+    path: tuple[str, ...]
+    options: tuple[tuple[str, str], ...]
+    default: tuple[str, ...]
+    group: str = "filters"
+
+
+_BACKFILL = ToggleField("bf", "Backfill", ("backfill",), "delivery")
+
 _MATCH_VALUES = (
     ValueField("rx", "Regex", ("match", "regex"), "text", "match"),
     ValueField("pmin", "Price min", ("match", "price", "min"), "number", "match"),
@@ -105,6 +132,8 @@ class SourceSpec:
     tag: str  # its short label on Menu buttons (`KA · Rennrad`)
     card_fields: tuple[CardField, ...]  # the lines of a Watch card, in order
     value_fields: tuple[ValueField, ...]  # the single values typed in reply to a prompt
+    toggle_fields: tuple[ToggleField, ...]  # the on/off fields
+    multi_fields: tuple[MultiField, ...]  # the multi-select fields
     watch_key: str  # the key of the Source's section that holds its Watches
     # the keys of a Watch that decide what the Source reads from the site: a change re-seeds
     # the Watch
@@ -207,6 +236,9 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         fetch_keys=("term", "location", "location_id", "radius_km", "categories"),
         value_fields=(ValueField("term", "Term", ("term",), "text", "search", required=True),
                       *_MATCH_VALUES),
+        toggle_fields=(ToggleField("po", "Private only", ("private_only",), "filters"),
+                       _BACKFILL),
+        multi_fields=(),
         parse=_parse_kleinanzeigen, build=_build_kleinanzeigen,
         forget=_forget_kleinanzeigen, rename=_rename_kleinanzeigen,
         reseed=_reseed_kleinanzeigen,
@@ -216,6 +248,12 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         name="mydealz", title="mydealz", tag="md",
         value_fields=(ValueField("mint", "Min temperature", ("min_temperature",), "number",
                                  "filters"), *_MATCH_VALUES),
+        toggle_fields=(ToggleField("fo", "Free only", ("free_only",), "filters"),
+                       ToggleField("el", "Exclude local", ("exclude_local",), "filters"),
+                       _BACKFILL),
+        multi_fields=(MultiField("ty", "Types", ("types",),
+                                 (("deal", "Deal"), ("voucher", "Voucher"),
+                                  ("discussion", "Discussion")), ("deal", "voucher")),),
         card_fields=_MYDEALZ_FIELDS, watch_key="watches", fetch_keys=(),
         parse=_parse_mydealz, build=_build_mydealz,
         forget=_forget_mydealz, rename=_rename_mydealz, reseed=_reseed_mydealz,

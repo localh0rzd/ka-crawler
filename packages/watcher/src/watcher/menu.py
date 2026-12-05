@@ -24,6 +24,9 @@ Extending it (later tickets add field buttons, prompts, screens):
     @menu.prompt_action("clear")                # a button on such a prompt (e.g. [Clear])
     def _(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Done: ...
 
+Toggles and choices are declared per Source (`ToggleField`, `MultiField` in `sources.py`) and need no
+code here; a `watch_screen` handler may raise `Refused` to answer with a toast and leave the screen.
+
 Replies (spec 4, 6): `Ask.text` names the field and its current value; `Ask.apply(ctx, view,
 reply)` returns `Done(note)` (saved: the prompt, the old card and the reply are deleted and the
 card is sent fresh at the bottom with the note; `Done.name` when the Watch got a new name) or
@@ -55,7 +58,7 @@ from .adminchat import (
     watch_token,
 )
 from .chatreport import chat_label, list_chats
-from .sources import SOURCES, CardField, ValueField, source_title
+from .sources import SOURCES, CardField, MultiField, ToggleField, ValueField, source_title
 from .watchops import get_path, post_current, rename_watch, save_watch, set_paused, with_value
 
 VERB = "m"  # every Menu button is `m:<screen>:<args...>`
@@ -69,6 +72,10 @@ MORE = "wm"  # a Watch's More screen, args: source, token
 MATCH = "wx"  # a Watch's Match screen, args: source, token
 VALUE = "vf"  # ask for a ValueField, args: source, token, field code
 VALUE_CLEAR = "vc"  # [Clear] on its prompt
+TOGGLE = "tg"  # flip an on/off field, args: source, token, field code
+MULTI = "mf"  # a multi-select screen, args: source, token, field code
+MULTI_FLIP = "mt"  # flip one option of it, args: source, token, field code, option
+MULTI_DEFAULT = "md"  # [Default] on it: clear the key
 NAME = "wn"  # ask for a new name, args: source, token
 
 STALE = "This Watch no longer exists."
@@ -163,7 +170,12 @@ class Menu:
         ) -> Callable[[AdminContext, WatchView, Sequence[str]], Screen]:
             def run(ctx: AdminContext, args: Sequence[str]) -> None:
                 view = self._read(ctx, args)
-                ctx.show(*_unpack(handler(ctx, view, args[2:]) if view else _stale(ctx)))
+                try:
+                    screen = handler(ctx, view, args[2:]) if view else _stale(ctx)
+                except Refused as exc:  # a toast; the screen stays as it is
+                    ctx.answer(str(exc))
+                    return
+                ctx.show(*_unpack(screen))
             self._actions[name] = run
             return handler
         return register
@@ -446,6 +458,55 @@ def _parse_value(field: ValueField, reply: str) -> str | int | float:
     return int(number) if number.is_integer() else number
 
 
+# ---- toggles and choices ------------------------------------------------------------------------
+def _toggle_field(source: str, code: str) -> ToggleField:
+    for field in SOURCES[source].toggle_fields:
+        if field.code == code:
+            return field
+    raise Refused("This button is no longer valid.")
+
+
+def _multi_field(source: str, code: str) -> MultiField:
+    for field in SOURCES[source].multi_fields:
+        if field.code == code:
+            return field
+    raise Refused("This button is no longer valid.")
+
+
+def _is_on(watch: Mapping[str, Any], field: ToggleField) -> bool:
+    return get_path(watch, field.path) is True
+
+
+def _toggle_rows(view: WatchView, group: str) -> list[list[Button]]:
+    buttons = [(f"{'✅' if _is_on(view.watch, field) else '⬜'} {field.label}",
+                watch_button(TOGGLE, view, field.code))
+               for field in SOURCES[view.source].toggle_fields if field.group == group]
+    return [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+
+
+def _chosen(watch: Mapping[str, Any], field: MultiField) -> set[str]:
+    value = get_path(watch, field.path)
+    return set(value) if isinstance(value, list) and value else set(field.default)
+
+
+def _reread(ctx: AdminContext, view: WatchView) -> WatchView:
+    watch = _by_name(ctx, view.source, view.name)
+    return WatchView(view.source, watch) if watch is not None else view
+
+
+def _multi_screen(view: WatchView, field: MultiField, note: str = "") -> Screen:
+    chosen = _chosen(view.watch, field)
+    rows = [[(f"{'✅' if value in chosen else '⬜'} {label}",
+              watch_button(MULTI_FLIP, view, field.code, value))] for value, label in field.options]
+    rows.append([("Default", watch_button(MULTI_DEFAULT, view, field.code))])
+    rows.append([back_button(CARD, view.source, view.token)])
+    shown = ", ".join(label for value, label in field.options if value in chosen)
+    unset = get_path(view.watch, field.path) is None
+    text = (f"{field.label} of {source_title(view.source)} Watch '{view.name}'\n"
+            f"Now: {shown}{' (default)' if unset else ''}\nAt least one stays ticked.")
+    return Screen((f"{note}\n\n" if note else "") + text, rows)
+
+
 def _save(ctx: AdminContext, view: WatchView, new: Mapping[str, Any], label: str,
           *, cleared: bool = False) -> str:
     """Validate and store the changed Watch; the sentence for the card's note."""
@@ -520,13 +581,52 @@ def register(d: Dispatcher) -> Menu:
     def _match_values(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
         return _value_rows(view, "match")
 
+    @menu.card_section(order=30)
+    def _delivery(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
+        return _toggle_rows(view, "delivery")
+
+    @menu.watch_action(TOGGLE)
+    def _toggle(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> str:
+        field = _toggle_field(view.source, args[0] if args else "")
+        new = with_value(view.watch, field.path, not _is_on(view.watch, field))
+        return _save(ctx, view, new, field.label)
+
+    @menu.watch_screen(MULTI)
+    def _multi(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        return _multi_screen(view, _multi_field(view.source, args[0] if args else ""))
+
+    @menu.watch_screen(MULTI_FLIP)
+    def _multi_flip(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        field = _multi_field(view.source, args[0] if args else "")
+        option = args[1] if len(args) > 1 else ""
+        chosen = _chosen(view.watch, field)
+        if option not in dict(field.options):
+            raise Refused("This button is no longer valid.")
+        if chosen == {option}:
+            raise Refused(f"That is the last {field.label.lower()} kept: tick another first.")
+        chosen ^= {option}
+        ordered = [value for value, _ in field.options if value in chosen]
+        note = _save(ctx, view, with_value(view.watch, field.path, ordered), field.label)
+        return _multi_screen(_reread(ctx, view), field, note)
+
+    @menu.watch_screen(MULTI_DEFAULT)
+    def _multi_default(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        field = _multi_field(view.source, args[0] if args else "")
+        note = _save(ctx, view, with_value(view.watch, field.path, None), field.label,
+                     cleared=True)
+        return _multi_screen(_reread(ctx, view), field, note)
+
     @menu.card_section(order=10)
     def _search(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
         return _value_rows(view, "search")
 
     @menu.card_section(order=20)
     def _filters(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
-        return [[("Match ▸", watch_button(MATCH, view))], *_value_rows(view, "filters")]
+        spec = SOURCES[view.source]
+        multi = [(f"{field.label} ▸", watch_button(MULTI, view, field.code))
+                 for field in spec.multi_fields if field.group == "filters"]
+        return [[("Match ▸", watch_button(MATCH, view))], *_value_rows(view, "filters"),
+                *([multi] if multi else []), *_toggle_rows(view, "filters")]
 
     @menu.watch_prompt(VALUE)
     def _value(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Ask:

@@ -693,7 +693,7 @@ When the bot is added to a channel or group, or its status or rights there chang
 | `Can't be the Hearted chat yet. To fix:` | Only when the chat is ready but fails what the Hearted chat additionally needs: the delete right, or ❤ / 💔 not an allowed reaction. It names the reason. The chat stays usable as a default chat or for a Watch. |
 | `This is the Hearted chat.` | The chat is the Hearted chat. |
 
-**Use as default chat** stores the chat as the default: Watches without a `chat_id` post there (and not to the Admin chat). **Remember** keeps the chat in the list of known chats. **Ignore** is refused, naming the Watches or the default chat, while any uses the chat (like **Forget**); otherwise it asks **Confirm** / **Cancel**; on Confirm the bot leaves the chat and forgets it, Cancel changes nothing. Known chats (id, kind, title, linked group, last check result) are stored in the database.
+**Use as default chat** stores the chat as the default: Watches without a `chat_id` post there (and not to the Admin chat). **Remember** keeps the chat in the list of known chats. **Ignore** is refused, naming the Watches or the default chat, while any uses the chat (like **Forget**); otherwise it asks **Confirm** / **Cancel**; on Confirm the bot leaves the chat and forgets it, Cancel changes nothing. Known chats (id, kind, title, linked group, last check result) are stored in the database. A chat the bot already posts to without ever having been reported (the default chat or a Watch's `chat_id` from `config.yaml`) is checked and reported once when the process starts, so `/chats` lists it too.
 
 ### Setting up the Hearted chat
 

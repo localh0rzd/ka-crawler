@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 import yaml
-from tgpost.testing import FakeTelegram
+from tgpost.testing import FakeTelegram, TgRequest
 
 from watcher.adminchat import encode_callback, watch_token
 from watcher.menu import menu_button
@@ -49,6 +49,11 @@ def watch(db: Path, name: str = "tech") -> dict[str, Any]:
 
 def change_button(source: str, name: str) -> str:
     return encode_callback("chgchat", source, watch_token(name))
+
+
+def cards(tg: FakeTelegram) -> list[TgRequest]:
+    """The edits of the Menu message (not of the chat reports)."""
+    return [e for e in edits(tg) if e.json is not None and e.json["message_id"] == 8000]
 
 
 def show(tg: FakeTelegram, name: str = "tech") -> None:
@@ -154,8 +159,8 @@ def test_the_card_shows_chat_titles_and_falls_back_to_the_id(
         known_chats(tg)
         show(tg)
         show(tg, "tv")
-        wait_until(lambda: len(edits(tg)) == 2)
-    shown_tech, shown_tv = edits(tg)
+        wait_until(lambda: len(cards(tg)) == 2)
+    shown_tech, shown_tv = cards(tg)
     assert "Chat: News" in shown_tech.text and "Chat: -555" in shown_tv.text
 
 

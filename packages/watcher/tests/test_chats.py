@@ -12,6 +12,7 @@ from tgpost import ALLOWED_UPDATES
 from tgpost.testing import FakeTelegram, TgRequest
 
 from watcher.adminchat import encode_callback
+from watcher.menu import menu_button
 from watcher.chatreport import users_of
 from watcher.testing import wait_until
 from watcher.watchstore import WatchStore
@@ -302,7 +303,7 @@ def test_removal_from_a_chat_a_watch_uses_warns_naming_the_watches(tg: FakeTeleg
     warning = texts(tg)[1]
     assert warning.startswith("Removed from News:") and "Watches tech, tv" in warning
     assert "other" not in warning and "To fix" in warning
-    assert "no longer in this chat" in edit_text(edits(tg)[0])  # the report says so too
+    assert "no longer in this chat" in edit_text(edits(tg)[-1])  # the report says so too
     with WatchStore(db) as store:
         assert store.paused_names("mydealz") == set()  # nothing is paused
 
@@ -366,11 +367,12 @@ def test_removal_from_a_chat_never_reported_warns_only_if_it_is_in_use(
 ):
     with_watches(db, tech=CH)
     with Running([], tg, db):
+        wait_until(lambda: bool(texts(tg)))  # CH is in use: reported at start
         tg.my_chat_member(CH, "kicked", old_status="administrator")
         tg.my_chat_member(CH2, "kicked", old_status="administrator")  # not in use, not known
-        wait_until(lambda: bool(texts(tg)))
+        wait_until(lambda: len(texts(tg)) == 2)
         settle(tg)
-    [warning] = texts(tg)
+    [_, warning] = texts(tg)
     assert "Watch tech" in warning and known(db, CH2) is None
 
 
@@ -639,6 +641,8 @@ def test_ignore_is_refused_while_a_watch_uses_the_chat(tg: FakeTelegram, db: Pat
     with_watches(db, tech=CH, tv=CH)
     with Running([], tg, db):
         ready_report(tg)
+        settle(tg)
+        before = len(edits(tg))  # CH, in use, was reported at start: the my_chat_member edits it
         tg.press(ADMIN, encode_callback("chatign", str(CH)), message_id=501)
         wait_until(lambda: len(texts(tg)) == 2)
         # a stale Confirm (the Watch was added after the question) is refused as well
@@ -647,7 +651,7 @@ def test_ignore_is_refused_while_a_watch_uses_the_chat(tg: FakeTelegram, db: Pat
         settle(tg)
     for refusal in texts(tg)[1:]:
         assert "Watches tech, tv" in refusal and "ignore" in refusal
-    assert edits(tg) == [] and tg.left == [] and by_method(tg, "leaveChat") == []
+    assert len(edits(tg)) == before and tg.left == [] and by_method(tg, "leaveChat") == []
     assert known(db, CH) is not None
 
 
@@ -683,3 +687,37 @@ def test_watches_of_a_disabled_source_count_as_users(tg: FakeTelegram, db: Path)
     assert "tech" in texts(tg)[1] and known(db, CH) is not None
     assert "Used by: tech" in texts(tg)[2]
     assert texts(tg)[3].startswith("Removed from News:") and "Watch tech" in texts(tg)[3]
+
+
+# ---- chats in use that the bot never heard of from Telegram -----------------------------------
+def test_a_chat_in_use_from_the_config_is_reported_at_start_and_listed_in_the_menu(
+    tg: FakeTelegram, db: Path
+):
+    """The default chat and a Watch's chat came from config.yaml, before Known chats existed:
+    no `my_chat_member` ever told the bot of them. The Menu's Chats lists them all the same."""
+    tg.add_channel(CH2, None, title="Deals")
+    with_watches(db, tech=CH, other=7)  # 7: a person, not a channel or group
+    with WatchStore(db) as store:
+        store.import_chats({"default_chat_id": CH})
+    with Running([], tg, db):
+        wait_until(lambda: bool(texts(tg)))  # News is reported at start
+        tg.my_chat_member(CH2, "administrator", **FULL)  # the Hearted chat, added later
+        wait_until(lambda: len(texts(tg)) == 2)
+        tg.press(ADMIN, menu_button("chats"), message_id=8000)
+        wait_until(lambda: len(texts(tg)) == 4)
+    assert 'Channel "News"' in texts(tg)[0] and "Ready" in texts(tg)[0]
+    listed = {m.split('"')[1] for m in texts(tg)[2:]}
+    assert listed == {"News", "Deals"}
+    news = known(db, CH)
+    assert news is not None and news.usable and news.report_message_id == 501
+    assert known(db, 7) is None
+
+
+def test_a_chat_in_use_is_reported_once_not_at_every_start(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=CH)
+    with Running([], tg, db):
+        wait_until(lambda: bool(texts(tg)))
+        settle(tg)
+    with Running([], tg, db):
+        settle(tg)
+    assert len(texts(tg)) == 1

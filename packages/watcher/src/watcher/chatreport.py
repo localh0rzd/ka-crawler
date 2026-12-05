@@ -180,6 +180,23 @@ def users_of(store: WatchStore, chat_id: int, username: str | None = None) -> Wa
         tuple(names), default == chat_id, hearted is not None and hearted.chat_id == chat_id)
 
 
+def chats_in_use(store: WatchStore) -> list[int | str]:
+    """Every chat a Watch, the default chat or the Hearted chat points at (a number or an
+    `@name`), in first-seen order. Watches without `chat_id` add nothing: they follow the
+    default chat (or the Admin chat)."""
+    refs: list[int | str] = []
+    settings = store.chat_settings()
+    for ref in (settings.get("default_chat_id"), settings.get(HEARTED_CHAT_KEY)):
+        if ref is not None and ref not in refs:
+            refs.append(ref)
+    for source, section in store.all_sections().items():
+        for watch in section[SOURCES[source].watch_key]:
+            ref = watch.get("chat_id")
+            if ref is not None and ref not in refs:
+                refs.append(ref)
+    return refs
+
+
 # ---- the report text -------------------------------------------------------------------------
 def _yes(value: bool) -> str:
     return "yes" if value else "no"
@@ -415,6 +432,29 @@ class ChatReporter:
                 store.save_known_chat(
                     known.chat_id, self._check(known.chat_id, known.check.kind, known.title))
                 known = store.known_chat(known.chat_id) or known
+            self._publish(store, admin, known)
+
+    def report_in_use(self, store: WatchStore, admin: int) -> None:
+        """Chats in use that are not Known chats (set in config.yaml, or by id, before the bot
+        learned of chats from `my_chat_member`): resolved with getChat, checked, stored and
+        reported, so `/chats` lists every chat the bot posts to. One that cannot be resolved
+        stays unknown and is tried again at the next start."""
+        for ref in chats_in_use(store):
+            number = numeric_chat_id(ref)
+            if number == admin or (number is not None and store.known_chat(number) is not None):
+                continue
+            found = resolve_chat(self._lookup, ref)
+            if isinstance(found, NotFound | WrongKind):
+                log.info("chat %s is in use but cannot be reported as a Known chat: %s", ref,
+                         found.detail if isinstance(found, NotFound) else found.kind)
+                continue
+            chat, chat_id = found.chat, found.chat_id
+            if chat_id == admin or store.known_chat(chat_id) is not None:
+                continue
+            title = str(chat.get("title") or chat.get("username") or chat_id)
+            store.save_known_chat(chat_id, self._check(chat_id, str(chat.get("type")), title))
+            known = store.known_chat(chat_id)
+            assert known is not None
             self._publish(store, admin, known)
 
     def _update(

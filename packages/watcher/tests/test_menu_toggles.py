@@ -88,6 +88,15 @@ def test_a_toggle_edits_in_place_and_stored_value_is_flipped(tg: FakeTelegram, d
     assert not by_method(tg, "sendMessage")
 
 
+def test_switching_a_toggle_off_removes_its_key_instead_of_storing_false(
+    tg: FakeTelegram, db: Path
+):
+    with running(tg, db):
+        shown = open_card(tg, "kleinanzeigen", "Rennrad")
+        press_button(tg, shown, "✅ Private only")
+    assert "private_only" not in stored(db, "kleinanzeigen", "Rennrad")
+
+
 def test_a_toggle_on_a_paused_watch_keeps_it_paused(tg: FakeTelegram, db: Path):
     with WatchStore(db) as store:
         store.set_paused("kleinanzeigen", "bare", True)

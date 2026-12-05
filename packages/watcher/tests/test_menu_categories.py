@@ -75,7 +75,7 @@ def test_the_screen_lists_the_ids_with_names_and_a_remove_button_each(
     with running(tg, db, src):
         screen = categories(tg, "Rennrad")
     assert labels(screen) == ["❌ Include: Fahrräder (217)", "❌ Exclude: Auto, Rad & Boot (1)",
-                              "Browse", "Add by id", "⬅ Back"]
+                              "Browse", "Add by id", "Clear all", "⬅ Back"]
     assert "Include: Fahrräder (217)" in screen.text and "Exclude: Auto, Rad & Boot (1)" in screen.text
 
 
@@ -147,6 +147,25 @@ def test_removing_the_last_category_removes_the_block(tg: FakeTelegram, db: Path
         screen = press_button(tg, categories(tg, "Rennrad"), "❌ Exclude: Auto, Rad & Boot (1)")
         press_button(tg, screen, "❌ Include: Fahrräder (217)")
     assert "categories" not in stored(db, "kleinanzeigen", "Rennrad")
+
+
+def test_clear_all_removes_the_include_and_exclude_keys_and_the_block(
+    tg: FakeTelegram, db: Path, src: FakeSource
+):
+    with running(tg, db, src):
+        done = press_button(tg, categories(tg, "Rennrad"), "Clear all")
+        wait_until(lambda: bool(src.applied))
+    assert "categories" not in stored(db, "kleinanzeigen", "Rennrad")
+    assert "categories changed" in done.text and "Clear all" not in labels(done)
+    assert src.applied[-1][1] == [Reseed("Rennrad")]
+
+
+def test_clear_all_is_offered_only_when_a_category_is_set(
+    tg: FakeTelegram, db: Path, src: FakeSource
+):
+    with running(tg, db, src):
+        screen = categories(tg, "bare")
+    assert "Clear all" not in labels(screen)
 
 
 def add_by_id(tg: FakeTelegram, screen: TgRequest, text: str) -> TgRequest:

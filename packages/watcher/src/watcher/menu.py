@@ -126,6 +126,7 @@ CATS_BROWSE = "cb"  # a level of the category tree, args: source, token, categor
 CATS_SET = "cs"  # [Include] / [Exclude] of the level, args: source, token, "i" | "x", category id
 CATS_DEL = "cd"  # [❌ category] on the Categories screen, args: source, token, "i" | "x", id
 CATS_ADD = "ca"  # [Add by id]: ask for comma-separated ids, args: source, token
+CATS_CLEAR = "cx"  # [Clear all] on the Categories screen: both lists go, args: source, token
 START = "st"  # [▶ Start] of a paused Watch that has not run: post current matches or silently
 START_GO = "sg"  # args: source, token, "post" | "quiet"
 
@@ -949,6 +950,8 @@ def _categories_screen(menu: Menu, ctx: AdminContext, view: WatchView, note: str
         for kind, title, ids in lists for cid in ids]
     rows.append([("Browse", watch_button(CATS_BROWSE, view, str(TOP))),
                  ("Add by id", watch_button(CATS_ADD, view))])
+    if any(ids for _, _, ids in lists):
+        rows.append([("Clear all", watch_button(CATS_CLEAR, view))])
     rows.append([back_button(CARD, view.source, view.token)])
     shown = "\n".join(
         f"{title}: {', '.join(_category_label(tree, cid) for cid in ids) or UNSET}"
@@ -1101,12 +1104,18 @@ def register(d: Dispatcher) -> Menu:
 
     @menu.card_section(order=30)
     def _delivery(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
-        return _toggle_rows(view, "delivery")
+        rows = _toggle_rows(view, "delivery")
+        chat = ("Chat", encode_callback("chgchat", view.source, view.token))
+        if rows and len(rows[-1]) < 3:  # the chat is where the posts go: in the Delivery row
+            rows[-1].append(chat)
+            return rows
+        return [*rows, [chat]]
 
     @menu.watch_action(TOGGLE)
     def _toggle(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> str:
         field = _toggle_field(view.source, args[0] if args else "")
-        new = with_value(view.watch, field.path, not _is_on(view.watch, field))
+        on = not _is_on(view.watch, field)
+        new = with_value(view.watch, field.path, True if on else None)  # off: the key is removed
         return _save(ctx, view, new, field.label)
 
     @menu.watch_screen(MULTI)
@@ -1329,6 +1338,14 @@ def register(d: Dispatcher) -> Menu:
                                 f"Removed {cid}.")
         return _categories_screen(menu, ctx, _reread(ctx, view), note)
 
+    @menu.watch_screen(CATS_CLEAR)
+    def _cats_clear(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        field = _category_spec(view.source)
+        new = with_value(with_value(view.watch, field.include_path, None),
+                         field.exclude_path, None)
+        note = _save(ctx, view, new, "Categories", cleared=True)
+        return _categories_screen(menu, ctx, _reread(ctx, view), note)
+
     @menu.watch_prompt(CATS_ADD)
     def _cats_add(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Ask:
         field = _category_spec(view.source)
@@ -1437,7 +1454,6 @@ def register(d: Dispatcher) -> Menu:
             [(toggle[0], watch_button(toggle[1], view)),
              ("Post current matches", watch_button("post", view))],
             [("Name", watch_button(NAME, view)),
-             ("Change chat", encode_callback("chgchat", view.source, view.token)),
              ("More ▸", watch_button(MORE, view))],
         ]
 

@@ -226,8 +226,8 @@ def test_the_card_names_the_paused_state_and_the_chat_title(tg: FakeTelegram, db
     assert "Chat: -555" in shown.text
     shown_labels = labels(shown)
     assert [x for x in shown_labels if x in {"Match ▸", "Min temperature", "Resume",
-            "Post current matches", "Name", "Change chat", "More ▸", "⬅ Watches"}] == [
-        "Match ▸", "Min temperature", "Resume", "Post current matches", "Name", "Change chat",
+            "Post current matches", "Name", "Chat", "More ▸", "⬅ Watches"}] == [
+        "Match ▸", "Min temperature", "Chat", "Resume", "Post current matches", "Name",
         "More ▸", "⬅ Watches"]
 
 

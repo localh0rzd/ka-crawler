@@ -56,13 +56,17 @@ def show(tg: FakeTelegram, name: str = "tech") -> None:
 
 
 # ---- [Change chat] ------------------------------------------------------------------------------
-def test_a_shown_watch_has_a_change_chat_button(tg: FakeTelegram, db: Path):
+def test_a_shown_watch_has_a_chat_button_in_the_delivery_row(tg: FakeTelegram, db: Path):
     with_watches(db, tech=None)
     with Running([], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
         show(tg)
         wait_until(lambda: bool(edits(tg)))
     [shown] = edits(tg)
-    assert ("Change chat", change_button("mydealz", "tech")) in buttons(shown)
+    assert ("Chat", change_button("mydealz", "tech")) in buttons(shown)
+    assert shown.json is not None
+    [row] = [r for r in shown.json["reply_markup"]["inline_keyboard"]
+             if any(b["text"] == "Chat" for b in r)]
+    assert any(b["text"].endswith("Backfill") for b in row)  # the Delivery row, not Actions
 
 
 def test_change_chat_lists_only_usable_chats_by_title_plus_default(tg: FakeTelegram, db: Path):

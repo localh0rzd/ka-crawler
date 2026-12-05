@@ -19,6 +19,13 @@ telegram:
   # messages") and in the discussion group, and no webhook on the bot. See README.
 
 kleinanzeigen:
+  interval: 300                     # seconds between polls of each search (default 300; each wait
+                                    # is randomised by +-30 %; minimum 60)
+  max_pages: 5                      # result pages (25 listings each) a normal poll reads while it
+                                    # has not reached a known listing (default 5; integer >= 1)
+  seed_pages: 3                     # result pages read on a search's first run (default 3; >= 1)
+  backoff_max: 21600                # longest wait in seconds after repeated failures or blocks
+                                    # (default 21600 = 6 h; minimum 300, the first step)
   searches:
     - name: rennrad-leipzig         # used in logs and state
       term: rennrad

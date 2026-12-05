@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from ka_crawler.client import KaClient
-from ka_crawler.config import Config
+from ka_crawler.config import Config, parse_kleinanzeigen
 from watchconfig import ConfigError
 from ka_crawler.location import resolve_locations
 
@@ -238,3 +238,40 @@ def test_negative_group_chat_ids_are_accepted():
     )
     assert cfg.default_chat_id == -1006092183279 and cfg.admin_chat_id == -100123
     assert [x.chat_id for x in cfg.searches] == [-1006092183279, -1009999999999]
+
+
+SEARCHES = [{"name": "a", "term": "b", "location_id": 1, "radius_km": 5}]
+
+
+def parse_section(**settings: object) -> Config:
+    return parse_kleinanzeigen(
+        {**settings, "searches": SEARCHES},
+        default_chat_id=1, admin_chat_id=None, bot_token="t",
+    )
+
+
+def test_source_settings_default_when_left_out():
+    cfg = parse_section()
+    assert (cfg.interval, cfg.max_pages, cfg.seed_pages, cfg.backoff_max) == (
+        300.0, 5, 3, 21600.0)
+
+
+def test_source_settings_are_read_from_the_section():
+    cfg = parse_section(interval=90, max_pages=8, seed_pages=1, backoff_max=600)
+    assert (cfg.interval, cfg.max_pages, cfg.seed_pages, cfg.backoff_max) == (90.0, 8, 1, 600.0)
+    assert isinstance(cfg.max_pages, int) and isinstance(cfg.seed_pages, int)
+
+
+@pytest.mark.parametrize(("key", "value", "message"), [
+    ("interval", 59, "kleinanzeigen.interval: expected a number of seconds, at least 60"),
+    ("interval", "fast", "kleinanzeigen.interval: expected"),
+    ("interval", True, "kleinanzeigen.interval: expected"),
+    ("max_pages", 0, "kleinanzeigen.max_pages: expected a number of pages, an integer"),
+    ("max_pages", 2.5, "kleinanzeigen.max_pages: expected"),
+    ("seed_pages", 0, "kleinanzeigen.seed_pages: expected"),
+    ("seed_pages", False, "kleinanzeigen.seed_pages: expected"),
+    ("backoff_max", 299, "kleinanzeigen.backoff_max: expected a number of seconds, at least 300"),
+])
+def test_invalid_source_settings_are_refused(key: str, value: object, message: str):
+    with pytest.raises(ConfigError, match=message):
+        parse_section(**{key: value})

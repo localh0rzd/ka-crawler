@@ -53,6 +53,11 @@ class KleinanzeigenSource:
     def _client(self) -> httpx.Client:
         return httpx.Client(timeout=30.0, follow_redirects=True, transport=self._transport)
 
+    def _record_blocked(self) -> None:
+        """The site blocked a request of the Source: back every search off."""
+        self._state.record_blocked(
+            [s.name for s in self._config.searches], self._clock(), self._config.backoff_max)
+
     def _resolve(self, ka: KaClient, config: Config | None = None) -> Config:
         config = self._config if config is None else config
         return resolve_categories(resolve_locations(config, ka), ka)
@@ -89,7 +94,7 @@ class KleinanzeigenSource:
         try:
             return [Place(i, label) for i, label in suggest_locations(ka, query)]
         except Blocked as exc:
-            self._state.record_blocked([s.name for s in self._config.searches], self._clock())
+            self._record_blocked()
             raise ConfigError(
                 f"the location lookup for '{query}' was blocked by Kleinanzeigen ({exc}); "
                 "try again later") from exc
@@ -102,7 +107,7 @@ class KleinanzeigenSource:
         try:
             tree = fetch_category_tree(ka)
         except Blocked as exc:
-            self._state.record_blocked([s.name for s in self._config.searches], self._clock())
+            self._record_blocked()
             raise ConfigError(blocked_message(exc)) from exc
         return {i: CategoryNode(c.id, c.name, c.parent) for i, c in tree.items()}
 
@@ -122,8 +127,7 @@ class KleinanzeigenSource:
             ).searches[0]
         except ConfigError as exc:
             if isinstance(exc.__cause__, Blocked):  # the Source backs off too, not only this check
-                self._state.record_blocked(
-                    [s.name for s in self._config.searches], self._clock())
+                self._record_blocked()
             raise
         lines = []
         if search.location is not None and search.location_id is None:

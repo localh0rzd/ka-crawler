@@ -96,16 +96,16 @@ searches:
 
 ## Poll loop
 
-Per search, every ~5 minutes with ±30% jitter:
+Per search, every ~5 minutes (`interval`) with ±30% jitter:
 
 1. Fetch search results page 1, sorted newest first. In a live poll of an already seeded
-   search, keep reading pages (at most 5, with the usual delays) until a page's last non-TOP
+   search, keep reading pages (at most `max_pages`, 5 by default, with the usual delays) until a page's last non-TOP
    listing is already stored for the search; a page without listings, one adding no new ad id,
    or a stop request also ends it, and hitting the limit logs a warning. All pages are read
    before any listing is handled; with several pages the listings are handled oldest first, so
    an interrupted poll leaves the newest ones unknown and the next poll pages down to the gap
    again. A failing page 2+ is logged and the pages read so far are handled; a block aborts the
-   poll. Seeding reads 3 pages, the dry run only page 1.
+   poll. Seeding reads `seed_pages` (3) pages, the dry run only page 1.
    A listing whose URL category is not allowed (and that is not notified or partly sent) is
    not opened: it is saved as a known non-match with a teaser hash that names the category, so
    paging stops at it, later polls skip it without a request, and it is opened again as soon

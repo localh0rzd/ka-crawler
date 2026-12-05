@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -587,6 +588,21 @@ def test_captcha_on_listing_page_is_blocked(store: Store, clock: FakeClock):
     assert "blocked" in reports[0].errors[0]
 
 
+def test_backoff_stops_growing_at_the_configured_maximum(store: Store, clock: FakeClock):
+    w = World()
+    w.search_status = 429
+    state = RuntimeState()
+    cfg = replace(make_config(make_search()), backoff_max=500.0)
+    seeded(store)
+    delays = []
+    for _ in range(3):
+        t0 = clock()
+        cycle(w, clock, store, cfg, state=state)
+        delays.append(state.searches["rad"].next_due - t0)
+        clock.now = state.searches["rad"].next_due
+    assert delays == [pytest.approx(300.0), pytest.approx(500.0), pytest.approx(500.0)]
+
+
 def test_backoff_is_exponential_and_resets_after_success(store: Store, clock: FakeClock):
     w = World()
     w.search_status = 429
@@ -783,6 +799,23 @@ def test_next_due_is_about_five_minutes_with_jitter(store: Store, clock: FakeClo
         intervals.add(round(st.searches["rad"].next_due - t0))
     assert min(intervals) >= 210 and max(intervals) <= 390
     assert max(intervals) - min(intervals) > 50  # actually randomised
+
+
+def test_next_due_uses_the_configured_interval(store: Store, clock: FakeClock):
+    w = World()
+    w.set_search(item("no_photos"))
+    w.add_listing("no_photos")
+    seeded(store)
+    cfg = replace(make_config(make_search()), interval=1000.0)
+    intervals = set()
+    for seed in range(30):
+        st = RuntimeState()
+        t0 = clock()
+        run_cycle(cfg, store, w.client, clock=clock, sleep=lambda s: None,
+                  state=st, rng=random.Random(seed))
+        intervals.add(round(st.searches["rad"].next_due - t0))
+    assert min(intervals) >= 700 and max(intervals) <= 1300
+    assert max(intervals) > 390  # not the default 300 s
 
 
 def test_search_not_polled_before_due(store: Store, clock: FakeClock):
@@ -1519,6 +1552,25 @@ def test_a_page_of_only_top_listings_stops_paging(store: Store, clock: FakeClock
     w = paged_world(ads(1, 2, top=True), ads(3))
     seeded(store)
     poll(w, clock, store)
+    assert pages_read(w) == [1]
+
+
+def test_the_page_limit_of_a_poll_is_configurable(store: Store, clock: FakeClock):
+    w = paged_world(*(ads(10 * n + 1, 10 * n + 2) for n in range(7)))
+    seeded(store)
+    cfg = replace(make_config(make_search()), max_pages=2)
+    run_cycle(cfg, store, w.client, clock=clock, sleep=clock.sleep, rng=random.Random(1),
+              out=lambda s: None)
+    assert pages_read(w) == [1, 2]
+
+
+def test_the_first_run_reads_the_configured_number_of_seed_pages(
+    store: Store, clock: FakeClock
+):
+    w = paged_world(*(ads(10 * n + 1, 10 * n + 2) for n in range(7)))
+    cfg = replace(make_config(make_search()), seed_pages=1)
+    run_cycle(cfg, store, w.client, clock=clock, sleep=clock.sleep, rng=random.Random(1),
+              out=lambda s: None)
     assert pages_read(w) == [1]
 
 

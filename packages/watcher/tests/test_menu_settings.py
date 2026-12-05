@@ -10,6 +10,7 @@ import pytest
 from tgpost.testing import FakeTelegram, TgRequest
 
 from watcher.menu import menu_button
+from watcher.sources import source_title
 from watcher.testing import FakeSource, wait_until
 from watcher.watchstore import WatchStore
 
@@ -35,16 +36,17 @@ def db(tmp_path: Path) -> Path:
     return path
 
 
-def settings_of(db: Path) -> dict[str, Any]:
+def settings_of(db: Path, source: str = "mydealz") -> dict[str, Any]:
     with WatchStore(db) as store:
-        return {k: v for k, v in store.all_sections()["mydealz"].items() if k != "watches"}
+        return {k: v for k, v in store.all_sections()[source].items()
+                if k not in ("watches", "searches")}
 
 
-def open_source_card(tg: FakeTelegram) -> TgRequest:
-    """Home's [Settings], then the mydealz button: the settings card (an edit of message 8000)."""
+def open_source_card(tg: FakeTelegram, source: str = "mydealz") -> TgRequest:
+    """Home's [Settings], then the Source's button: the settings card (an edit of message 8000)."""
     tg.press(ADMIN, menu_button("settings"), query_id="a", message_id=CARD_ID)
     wait_until(lambda: len(edits(tg)) == 1)
-    tg.press(ADMIN, data_of(edits(tg)[0], "mydealz"), query_id="b", message_id=CARD_ID)
+    tg.press(ADMIN, data_of(edits(tg)[0], source_title(source)), query_id="b", message_id=CARD_ID)
     wait_until(lambda: len(edits(tg)) == 2)
     return edits(tg)[1]
 
@@ -55,23 +57,57 @@ def press_setting(tg: FakeTelegram, card: TgRequest, label: str) -> TgRequest:
     return sent(tg)[-1]
 
 
-def test_settings_lists_only_sources_with_settings_and_the_card_shows_values_and_defaults(
+def test_settings_lists_the_sources_with_settings_and_the_card_shows_values_and_defaults(
     tg: FakeTelegram, db: Path
 ):
     with Running([], tg, db, source_builder=Sources()):
         card = open_source_card(tg)
-    assert labels(edits(tg)[0]) == ["mydealz", "⬅ Back"]
+    assert labels(edits(tg)[0]) == ["Kleinanzeigen", "mydealz", "⬅ Back"]
     assert "interval: 90 s" in card.text
     assert "recheck_interval: — (default 3600 s)" in card.text
     assert "expired_watch_days: — (default 30 days)" in card.text
     assert {"interval", "recheck_interval", "expired_watch_days", "⬅ Back"} <= set(labels(card))
 
 
+def test_the_kleinanzeigen_card_shows_defaults_and_a_page_count_is_stored_as_an_int(
+    tg: FakeTelegram, db: Path
+):
+    src = FakeSource("kleinanzeigen")
+    sources = Sources()
+    sources.made["kleinanzeigen"] = src
+    with Running([src], tg, db, source_builder=sources):  # type: ignore[list-item]
+        wait_until(lambda: src.polls >= 1)
+        card = open_source_card(tg, "kleinanzeigen")
+        assert "interval: — (default 300 s)" in card.text
+        assert "max_pages: — (default 5 pages)" in card.text
+        assert "seed_pages: — (default 3 pages)" in card.text
+        assert "backoff_max: — (default 21600 s)" in card.text
+        prompt = press_setting(tg, card, "max_pages")
+        tg.message(ADMIN, "8", reply_to=prompt_id(prompt))
+        wait_until(lambda: len(sent(tg)) == 2)
+        wait_until(lambda: bool(src.applied))
+    stored = settings_of(db, "kleinanzeigen")["max_pages"]
+    assert stored == 8 and isinstance(stored, int)
+    assert "max_pages: 8 pages" in sent(tg)[1].text
+
+
+def test_a_fractional_page_count_is_refused(
+    tg: FakeTelegram, db: Path
+):
+    with Running([], tg, db, source_builder=Sources()):
+        prompt = press_setting(tg, open_source_card(tg, "kleinanzeigen"), "max_pages")
+        tg.message(ADMIN, "2,5", reply_to=prompt_id(prompt))
+        wait_until(lambda: len(sent(tg)) == 2)
+    assert "max_pages" not in settings_of(db, "kleinanzeigen")
+    assert sent(tg)[1].text.startswith("Not changed:")
+    assert "kleinanzeigen.max_pages" in sent(tg)[1].text
+
+
 def test_the_settings_command_without_arguments_opens_the_screen(tg: FakeTelegram, db: Path):
     with Running([], tg, db, source_builder=Sources()):
         tg.message(ADMIN, "/settings")
         wait_until(lambda: bool(sent(tg)))
-    assert labels(sent(tg)[0]) == ["mydealz", "⬅ Back"]
+    assert labels(sent(tg)[0]) == ["Kleinanzeigen", "mydealz", "⬅ Back"]
 
 
 @pytest.mark.parametrize(("label", "key", "reply", "value"), [

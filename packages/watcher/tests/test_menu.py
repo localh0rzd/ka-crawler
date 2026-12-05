@@ -129,7 +129,7 @@ def test_chats_opens_the_chats_report_add_lists_the_sources_and_settings_lists_t
     assert "No known chats" in texts(tg)[0]
     add, settings = edits(tg)
     assert labels(add) == ["Kleinanzeigen", "mydealz", "⬅ Back"]
-    assert labels(settings) == ["mydealz", "⬅ Back"]  # Kleinanzeigen has no settings
+    assert labels(settings) == ["Kleinanzeigen", "mydealz", "⬅ Back"]
 
 
 # ---- the Watches screen -------------------------------------------------------------------------

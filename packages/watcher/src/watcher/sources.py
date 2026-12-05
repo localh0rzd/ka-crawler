@@ -157,6 +157,14 @@ def _mydealz_default(name: str) -> Callable[[], float]:
     return read
 
 
+def _kleinanzeigen_default(name: str) -> Callable[[], float]:
+    def read() -> float:
+        from ka_crawler import config
+
+        return float(getattr(config, name))
+    return read
+
+
 def _kleinanzeigen_radii() -> tuple[int, ...]:
     from ka_crawler.config import VALID_RADII
 
@@ -225,7 +233,7 @@ class SourceSpec:
     # the `code`s of the `value_fields` a new Watch needs besides its name, asked in this order
     # when adding from the Menu (the Source's required fields)
     new_fields: tuple[str, ...]
-    settings_fields: tuple[SettingField, ...]  # the Source-level settings (none: Kleinanzeigen)
+    settings_fields: tuple[SettingField, ...]  # the Source-level settings (own to each Source)
     watch_key: str  # the key of the Source's section that holds its Watches
     # the keys of a Watch that decide what the Source reads from the site: a change re-seeds
     # the Watch
@@ -362,7 +370,16 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         multi_fields=(), term_fields=_MATCH_TERMS, term_groups=(),
         parse=_parse_kleinanzeigen, build=_build_kleinanzeigen,
         forget=_forget_kleinanzeigen, rename=_rename_kleinanzeigen,
-        reseed=_reseed_kleinanzeigen, new_fields=("term",), settings_fields=(),
+        reseed=_reseed_kleinanzeigen, new_fields=("term",),
+        settings_fields=(
+            SettingField("iv", "interval", _kleinanzeigen_default("DEFAULT_INTERVAL"),
+                         "s", "seconds"),
+            SettingField("mp", "max_pages", _kleinanzeigen_default("DEFAULT_MAX_PAGES"),
+                         "pages", "pages"),
+            SettingField("sp", "seed_pages", _kleinanzeigen_default("DEFAULT_SEED_PAGES"),
+                         "pages", "pages"),
+            SettingField("bm", "backoff_max", _kleinanzeigen_default("DEFAULT_BACKOFF_MAX"),
+                         "s", "seconds")),
         first_run_pending=_first_run_pending_kleinanzeigen,
         location=LocationField("location", "location_id", "radius_km",
                                _kleinanzeigen_radii),

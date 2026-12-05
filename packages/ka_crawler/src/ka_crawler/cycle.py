@@ -35,12 +35,8 @@ from .store import Record, Store
 
 log = logging.getLogger(__name__)
 
-POLL_INTERVAL = 300.0
-JITTER = 0.3
+JITTER = 0.3  # each wait is the interval +-30 %
 BACKOFF_BASE = 300.0
-BACKOFF_MAX = 6 * 3600.0
-SEED_PAGES = 3
-MAX_PAGES = 5  # result pages a normal poll reads while it has not reached a known listing
 
 
 @dataclass
@@ -63,16 +59,16 @@ class RuntimeState:
     def for_search(self, name: str) -> SearchState:
         return self.searches.setdefault(name, SearchState())
 
-    def record_blocked(self, names: Iterable[str], now: float) -> float:
-        """The site blocked a request: back the searches `names` off, as a blocked scan does.
-        Returns the longest delay."""
+    def record_blocked(self, names: Iterable[str], now: float, backoff_max: float) -> float:
+        """The site blocked a request: back the searches `names` off, as a blocked scan does
+        (at most `backoff_max` seconds). Returns the longest delay."""
         delay = 0.0
         with self.lock:
             for name in names:
                 st = self.for_search(name)
                 st.failures += 1
-                st.next_due = now + backoff_delay(st.failures)
-                delay = max(delay, backoff_delay(st.failures))
+                st.next_due = now + backoff_delay(st.failures, backoff_max)
+                delay = max(delay, backoff_delay(st.failures, backoff_max))
         return delay
 
     def record_polled(self, name: str, next_due: float) -> None:
@@ -105,12 +101,12 @@ def _hash(*parts: str) -> str:
     return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()
 
 
-def backoff_delay(failures: int) -> float:
-    return float(min(BACKOFF_BASE * 2 ** (failures - 1), BACKOFF_MAX))
+def backoff_delay(failures: int, backoff_max: float) -> float:
+    return float(min(BACKOFF_BASE * 2 ** (failures - 1), backoff_max))
 
 
-def _next_poll(clock: Callable[[], float], rng: random.Random) -> float:
-    return clock() + POLL_INTERVAL * rng.uniform(1 - JITTER, 1 + JITTER)
+def _next_poll(clock: Callable[[], float], rng: random.Random, interval: float) -> float:
+    return clock() + interval * rng.uniform(1 - JITTER, 1 + JITTER)
 
 
 def run_cycle(
@@ -159,9 +155,9 @@ def run_cycle(
         report = SearchReport(search.name)
         try:
             runner.run_search(search, report)
-            state.record_polled(search.name, _next_poll(clock, rng))
+            state.record_polled(search.name, _next_poll(clock, rng, config.interval))
         except Blocked as exc:
-            delay = state.record_blocked([search.name], clock())
+            delay = state.record_blocked([search.name], clock(), config.backoff_max)
             report.errors.append(f"blocked: {exc}")
             log.warning("search %s blocked (%s); backing off %.0fs", search.name, exc, delay)
             runner.warn(
@@ -173,7 +169,7 @@ def run_cycle(
             log.exception("search %s failed", search.name)
             report.errors.append(f"{type(exc).__name__}: {exc}")
             with state.lock:
-                st.next_due = _next_poll(clock, rng)
+                st.next_due = _next_poll(clock, rng, config.interval)
         log.info(report.line())
         reports.append(report)
     return reports
@@ -255,7 +251,7 @@ class _Runner:
         # Post yet (whatever was decided before), through the normal send path
         forced = not self.dry_run and search.name in self.state.post_current
         if seeding or forced:
-            for n in range(2, SEED_PAGES + 1):
+            for n in range(2, self.config.seed_pages + 1):
                 more = parse_search_page(self.ka.get_page(search_url(search, n)))
                 if not more.stubs:
                     break
@@ -311,10 +307,10 @@ class _Runner:
         pages = 1
         reached = self._tail_is_known(search, first)
         while not reached:
-            if pages >= MAX_PAGES:
+            if pages >= self.config.max_pages:
                 log.warning(
                     "search %s: read %d result pages without reaching a known listing; "
-                    "listings may have been missed", search.name, MAX_PAGES,
+                    "listings may have been missed", search.name, self.config.max_pages,
                 )
                 break
             if self.should_stop():

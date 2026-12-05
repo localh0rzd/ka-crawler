@@ -18,6 +18,13 @@ from watchconfig import (
 
 VALID_RADII = (5, 10, 20, 30, 50, 100, 150, 200)
 
+DEFAULT_INTERVAL = 300.0  # seconds between polls of a search (each wait is jittered by +-30 %)
+MIN_INTERVAL = 60.0
+DEFAULT_MAX_PAGES = 5  # result pages a normal poll reads while it has not reached a known listing
+DEFAULT_SEED_PAGES = 3  # result pages read on a search's first run
+DEFAULT_BACKOFF_MAX = 6 * 3600.0  # longest wait after repeated failures or blocks, in seconds
+MIN_BACKOFF_MAX = 300.0  # the first back-off step (`cycle.BACKOFF_BASE`)
+
 
 @dataclass(frozen=True)
 class Categories:
@@ -62,6 +69,35 @@ class Config:
     bot_token: str | None
     admin_chat_id: int | str | None = None
     default_chat_id: int | str | None = None
+    interval: float = DEFAULT_INTERVAL
+    max_pages: int = DEFAULT_MAX_PAGES
+    seed_pages: int = DEFAULT_SEED_PAGES
+    backoff_max: float = DEFAULT_BACKOFF_MAX
+
+
+def _interval(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or value < MIN_INTERVAL:
+        raise ConfigError(
+            f"kleinanzeigen.interval: expected a number of seconds, at least {MIN_INTERVAL:.0f}"
+        )
+    return float(value)
+
+
+def _pages(key: str, value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(
+            f"kleinanzeigen.{key}: expected a number of pages, an integer of at least 1"
+        )
+    return value
+
+
+def _backoff_max(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or value < MIN_BACKOFF_MAX:
+        raise ConfigError(
+            f"kleinanzeigen.backoff_max: expected a number of seconds, "
+            f"at least {MIN_BACKOFF_MAX:.0f}"
+        )
+    return float(value)
 
 
 def _category_ids(where: str, value: Any) -> tuple[int, ...]:
@@ -98,7 +134,18 @@ def parse_kleinanzeigen(
     `require_watches=False` accepts an empty list (a Source whose Watches live in the database
     and were all removed)."""
     data = mapping("kleinanzeigen", raw if raw is not None else {})
-    check_keys("kleinanzeigen", data, {"searches"})
+    check_keys(
+        "kleinanzeigen", data,
+        {"interval", "max_pages", "seed_pages", "backoff_max", "searches"},
+    )
+    interval = _interval(data["interval"]) if "interval" in data else DEFAULT_INTERVAL
+    max_pages = _pages("max_pages", data["max_pages"]) if "max_pages" in data else DEFAULT_MAX_PAGES
+    seed_pages = (
+        _pages("seed_pages", data["seed_pages"]) if "seed_pages" in data else DEFAULT_SEED_PAGES
+    )
+    backoff_max = (
+        _backoff_max(data["backoff_max"]) if "backoff_max" in data else DEFAULT_BACKOFF_MAX
+    )
     raw_searches = data.get("searches")
     if raw_searches is None and not require_watches:
         raw_searches = []
@@ -166,4 +213,7 @@ def parse_kleinanzeigen(
                 categories=_parse_categories(f"{where}.categories", s.get("categories")),
             )
         )
-    return Config(tuple(searches), bot_token, admin_chat_id, default_chat_id)
+    return Config(
+        tuple(searches), bot_token, admin_chat_id, default_chat_id,
+        interval, max_pages, seed_pages, backoff_max,
+    )

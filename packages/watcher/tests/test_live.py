@@ -295,7 +295,7 @@ def test_settings_with_a_yaml_block_saves_and_applies_it_to_the_running_source(
     "/settings mydealz\n- a\n- b",                    # not a mapping
     "/settings mydealz\nbogus: 1",                    # unknown key
     "/settings mydealz\nwatches: []",                 # not a setting
-    "/settings kleinanzeigen\ninterval: 90",          # that Source has no such setting
+    "/settings kleinanzeigen\ninterval: 20",          # below the minimum
 ])
 def test_invalid_settings_change_nothing(tg: FakeTelegram, db: Path, message: str):
     with WatchStore(db) as store:

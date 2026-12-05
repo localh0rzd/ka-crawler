@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import httpx
@@ -36,18 +36,73 @@ class ChatUse:
     target: bool
 
 
-class _ChatProblem(Exception):
-    """One chat is misconfigured; the message says how to fix it."""
+Call = Callable[..., Any]
+"""`call("getChat", chat_id=...)`: the `result` of one Bot API call; a TelegramError for a
+refusal, a TelegramConfigError for 'cannot reach Telegram' and for a bad token string."""
+
+CHANNEL_RIGHTS = (
+    ("Post messages", "can_post_messages"),
+    ("Edit messages", "can_edit_messages"),
+    ("Delete messages", "can_delete_messages"),
+)
+Rights = tuple[tuple[str, bool], ...]  # (what the bot may do, whether it may), in report order
 
 
-def check_telegram(
-    token: str, chats: Iterable[ChatUse], http: httpx.Client, sleep: Callable[[float], None]
-) -> None:
-    """Validate the Telegram setup; raises TelegramConfigError listing what is wrong.
+@dataclass(frozen=True)
+class BotInfo:
+    """What getMe says about the bot itself."""
 
-    Token, reachability and webhook problems abort at once; problems with chats are collected
-    and reported together.
+    bot_id: int
+    username: str
+    can_read_all_group_messages: bool
+
+
+@dataclass(frozen=True)
+class ChatCheck:
+    """The result of checking one chat: what the bot is there and whether it can post.
+
+    `problems` says what to fix, in order; empty when the chat is usable. For a channel with a
+    linked discussion group the group's facts are filled in too (when it could be looked up).
     """
+
+    chat_id: int | str
+    kind: str  # Telegram's chat type, or "?" when the chat could not be looked up
+    title: str
+    status: str = ""  # the bot's status there (administrator, member, ...); "" when unknown
+    rights: Rights = ()
+    linked_id: int | None = None
+    linked_title: str = ""
+    linked_status: str = ""
+    linked_rights: Rights = ()
+    problems: tuple[str, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        return not self.problems
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "chat_id": self.chat_id, "kind": self.kind, "title": self.title,
+            "status": self.status, "rights": [list(r) for r in self.rights],
+            "linked_id": self.linked_id, "linked_title": self.linked_title,
+            "linked_status": self.linked_status,
+            "linked_rights": [list(r) for r in self.linked_rights],
+            "problems": list(self.problems),
+        }
+
+    @staticmethod
+    def from_dict(data: dict[str, Any]) -> ChatCheck:
+        return ChatCheck(
+            data["chat_id"], data["kind"], data["title"], data["status"],
+            tuple((str(a), bool(b)) for a, b in data["rights"]),
+            data["linked_id"], data["linked_title"], data["linked_status"],
+            tuple((str(a), bool(b)) for a, b in data["linked_rights"]),
+            tuple(str(p) for p in data["problems"]),
+        )
+
+
+def make_call(token: str, http: httpx.Client, sleep: Callable[[float], None]) -> Call:
+    """A function that makes one Bot API call each (see `Call`)."""
     def call(method: str, **payload: object) -> Any:
         """The `result` of one Bot API call; a TelegramError for a refusal, a
         TelegramConfigError for 'cannot reach Telegram' and for a bad token string."""
@@ -67,6 +122,18 @@ def check_telegram(
         except (ValueError, KeyError, TypeError) as exc:
             raise TelegramConfigError(f"{method}: malformed response from Telegram") from exc
 
+    return call
+
+
+def check_telegram(
+    token: str, chats: Iterable[ChatUse], http: httpx.Client, sleep: Callable[[float], None]
+) -> None:
+    """Validate the Telegram setup; raises TelegramConfigError listing what is wrong.
+
+    Token, reachability and webhook problems abort at once; problems with chats are collected
+    and reported together (the first problem of each chat).
+    """
+    call = make_call(token, http, sleep)
     try:
         me = call("getMe")
     except TelegramConfigError:
@@ -98,10 +165,9 @@ def check_telegram(
     by_chat = _chat_keys(chats)
     problems: list[str] = []
     for chat_id, (keys, is_target) in by_chat.items():
-        try:
-            _check_chat(call, chat_id, bot_id, can_read_all, is_target)
-        except _ChatProblem as exc:
-            problems.append(f"chat {chat_id} ({', '.join(keys)}): {exc}")
+        result = inspect_chat(call, chat_id, bot_id, can_read_all, is_target)
+        if result.problems:
+            problems.append(f"chat {chat_id} ({', '.join(keys)}): {result.problems[0]}")
     if problems:
         raise TelegramConfigError(
             "Telegram setup problems:\n" + "\n".join(f"  - {p}" for p in problems)
@@ -127,104 +193,152 @@ def _chat_keys(chats: Iterable[ChatUse]) -> dict[int | str, tuple[list[str], boo
     return {chat_id: (keys, target) for chat_id, keys, target in found.values()}
 
 
-def _check_chat(
-    call: Callable[..., Any], chat_id: int | str, bot_id: int, can_read_all: bool, is_target: bool
-) -> None:
-    """Raises _ChatProblem when the bot cannot post to the chat (and, for a channel used as a
-    target, cannot read the forwarded posts in its discussion group)."""
+def read_bot(call: Call) -> BotInfo:
+    """getMe; raises TelegramError (TelegramConfigError when Telegram cannot be reached)."""
+    me = call("getMe")
+    try:
+        return BotInfo(
+            _int(me["id"]), str(me.get("username", "")), me.get("can_read_all_group_messages") is True
+        )
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise TelegramConfigError("getMe: malformed response from Telegram") from exc
+
+
+def inspect_chat(
+    call: Call, chat_id: int | str, bot_id: int, can_read_all: bool, is_target: bool = True
+) -> ChatCheck:
+    """Look at one chat and check that the bot can post there (and, for a channel used as a
+    target, read the forwarded posts in its discussion group). Problems come back in the result;
+    only 'cannot reach Telegram' raises (TelegramConfigError). This is the one check, for the
+    startup validation and for the chat report alike."""
     try:
         chat = call("getChat", chat_id=chat_id)
-        kind = chat.get("type")
+        kind = str(chat.get("type"))
         linked = chat.get("linked_chat_id")
         can_send = (chat.get("permissions") or {}).get("can_send_messages")
+        title = _title(chat)
     except TelegramConfigError:
         raise
     except (TelegramError, AttributeError) as exc:
-        raise _ChatProblem(f"cannot look up the chat ({_describe(exc)}). {CHAT_HINT}") from exc
+        return ChatCheck(chat_id, "?", "", problems=(
+            f"cannot look up the chat ({_describe(exc)}). {CHAT_HINT}",))
     if kind == "private":
         try:
             call("sendChatAction", chat_id=chat_id, action="typing")  # sends no message
         except TelegramConfigError:
             raise
         except TelegramError as exc:
-            raise _ChatProblem(
+            return ChatCheck(chat_id, kind, title, problems=(
                 f"the bot cannot write to this private chat ({_describe(exc)}); open the bot "
-                "in Telegram and press Start (or unblock it)"
-            ) from exc
-        return
-    _check_member(call, chat_id, kind, bot_id, can_send)
-    if kind == "channel" and is_target and isinstance(linked, int):
-        _check_discussion(call, chat_id, linked, bot_id, can_read_all)
+                "in Telegram and press Start (or unblock it)",))
+        return ChatCheck(chat_id, kind, title)
+    status, rights, problem = _inspect_member(call, chat_id, kind, bot_id, can_send)
+    problems = [problem] if problem else []
+    result = ChatCheck(chat_id, kind, title, status, rights)
+    if kind == "channel" and is_target and isinstance(linked, int) and not isinstance(linked, bool):
+        group = _inspect_discussion(call, chat_id, linked, bot_id, can_read_all)
+        result = replace(
+            result, linked_id=linked, linked_title=group.title, linked_status=group.status,
+            linked_rights=group.rights,
+        )
+        problems += group.problems
+    return replace(result, problems=tuple(problems))
 
 
-def _check_discussion(
-    call: Callable[..., Any], channel_id: int | str, group_id: int, bot_id: int, can_read_all: bool
-) -> None:
+def _title(chat: dict[str, Any]) -> str:
+    person = " ".join(str(chat[k]) for k in ("first_name", "last_name") if chat.get(k))
+    return str(chat.get("title") or person or chat.get("username") or chat.get("id") or "?")
+
+
+def _inspect_discussion(
+    call: Call, channel_id: int | str, group_id: int, bot_id: int, can_read_all: bool
+) -> ChatCheck:
+    """The bot in the discussion group of a channel (problems in the result)."""
     where = f"discussion group {group_id} of channel {channel_id}"
     try:
         group = call("getChat", chat_id=group_id)
-        kind = group.get("type")
+        kind = str(group.get("type"))
         can_send = (group.get("permissions") or {}).get("can_send_messages")
+        title = _title(group)
     except TelegramConfigError:
         raise
     except (TelegramError, AttributeError) as exc:
-        raise _ChatProblem(
-            f"cannot look up the {where} ({_describe(exc)}). Add the bot to the group as an administrator"
-        ) from exc
-    try:
-        status = _check_member(call, group_id, kind, bot_id, can_send, where)
-    except _ChatProblem as exc:
-        raise _ChatProblem(f"{exc} Add the bot to the group as an administrator.") from exc
-    if status not in ("creator", "administrator") and not can_read_all:
-        raise _ChatProblem(
+        return ChatCheck(group_id, "?", "", problems=(
+            f"cannot look up the {where} ({_describe(exc)}). "
+            "Add the bot to the group as an administrator",))
+    status, rights, problem = _inspect_member(call, group_id, kind, bot_id, can_send, where)
+    problems: list[str] = []
+    if problem:
+        problems.append(f"{problem} Add the bot to the group as an administrator.")
+    elif status not in ("creator", "administrator") and not can_read_all:
+        problems.append(
             f"the bot cannot see the forwarded posts of channel {channel_id} in its {where}: "
             "it is not an administrator there and privacy mode is on. Add the bot to the group "
             "as an administrator."
         )
+    return ChatCheck(group_id, kind, title, status, rights, problems=tuple(problems))
 
 
-def _check_member(
-    call: Callable[..., Any], chat_id: int | str, kind: object, bot_id: int,
-    group_can_send: object, where: str = "this chat",
-) -> str:
-    """The bot's membership status in a channel or group; _ChatProblem if it cannot post."""
+def _inspect_member(
+    call: Call, chat_id: int | str, kind: str, bot_id: int, group_can_send: object,
+    where: str = "this chat",
+) -> tuple[str, Rights, str | None]:
+    """The bot's membership status in a channel or group, what it may do there, and what is
+    wrong (None: it can post)."""
     try:
         member = call("getChatMember", chat_id=chat_id, user_id=bot_id)
         status = str(member.get("status"))
     except TelegramConfigError:
         raise
     except (TelegramError, AttributeError) as exc:
-        raise _ChatProblem(f"cannot read the bot's membership in {where} ({_describe(exc)})") from exc
+        return "", (), f"cannot read the bot's membership in {where} ({_describe(exc)})"
+    if kind == "channel":
+        rights: Rights = tuple(
+            (label, status == "creator" or member.get(key) is True)
+            for label, key in CHANNEL_RIGHTS
+        )
+    else:
+        rights = (("Send messages", _may_send(status, member, group_can_send)),)
     if status == "creator":
-        return status
+        return status, rights, None
     if kind == "channel":
         if status != "administrator" or member.get("can_post_messages") is not True:
-            raise _ChatProblem(
+            return status, rights, (
                 f"the bot is not an administrator of {where} with the Post messages right; "
                 "add it as an administrator and allow it to post messages."
             )
-        return status
+        return status, rights, None
     if kind not in GROUP_TYPES:
-        raise _ChatProblem(f"unsupported chat type {kind!r}")
+        return status, rights, f"unsupported chat type {kind!r}"
     if status == "administrator":
-        return status
+        return status, rights, None
     if status == "member":
         if group_can_send is False:
-            raise _ChatProblem(
+            return status, rights, (
                 f"members of {where} may not send messages; make the bot an administrator "
                 "or allow members to send messages."
             )
     elif status == "restricted":
         if member.get("is_member") is not True or member.get("can_send_messages") is not True:
-            raise _ChatProblem(
+            return status, rights, (
                 f"the bot is restricted in {where} and may not send messages; lift the "
                 "restriction or make the bot an administrator."
             )
     else:  # left, kicked, or something unknown
-        raise _ChatProblem(
+        return status, rights, (
             f"the bot is not a member of {where} (status: {status}); add it to the group."
         )
-    return str(status)
+    return status, rights, None
+
+
+def _may_send(status: str, member: dict[str, Any], group_can_send: object) -> bool:
+    if status in ("creator", "administrator"):
+        return True
+    if status == "member":
+        return group_can_send is not False
+    if status == "restricted":
+        return member.get("is_member") is True and member.get("can_send_messages") is True
+    return False
 
 
 def _describe(exc: Exception) -> str:

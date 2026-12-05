@@ -206,11 +206,16 @@ Limits: album ≤ 10 photos, caption ≤ 1024 chars, text message ≤ 4096 chars
 - Table `messages`: the message map above; table `heart_users`: who hearted which message
   (groups / private chats). `listings` also stores the URL and the watched flag;
   existing databases are migrated in place.
+- Table `known_chats`: chats the bot was reported in (id, kind, title, linked group, usable flag, last check result as JSON, where its report message is, remembered flag). See ADR 0003.
 - Notify **once per listing per search**.
 - A listing that did not match is re-evaluated if its description hash changes; if it
   now matches, notify.
 - **First run of a search** (no state for it): seed seen listings silently, fetching a few
   result pages. Unless `backfill: true`, in which case current matches are notified.
+
+## Known chats
+
+`tgpost/check.py` holds one rights check, `inspect_chat`, returning a `ChatCheck` (status, rights, linked group, list of problems). The startup check and the Admin chat report both use it. The listener asks for `my_chat_member` in `allowed_updates` (one identical list for every getUpdates call) and hands those updates to `watcher/chatreport.py`, which checks the chat, stores it in `known_chats`, and sends or edits (`editMessageText`) the report in the Admin chat. Buttons: use as default (`default_chat_id` setting), remember, ignore (confirm, `leaveChat`, forget). If a chat in use by a Watch or as the default becomes unusable, the Admin chat gets a warning naming the Watches; nothing is paused.
 
 ## Failure handling
 

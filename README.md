@@ -608,6 +608,25 @@ If the config file still contains Source sections or `telegram:` chat ids that a
 live in the database since the first start imported them), the Admin chat gets one warning at
 each start.
 
+## Chat report
+
+When the bot is added to a channel or group, or its status or rights there change, the Admin chat gets one report message for that chat (the bot listens for Telegram's `my_chat_member` updates). Later changes for the same chat **edit that message in place**; a new message appears only for a warning. Chats the bot is in while there is no Admin chat, private chats and the Admin chat itself are not reported.
+
+| Line | Meaning |
+| ---- | ------- |
+| `Channel "News"` / `Group "Family"` | Kind and title of the chat. |
+| `Bot: administrator` | The bot's status there (`administrator`, `member`, `left`, `kicked`). |
+| `Post messages: yes/no` | Channel only: the right the bot needs to post. Required. |
+| `Edit messages`, `Delete messages` | Channel only: needed to update and clean up Posts (hearts, expiry). Shown, with a hint when missing, but they do not block the chat. |
+| `Send messages` | Group only: whether the bot may send. Required. |
+| `Discussion group: "..."`, `Bot there: ...` | Channel only: the linked discussion group (comments mode) and the bot's status in it. The bot must be an administrator there. |
+| `Not usable yet. To fix:` | A list of what is missing. It is the same check the watcher runs at startup. The report is edited as soon as the fix is made, also when the bot is added to the discussion group. Only **Ignore** is offered. |
+| `Ready: the bot can post here.` | The checks pass. **Use as default chat** and **Remember** are offered. |
+
+**Use as default chat** stores the chat as the default: Watches without a `chat_id` post there (and not to the Admin chat). **Remember** keeps the chat in the list of known chats. **Ignore** asks **Confirm** / **Cancel**; on Confirm the bot leaves the chat and forgets it, Cancel changes nothing. Known chats (id, kind, title, linked group, last check result) are stored in the database.
+
+If the bot is removed from a chat, or loses a needed right there, and a Watch or the default chat uses it, the Admin chat is warned at once, naming the Watches (a discussion group counts for the channel it belongs to). Nothing is paused automatically.
+
 ## How it behaves
 
 - `watcher --once` dry-runs every configured Source, `watcher --once --source kleinanzeigen`

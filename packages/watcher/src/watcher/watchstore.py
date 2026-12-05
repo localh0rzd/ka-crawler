@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from tgpost import ChatCheck
+
 from .sources import SOURCES
 
 _SCHEMA = """
@@ -38,9 +40,48 @@ CREATE TABLE IF NOT EXISTS chat_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS known_chats (
+    chat_id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    linked_chat_id INTEGER,
+    usable INTEGER NOT NULL,
+    check_result TEXT NOT NULL,
+    report_chat_id INTEGER,
+    report_message_id INTEGER,
+    remembered INTEGER NOT NULL DEFAULT 0
+);
 """
 
 CHAT_KEYS = ("admin_chat_id", "default_chat_id")  # the keys of `chat_settings` (ADR 0003)
+
+
+@dataclass(frozen=True)
+class KnownChat:
+    """A channel or group the bot was added to and reported to the Admin chat: the last check
+    result, where its report message is (to edit it in place) and whether the Admin chose to
+    keep it."""
+
+    chat_id: int
+    check: ChatCheck
+    report_chat_id: int | None = None
+    report_message_id: int | None = None
+    remembered: bool = False
+
+    @property
+    def usable(self) -> bool:
+        return self.check.ok
+
+    @property
+    def title(self) -> str:
+        return self.check.title
+
+
+def _known(row: tuple[Any, ...]) -> KnownChat:
+    return KnownChat(row[0], ChatCheck.from_dict(json.loads(row[1])), row[2], row[3], bool(row[4]))
+
+
+_KNOWN_COLUMNS = "chat_id, check_result, report_chat_id, report_message_id, remembered"
 
 
 def _has_paused(db: sqlite3.Connection) -> bool:
@@ -177,6 +218,55 @@ class WatchStore:
                     "INSERT OR IGNORE INTO chat_settings (key, value) VALUES (?, ?)",
                     (key, json.dumps(value)),
                 )
+
+    # ---- Known chats (ADR 0003) --------------------------------------------------------------
+    def known_chat(self, chat_id: int) -> KnownChat | None:
+        row = self._db.execute(
+            f"SELECT {_KNOWN_COLUMNS} FROM known_chats WHERE chat_id = ?", (chat_id,)).fetchone()
+        return _known(row) if row else None
+
+    def known_chats(self) -> list[KnownChat]:
+        """Every Known chat, in the order they were first reported."""
+        return [_known(row) for row in self._db.execute(
+            f"SELECT {_KNOWN_COLUMNS} FROM known_chats ORDER BY rowid")]
+
+    def known_chats_linked_to(self, group_id: int) -> list[KnownChat]:
+        """The Known channels whose discussion group is `group_id`."""
+        return [_known(row) for row in self._db.execute(
+            f"SELECT {_KNOWN_COLUMNS} FROM known_chats WHERE linked_chat_id = ? ORDER BY rowid",
+            (group_id,))]
+
+    def save_known_chat(self, chat_id: int, check: ChatCheck) -> None:
+        """Store the result of a check (a new Known chat, or the new result of one: its report
+        message and whether it is remembered stay)."""
+        with self._db:
+            self._db.execute(
+                "INSERT INTO known_chats (chat_id, kind, title, linked_chat_id, usable, "
+                "check_result) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET "
+                "kind = excluded.kind, title = excluded.title, "
+                "linked_chat_id = excluded.linked_chat_id, usable = excluded.usable, "
+                "check_result = excluded.check_result",
+                (chat_id, check.kind, check.title, check.linked_id, int(check.ok),
+                 json.dumps(check.to_dict())),
+            )
+
+    def set_report_message(self, chat_id: int, in_chat: int, message_id: int) -> None:
+        """Where the report of the chat is (in the Admin chat `in_chat`)."""
+        with self._db:
+            self._db.execute(
+                "UPDATE known_chats SET report_chat_id = ?, report_message_id = ? "
+                "WHERE chat_id = ?", (in_chat, message_id, chat_id))
+
+    def set_remembered(self, chat_id: int, remembered: bool = True) -> None:
+        with self._db:
+            self._db.execute(
+                "UPDATE known_chats SET remembered = ? WHERE chat_id = ?",
+                (int(remembered), chat_id))
+
+    def forget_known_chat(self, chat_id: int) -> bool:
+        with self._db:
+            return self._db.execute(
+                "DELETE FROM known_chats WHERE chat_id = ?", (chat_id,)).rowcount > 0
 
     def is_empty(self) -> bool:
         """No Watches and no Source settings yet: the state of a database before the one-time

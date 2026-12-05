@@ -23,6 +23,7 @@ from tgpost import (
 from watchconfig import ConfigError
 
 from .adminchat import Dispatcher
+from .chatreport import ChatReporter, make_inspector
 from .commands import build_dispatcher
 from .hub import TelegramHub
 from .listener import AdminListener
@@ -156,6 +157,8 @@ class Orchestrator:
                 hub, self._db_path, self._admin, self._dispatcher, self._stop, self._wait,
                 poll_timeout=self._listen_poll, gap=self._listen_gap,
                 error_pause=self._error_pause, control=self, codes=self._codes,
+                reporter=ChatReporter(
+                    hub, make_inspector(self._token, self._http, self._sleep)),
             )
             listener_thread = threading.Thread(target=listener.run, name="admin-listener")
             listener_thread.start()
@@ -275,9 +278,16 @@ class Orchestrator:
         new Admin chat, and every running Source reloads so that its Watches without a
         `chat_id` post to the new chats from their next cycle."""
         with WatchStore(self._db_path) as store:
-            stored = store.chat_settings().get("admin_chat_id")
+            settings = store.chat_settings()
+            stored = settings.get("admin_chat_id")
+            default = settings.get("default_chat_id")
         if stored is not None:
             self._admin = stored
+        if default is not None and self._hub is not None:
+            try:  # a channel with a linked group posts its descriptions as comments
+                self._hub.discover([default])
+            except ChatLookupError as exc:
+                log.warning("default chat %s: %s", default, exc)
         for name in SOURCES:
             if self.is_running(name) and self._section(name) is not None:
                 self.changed(name)

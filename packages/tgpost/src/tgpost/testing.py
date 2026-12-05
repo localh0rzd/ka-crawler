@@ -105,6 +105,7 @@ class FakeTelegram:
         # getChatMember answers; default: administrator (a channel: with post rights)
         self.members: dict[int | str, dict[str, Any]] = {}
         self.action_errors: dict[int | str, tuple[int, str]] = {}  # sendChatAction failures
+        self.left: list[int | str] = []  # chats the bot left (leaveChat)
         self.file_names: dict[str, str] = {}  # file id -> file name
         self.files: dict[str, bytes] = {}  # file id -> content, served by getFile and the file host
         self.last_offset = 0
@@ -135,12 +136,37 @@ class FakeTelegram:
         """No message was sent or edited; reading updates (getUpdates) is allowed."""
         return not self.tg and all(q.method == "getUpdates" for q in self.queries)
 
-    def add_channel(self, channel_id: int, discussion_id: int) -> None:
+    def add_channel(
+        self, channel_id: int, discussion_id: int, *, title: str | None = None,
+        discussion_title: str | None = None,
+    ) -> None:
         self.channels[channel_id] = discussion_id
         self.chats[channel_id] = {
             "id": channel_id, "type": "channel", "linked_chat_id": discussion_id,
         }
         self.chats[discussion_id] = {"id": discussion_id, "type": "supergroup"}
+        if title is not None:
+            self.chats[channel_id]["title"] = title
+        if discussion_title is not None:
+            self.chats[discussion_id]["title"] = discussion_title
+
+    def my_chat_member(
+        self, chat: int, status: str, *, old_status: str = "left", user: int = 7, **rights: Any
+    ) -> None:
+        """The bot's own membership in `chat` changes to `status` (with `rights`, e.g.
+        `can_post_messages=True`): getChatMember answers that from now on, and a
+        `my_chat_member` update is queued, like Telegram does when the bot is added to a chat,
+        removed from it or its rights change. The chat must be in `chats` (see `add_channel`)
+        or it is taken for a supergroup."""
+        info = self.chats.setdefault(chat, {"id": chat, "type": "supergroup"})
+        member = {"status": status, **rights}
+        self.members[chat] = member
+        self.queue_update({"my_chat_member": {
+            "chat": {k: v for k, v in info.items() if k != "linked_chat_id"},
+            "from": {"id": user},
+            "old_chat_member": {"user": {"id": self.bot_id}, "status": old_status},
+            "new_chat_member": {"user": {"id": self.bot_id}, **member},
+        }})
 
     def queue_update(self, update: dict[str, Any]) -> None:
         """Make an update (e.g. a reaction) visible to the next getUpdates."""
@@ -193,11 +219,13 @@ class FakeTelegram:
         self.file_names[file_id] = name
         return file_id
 
-    def press(self, chat: int, data: str, *, user: int = 7, query_id: str = "q1") -> None:
-        """A user presses an inline button with `data` on a message in `chat`."""
+    def press(
+        self, chat: int, data: str, *, user: int = 7, query_id: str = "q1", message_id: int = 8000
+    ) -> None:
+        """A user presses an inline button with `data` on message `message_id` in `chat`."""
         self.queue_update({"callback_query": {
             "id": query_id, "from": {"id": user}, "data": data,
-            "message": {"message_id": 8000, "chat": {"id": chat}},
+            "message": {"message_id": message_id, "chat": {"id": chat}},
         }})
 
     def release_forwards(self) -> None:
@@ -289,7 +317,8 @@ class FakeTelegram:
                 assert rec.json["user_id"] == self.bot_id
                 chat_type = self.chats.get(chat_id, {}).get("type", "private")
                 member = self.members.get(chat_id) or (
-                    {"status": "administrator", "can_post_messages": True}
+                    {"status": "administrator", "can_post_messages": True,
+                     "can_edit_messages": True, "can_delete_messages": True}
                     if chat_type == "channel" else {"status": "administrator"}
                 )
                 return httpx.Response(200, json={"ok": True, "result": {
@@ -310,6 +339,12 @@ class FakeTelegram:
             result: Any = self._posted(rec.chat_id, len(rec.media))
         elif method in ("sendMessage", "sendPhoto", "sendDocument"):
             result = self._posted(rec.chat_id, 1)[0]
+        elif method == "leaveChat":
+            assert rec.json is not None
+            chat_id = rec.json["chat_id"]
+            self.left.append(chat_id)
+            self.my_chat_member(chat_id, "left", old_status="administrator", user=self.bot_id)
+            result = True
         else:
             result = {}
         return httpx.Response(200, json={"ok": True, "result": result})

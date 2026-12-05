@@ -86,6 +86,7 @@ class AdminContext:
     hub: TelegramHub
     control: SourceControl  # tell the Orchestrator what a change to the store means
     callback_id: str | None = None  # set when a button was pressed
+    message_id: int | None = None  # the message that button is on (to edit it in place)
     answered: bool = field(default=False, init=False)
 
     def say(

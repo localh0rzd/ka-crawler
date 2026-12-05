@@ -74,10 +74,24 @@ class TelegramHub:
     def send_message(
         self, chat_id: int | str, text: str, *, parse_mode: str | None = None,
         reply_markup: dict[str, Any] | None = None,
-    ) -> None:
+    ) -> int | None:
+        """Send one message; the id of the sent message (None when Telegram gave none)."""
         with self._exclusive():
-            self._poster.send_message(
+            return self._poster.send_message(
                 chat_id, text, parse_mode=parse_mode, reply_markup=reply_markup)
+
+    def edit_message_text(
+        self, chat_id: int | str, message_id: int, text: str, *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> bool:
+        """Edit a message in place; False when it no longer exists (see `Poster`)."""
+        with self._exclusive():
+            return self._poster.edit_message_text(
+                chat_id, message_id, text, reply_markup=reply_markup)
+
+    def leave_chat(self, chat_id: int | str) -> None:
+        with self._exclusive():
+            self._poster.leave_chat(chat_id)
 
     def send_document(
         self, chat_id: int | str, filename: str, content: bytes, caption: str | None = None

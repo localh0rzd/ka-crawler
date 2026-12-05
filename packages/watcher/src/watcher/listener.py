@@ -8,7 +8,6 @@ presses are handled here, in the Admin chat only.
 from __future__ import annotations
 
 import logging
-import re
 import sqlite3
 import threading
 from collections.abc import Callable, Mapping
@@ -18,24 +17,13 @@ from typing import Any
 from tgpost import TelegramError
 
 from .adminchat import AdminContext, Dispatcher
+from .chatreport import ChatReporter, numeric_chat_id
 from .hub import TelegramHub
 from .setupcode import SetupCodes
 from .source import SourceControl
 from .watchstore import WatchStore
 
 log = logging.getLogger(__name__)
-
-
-def numeric_chat_id(value: int | str | None) -> int | None:
-    """The number of a chat id as Telegram reports it in updates: a number, or a string of
-    digits as a quoted YAML value gives (`"-100123"`). A `@name` has none."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str) and re.fullmatch(r"-?\d+", value.strip()):
-        return int(value.strip())
-    return None
 
 
 CLAIMABLE_CHATS = frozenset({"private", "group", "supergroup"})  # not "channel"
@@ -71,8 +59,10 @@ class AdminListener:
         error_pause: float,
         control: SourceControl,
         codes: SetupCodes | None = None,
+        reporter: ChatReporter | None = None,
     ) -> None:
         self._control = control
+        self._reporter = reporter
         self._codes = codes if codes is not None else SetupCodes()
         self._hub, self._db_path, self._dispatcher = hub, db_path, dispatcher
         self._stop, self._sleep = stop, sleep
@@ -105,6 +95,10 @@ class AdminListener:
             store.close()
 
     def _handle(self, store: WatchStore, update: Mapping[str, Any]) -> None:
+        member = update.get("my_chat_member")
+        if member is not None:
+            self._member_changed(store, member)
+            return
         query = update.get("callback_query")
         message = query["message"] if query else update.get("message")
         chat_id = (message or {}).get("chat", {}).get("id")
@@ -117,6 +111,7 @@ class AdminListener:
         ctx = AdminContext(
             self._admin, store, self._hub, self._control,
             callback_id=query["id"] if query else None,
+            message_id=query["message"].get("message_id") if query else None,
         )
         try:
             if query:
@@ -131,6 +126,17 @@ class AdminListener:
             self._try(lambda: ctx.say("Sorry, that failed. The log has the details."))
         finally:
             self._try(ctx.answer)  # the button stops spinning whatever happened
+
+    def _member_changed(self, store: WatchStore, member: Mapping[str, Any]) -> None:
+        """The bot's own status in a chat changed: report it to the Admin chat."""
+        if self._reporter is None:
+            return
+        try:
+            self._reporter.on_my_chat_member(store, self._admin, member)
+        except TelegramError as exc:
+            log.warning("could not report a chat to the Admin chat: %s", exc)
+        except Exception:  # noqa: BLE001 - a bug in one report must not end the listener
+            log.exception("reporting a chat to the Admin chat failed")
 
     def _try_claim(self, store: WatchStore, message: Mapping[str, Any]) -> None:
         """A message from a chat that is not the Admin chat. `/claim <code>` (or
@@ -189,7 +195,7 @@ class AdminListener:
         return rest.strip()
 
     @staticmethod
-    def _try(action: Callable[[], None]) -> None:
+    def _try(action: Callable[[], object]) -> None:
         try:
             action()
         except TelegramError as exc:

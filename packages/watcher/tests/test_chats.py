@@ -1,0 +1,408 @@
+"""Known chats: the report the Admin chat gets from `my_chat_member` updates (ADR 0003, spec
+decisions 9, 11, 12, 16), seen through a running Orchestrator and the fake Bot API."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+from tgpost import ALLOWED_UPDATES
+from tgpost.testing import FakeTelegram, TgRequest
+
+from watcher.adminchat import encode_callback
+from watcher.chatreport import users_of
+from watcher.testing import wait_until
+from watcher.watchstore import WatchStore
+
+from .test_admin import buttons, by_method, texts
+from .test_claim import settle
+from .test_orchestrator import ADMIN, Running
+
+CH = -1001000000001
+GR = -1001000000002
+CH2 = -1001000000003
+FULL = {"can_post_messages": True, "can_edit_messages": True, "can_delete_messages": True}
+
+
+@pytest.fixture
+def tg() -> FakeTelegram:
+    fake = FakeTelegram()
+    fake.add_channel(CH, GR, title="News", discussion_title="News chat")
+    return fake
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> Path:
+    return tmp_path / "state.db"
+
+
+def edits(tg: FakeTelegram) -> list[TgRequest]:
+    return by_method(tg, "editMessageText")
+
+
+def edit_text(req: TgRequest) -> str:
+    assert req.json is not None
+    return str(req.json["text"])
+
+
+def known(db: Path, chat: int):  # type: ignore[no-untyped-def]
+    with WatchStore(db) as store:
+        return store.known_chat(chat)
+
+
+def with_watches(db: Path, **chats: int | None) -> None:
+    """A mydealz Source with one Watch per keyword: its chat_id (None: no chat_id)."""
+    watches = [{"name": name, **({"chat_id": chat} if chat is not None else {})}
+               for name, chat in chats.items()]
+    with WatchStore(db) as store:
+        store.import_sections({"mydealz": {"interval": 90, "watches": watches}})
+
+
+# ---- the report ---------------------------------------------------------------------------------
+def test_a_channel_without_rights_is_reported_with_what_to_fix(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        tg.my_chat_member(CH, "administrator", can_post_messages=False)
+        wait_until(lambda: bool(texts(tg)))
+    [report] = by_method(tg, "sendMessage")
+    text = report.text
+    assert report.chat_id == ADMIN
+    assert 'Channel "News"' in text and "Bot: administrator" in text
+    assert "Post messages: no" in text and "Edit messages: no" in text
+    assert "Delete messages: no" in text
+    assert 'Discussion group: "News chat"' in text and "Bot there: administrator" in text
+    assert "Not usable yet" in text and "Post messages right" in text
+    assert [label for label, _ in buttons(report)] == ["Ignore"]  # cannot be chosen yet
+    chat = known(db, CH)
+    assert chat is not None and not chat.usable and chat.report_message_id == 501
+
+
+def test_granting_the_rights_edits_the_report_and_offers_the_buttons(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        tg.my_chat_member(CH, "administrator", can_post_messages=False)
+        wait_until(lambda: bool(texts(tg)))
+        tg.my_chat_member(CH, "administrator", old_status="administrator", **FULL)
+        wait_until(lambda: bool(edits(tg)))
+    assert len(texts(tg)) == 1  # still the one message
+    [edit] = edits(tg)
+    assert edit.json is not None and edit.json["message_id"] == 501
+    assert edit.chat_id == ADMIN
+    text = edit_text(edit)
+    assert "Ready" in text and "Post messages: yes" in text and "Not usable" not in text
+    assert [label for label, _ in buttons(edit)] == [
+        "Use as default chat", "Remember", "Ignore"]
+    chat = known(db, CH)
+    assert chat is not None and chat.usable and chat.check.linked_id == GR
+
+
+def test_edit_and_delete_rights_are_shown_and_recommended_but_not_required(
+    tg: FakeTelegram, db: Path
+):
+    with Running([], tg, db):
+        tg.my_chat_member(CH, "administrator", can_post_messages=True)
+        wait_until(lambda: bool(texts(tg)))
+    [report] = by_method(tg, "sendMessage")
+    assert "Edit messages: no" in report.text and "Also allow Edit messages" in report.text
+    assert "Use as default chat" in [label for label, _ in buttons(report)]  # the checks pass
+
+
+def test_a_linked_group_without_the_bot_is_listed_then_fixed_in_the_same_report(
+    tg: FakeTelegram, db: Path
+):
+    tg.members[GR] = {"status": "left"}
+    with Running([], tg, db):
+        tg.my_chat_member(CH, "administrator", **FULL)
+        wait_until(lambda: bool(texts(tg)))
+        [report] = by_method(tg, "sendMessage")
+        assert "Bot there: left" in report.text
+        assert f"discussion group {GR} of channel {CH}" in report.text and "Not usable" in report.text
+        assert [label for label, _ in buttons(report)] == ["Ignore"]
+        tg.my_chat_member(GR, "administrator")  # the bot is added to the discussion group
+        wait_until(lambda: bool(edits(tg)))
+    [edit] = edits(tg)
+    assert edit.json is not None and edit.json["message_id"] == 501  # the channel's report
+    assert "Ready" in edit_text(edit) and "Bot there: administrator" in edit_text(edit)
+    assert "Use as default chat" in [label for label, _ in buttons(edit)]
+    group_report = [t for t in texts(tg) if t.startswith('Group "News chat"')]
+    assert len(group_report) == 1  # the group has its own report
+
+
+def test_a_group_with_privacy_mode_on_and_no_admin_rights_is_listed(tg: FakeTelegram, db: Path):
+    tg.members[GR] = {"status": "member"}
+    with Running([], tg, db):
+        tg.my_chat_member(CH, "administrator", **FULL)
+        wait_until(lambda: bool(texts(tg)))
+    [report] = by_method(tg, "sendMessage")
+    assert "privacy mode is on" in report.text and "Bot there: member" in report.text
+
+
+def test_a_plain_group_is_reported_with_whether_the_bot_may_send(tg: FakeTelegram, db: Path):
+    tg.chats[-555] = {"id": -555, "type": "group", "title": "Family",
+                      "permissions": {"can_send_messages": False}}
+    with Running([], tg, db):
+        tg.my_chat_member(-555, "member")
+        wait_until(lambda: bool(texts(tg)))
+    [report] = by_method(tg, "sendMessage")
+    assert report.text.startswith('Group "Family"') and "Send messages: no" in report.text
+    assert "may not send messages" in report.text
+
+
+def test_private_chats_and_chats_while_there_is_no_admin_chat_are_not_reported(
+    tg: FakeTelegram, db: Path
+):
+    tg.chats[321] = {"id": 321, "type": "private", "first_name": "Ann"}
+    with Running([], tg, db):
+        tg.my_chat_member(321, "kicked", old_status="member")  # a user blocked the bot
+        settle(tg)
+    assert not tg.tg and known(db, 321) is None
+    tg2 = FakeTelegram()
+    tg2.add_channel(CH, GR)
+    with Running([], tg2, db.with_name("other.db"), admin=None):
+        tg2.my_chat_member(CH, "administrator", **FULL)
+        settle(tg2)
+    assert not tg2.tg and known(db.with_name("other.db"), CH) is None
+
+
+# ---- the buttons --------------------------------------------------------------------------------
+def ready_report(tg: FakeTelegram) -> None:
+    tg.my_chat_member(CH, "administrator", **FULL)
+    wait_until(lambda: bool(texts(tg)))
+
+
+def test_use_as_default_chat_stores_the_default_and_watches_follow_it(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=None, tv=None, other=7)
+    with Running([], tg, db):
+        ready_report(tg)
+        assert users_of_chat(db, CH).watches == ()
+        tg.press(ADMIN, encode_callback("chatdef", str(CH)), message_id=501)
+        wait_until(lambda: bool(edits(tg)))
+    with WatchStore(db) as store:
+        assert store.chat_settings()["default_chat_id"] == CH
+        assert store.known_chat(CH).remembered  # type: ignore[union-attr]
+    assert users_of_chat(db, CH).watches == ("tech", "tv")  # those without a chat_id follow it
+    [edit] = edits(tg)
+    assert edit.json is not None and edit.json["message_id"] == 501
+    assert "default chat" in edit_text(edit)
+    assert [label for label, _ in buttons(edit)] == ["Ignore"]
+    assert any(q.method == "getChat" and q.json == {"chat_id": CH} for q in tg.queries)
+
+
+def users_of_chat(db: Path, chat: int):  # type: ignore[no-untyped-def]
+    with WatchStore(db) as store:
+        return users_of(store, chat)
+
+
+def test_an_unusable_chat_cannot_become_the_default(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        tg.my_chat_member(CH, "administrator", can_post_messages=False)
+        wait_until(lambda: bool(texts(tg)))
+        tg.press(ADMIN, encode_callback("chatdef", str(CH)), message_id=501)  # an old button
+        tg.press(ADMIN, encode_callback("chatmem", str(CH)), message_id=501)
+        settle(tg)
+    with WatchStore(db) as store:
+        assert "default_chat_id" not in store.chat_settings()
+        assert not store.known_chat(CH).remembered  # type: ignore[union-attr]
+
+
+def test_remember_keeps_the_chat_and_changes_the_buttons(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.press(ADMIN, encode_callback("chatmem", str(CH)), message_id=501)
+        wait_until(lambda: bool(edits(tg)))
+    [edit] = edits(tg)
+    assert "Remembered" in edit_text(edit)
+    assert [label for label, _ in buttons(edit)] == ["Use as default chat", "Ignore"]
+    with WatchStore(db) as store:
+        assert store.known_chat(CH).remembered  # type: ignore[union-attr]
+        assert "default_chat_id" not in store.chat_settings()
+
+
+def test_a_new_default_chat_takes_over_the_marker_from_the_old_one(tg: FakeTelegram, db: Path):
+    tg.add_channel(CH2, GR, title="Deals")
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.my_chat_member(CH2, "administrator", **FULL)
+        wait_until(lambda: len(texts(tg)) == 2)
+        tg.press(ADMIN, encode_callback("chatdef", str(CH)), message_id=501)
+        wait_until(lambda: len(edits(tg)) == 1)
+        tg.press(ADMIN, encode_callback("chatdef", str(CH2)), message_id=501 + 1)
+        wait_until(lambda: len(edits(tg)) == 3)
+    [_, new, old] = edits(tg)  # CH2's report, then CH's: no longer the default
+    assert "This is the default chat" in edit_text(new)
+    assert "default chat" not in edit_text(old).replace("Use as default chat", "")
+    assert "Use as default chat" in [label for label, _ in buttons(old)]
+
+
+def test_ignore_asks_and_confirm_leaves_the_chat_and_forgets_it(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.press(ADMIN, encode_callback("chatign", str(CH)), message_id=501)
+        wait_until(lambda: bool(edits(tg)))
+        [ask] = edits(tg)
+        assert [label for label, _ in buttons(ask)] == ["Confirm", "Cancel"]
+        assert "Leave" in edit_text(ask) and tg.left == []  # nothing happens before Confirm
+        confirm = dict((label, data) for label, data in buttons(ask))["Confirm"]
+        tg.press(ADMIN, confirm, message_id=501)
+        wait_until(lambda: len(edits(tg)) == 2 and tg.left == [CH])
+        settle(tg)  # the "left" update the bot gets afterwards does not bring the chat back
+    assert by_method(tg, "leaveChat")[0].json == {"chat_id": CH}
+    assert "Left" in edit_text(edits(tg)[1]) and edits(tg)[1].json["reply_markup"] == {  # type: ignore[index]
+        "inline_keyboard": []}
+    assert known(db, CH) is None
+    assert len(texts(tg)) == 1  # no new report, no warning
+
+
+def test_cancel_changes_nothing(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.press(ADMIN, encode_callback("chatign", str(CH)), message_id=501)
+        wait_until(lambda: bool(edits(tg)))
+        tg.press(ADMIN, encode_callback("chatno", str(CH)), message_id=501)
+        wait_until(lambda: len(edits(tg)) == 2)
+        settle(tg)
+    assert tg.left == [] and by_method(tg, "leaveChat") == []
+    back = edits(tg)[1]
+    assert [label for label, _ in buttons(back)] == ["Use as default chat", "Remember", "Ignore"]
+    assert known(db, CH) is not None
+
+
+def test_ignoring_a_chat_in_use_names_the_watches_in_the_question(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=CH)
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.press(ADMIN, encode_callback("chatign", str(CH)), message_id=501)
+        wait_until(lambda: bool(edits(tg)))
+    assert "tech" in edit_text(edits(tg)[0])
+
+
+def test_a_button_of_a_forgotten_chat_is_answered(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        tg.press(ADMIN, encode_callback("chatdef", str(CH)), message_id=501)
+        tg.press(ADMIN, "chatdef:junk")
+        wait_until(lambda: len(texts(tg)) == 2)
+    assert all("don't know that chat" in t for t in texts(tg))
+
+
+# ---- chats in use -------------------------------------------------------------------------------
+def test_removal_from_a_chat_a_watch_uses_warns_naming_the_watches(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=CH, tv=CH, other=7)
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.my_chat_member(CH, "kicked", old_status="administrator")
+        wait_until(lambda: len(texts(tg)) == 2)  # the warning is a new message
+        settle(tg)
+    warning = texts(tg)[1]
+    assert warning.startswith("Removed from News:") and "Watches tech, tv" in warning
+    assert "other" not in warning and "To fix" in warning
+    assert "no longer in this chat" in edit_text(edits(tg)[0])  # the report says so too
+    with WatchStore(db) as store:
+        assert store.paused_names("mydealz") == set()  # nothing is paused
+
+
+def test_losing_rights_in_a_chat_in_use_warns_once(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=CH)
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.my_chat_member(CH, "administrator", old_status="administrator",
+                          can_post_messages=False)
+        wait_until(lambda: len(texts(tg)) == 2)
+        tg.my_chat_member(CH, "administrator", old_status="administrator",
+                          can_post_messages=False, can_edit_messages=True)
+        settle(tg)
+    warning = texts(tg)[1]
+    assert warning.startswith("Lost rights in News:") and "Watch tech" in warning
+    assert "Post messages right" in warning
+    assert len(texts(tg)) == 2  # still unusable: not warned again
+
+
+def test_the_default_chat_losing_rights_warns_with_the_watches_that_follow_it(
+    tg: FakeTelegram, db: Path
+):
+    with_watches(db, tech=None, other=7)
+    with WatchStore(db) as store:
+        store.set_chat_setting("default_chat_id", CH)
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.my_chat_member(CH, "kicked", old_status="administrator")
+        wait_until(lambda: len(texts(tg)) == 2)
+    warning = texts(tg)[1]
+    assert "Watch tech" in warning and "the default chat" in warning and "other" not in warning
+
+
+def test_a_discussion_group_that_loses_the_bot_warns_for_the_channels_watches(
+    tg: FakeTelegram, db: Path
+):
+    with_watches(db, tech=CH)
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.my_chat_member(GR, "kicked", old_status="administrator")
+        wait_until(lambda: len(texts(tg)) == 2)
+    warning = texts(tg)[1]
+    assert "Removed from News chat (the discussion group of News)" in warning
+    assert "Watch tech" in warning
+
+
+def test_removal_from_a_chat_nobody_uses_only_edits_the_report(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=7)
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.my_chat_member(CH, "kicked", old_status="administrator")
+        wait_until(lambda: bool(edits(tg)))
+        settle(tg)
+    assert len(texts(tg)) == 1
+    assert [label for label, _ in buttons(edits(tg)[0])] == []  # nothing to press
+
+
+def test_removal_from_a_chat_never_reported_warns_only_if_it_is_in_use(
+    tg: FakeTelegram, db: Path
+):
+    with_watches(db, tech=CH)
+    with Running([], tg, db):
+        tg.my_chat_member(CH, "kicked", old_status="administrator")
+        tg.my_chat_member(CH2, "kicked", old_status="administrator")  # not in use, not known
+        wait_until(lambda: bool(texts(tg)))
+        settle(tg)
+    [warning] = texts(tg)
+    assert "Watch tech" in warning and known(db, CH2) is None
+
+
+# ---- the listener and the store -------------------------------------------------------------
+def test_every_getupdates_call_asks_for_my_chat_member_with_the_same_list(
+    tg: FakeTelegram, db: Path
+):
+    with Running([], tg, db):
+        ready_report(tg)
+        settle(tg)
+    polls = [q for q in tg.queries if q.method == "getUpdates"]
+    assert len(polls) > 2
+    assert all(q.json is not None and q.json["allowed_updates"] == ALLOWED_UPDATES for q in polls)
+    assert "my_chat_member" in ALLOWED_UPDATES
+
+
+def test_known_chats_are_stored_with_kind_title_linked_group_and_last_check(
+    tg: FakeTelegram, db: Path
+):
+    with Running([], tg, db):
+        tg.my_chat_member(CH, "administrator", can_post_messages=False)
+        wait_until(lambda: bool(texts(tg)))
+    con = sqlite3.connect(db)
+    try:
+        [row] = con.execute(
+            "SELECT chat_id, kind, title, linked_chat_id, usable FROM known_chats").fetchall()
+    finally:
+        con.close()
+    assert row == (CH, "channel", "News", GR, 0)
+    chat = known(db, CH)
+    assert chat is not None
+    assert chat.check.problems and chat.check.status == "administrator"
+    assert dict(chat.check.rights)["Post messages"] is False
+
+
+def test_the_known_chats_table_is_added_to_an_older_state_file(tmp_path: Path):
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE chat_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    con.commit()
+    con.close()
+    with WatchStore(path) as store:
+        assert store.known_chats() == []

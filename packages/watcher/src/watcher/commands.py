@@ -23,6 +23,7 @@ from .adminchat import (
     watch_token,
     watch_yaml,
 )
+from .chatreport import register_callbacks as register_chat_callbacks
 from .importplan import ImportPlan, parse_import, plan_import
 from .source import Change, Forget, PostCurrent, Rename, Reseed
 from .sources import SOURCES, source_title
@@ -401,6 +402,7 @@ def build_dispatcher() -> Dispatcher:
                    if any(sp.remove and ctx.control.is_running(src)
                           for src, sp in plan.sources.items()) else ""))
 
+    register_chat_callbacks(d)
     return d
 
 

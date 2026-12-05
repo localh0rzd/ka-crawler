@@ -4,8 +4,8 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests (fake Telegram world): channel without rights → what to fix; rights granted → report edited, buttons offered; linked group missing the bot → listed; Ignore → Confirm → `leaveChat`; Cancel changes nothing; removal from a chat in use warns with the Watch names
-- [ ] README: the chat report and what each line means
-- [ ] No deprecated libraries or APIs
+- [x] Tests (fake Telegram world): channel without rights → what to fix; rights granted → report edited, buttons offered; linked group missing the bot → listed; Ignore → Confirm → `leaveChat`; Cancel changes nothing; removal from a chat in use warns with the Watch names
+- [x] README: the chat report and what each line means
+- [x] No deprecated libraries or APIs

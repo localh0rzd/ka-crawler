@@ -41,7 +41,9 @@ FORWARD_POLL_TIMEOUT_S = 5  # long-poll length of one getUpdates call while wait
 FORWARD_WAIT_S = 60.0  # give up waiting for the automatic forward of a channel post after this
 # Telegram remembers the allowed_updates of the last getUpdates call, so every call sends the
 # same full list; reactions are only delivered to a bot that is an admin of the chat.
-ALLOWED_UPDATES = ["message", "message_reaction", "message_reaction_count", "callback_query"]
+ALLOWED_UPDATES = [
+    "message", "message_reaction", "message_reaction_count", "callback_query", "my_chat_member",
+]
 HEART = "❤"
 MAX_FILE_BYTES = 256 * 1024  # largest file `download_file` accepts by default
 
@@ -262,7 +264,7 @@ class Poster:
                     msg["chat"]["id"], msg["message_id"],
                 )
             return
-        if msg or update.get("callback_query"):
+        if msg or update.get("callback_query") or update.get("my_chat_member"):
             self._on_update(update)  # the Orchestrator's business; confirmed once it took it
             return
         count = update.get("message_reaction_count")
@@ -343,9 +345,10 @@ class Poster:
     def send_message(
         self, chat_id: int | str, text: str, *, parse_mode: str | None = None,
         reply_markup: dict[str, Any] | None = None,
-    ) -> None:
+    ) -> int | None:
         """One message of at most MESSAGE_LIMIT characters, optionally formatted ("HTML") and
-        with an inline keyboard (`{"inline_keyboard": [[{"text": ..., "callback_data": ...}]]}`)."""
+        with an inline keyboard (`{"inline_keyboard": [[{"text": ..., "callback_data": ...}]]}`).
+        Returns the id of the message sent (None when Telegram's answer has none)."""
         payload: dict[str, object] = {
             "chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True},
         }
@@ -353,7 +356,39 @@ class Poster:
             payload["parse_mode"] = parse_mode
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
-        self._call("sendMessage", payload=payload)
+        resp = self._call("sendMessage", payload=payload)
+        try:
+            message_id = resp.json()["result"]["message_id"]
+        except (ValueError, KeyError, TypeError):
+            return None
+        return message_id if isinstance(message_id, int) else None
+
+    def edit_message_text(
+        self, chat_id: int | str, message_id: int, text: str, *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> bool:
+        """Replace the text (and the inline keyboard: none given removes it) of a message the
+        bot sent. "Message is not modified" counts as done; False when the message no longer
+        exists (the caller may send a new one). Other failures raise TelegramError."""
+        payload: dict[str, object] = {
+            "chat_id": chat_id, "message_id": message_id, "text": text,
+            "link_preview_options": {"is_disabled": True},
+            "reply_markup": reply_markup if reply_markup is not None else {"inline_keyboard": []},
+        }
+        try:
+            self._call("editMessageText", payload=payload)
+        except TelegramError as exc:
+            description = _description(exc)
+            if exc.status_code == 400 and "message is not modified" in description:
+                return True
+            if exc.status_code == 400 and "message to edit not found" in description:
+                return False
+            raise
+        return True
+
+    def leave_chat(self, chat_id: int | str) -> None:
+        """The bot leaves a group or channel."""
+        self._call("leaveChat", payload={"chat_id": chat_id}, paced=False)
 
     def send_document(
         self, chat_id: int | str, filename: str, content: bytes, caption: str | None = None

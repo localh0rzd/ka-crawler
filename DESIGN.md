@@ -219,6 +219,8 @@ Limits: album ≤ 10 photos, caption ≤ 1024 chars, text message ≤ 4096 chars
 
 `/addchat` replies with the guide (deep links built from the bot's username). A message in the Admin chat that is a bare `@username`, or a forwarded channel post (`forward_origin` of type `channel`; not the deprecated `forward_from_chat`), is resolved with `getChat` and goes through the same check, storage and report as a `my_chat_member` update (`ChatReporter.report_pasted`), so it works also when no update arrived.
 
+`/chats` (`chatreport.list_chats`) lists every Known chat as one message with [Set default] (usable chats only) and [Forget]. Both reuse the report's logic: `users_of` for what uses a chat, `apply_default` for the default (stored setting, then `chats_changed()` so Watches without a `chat_id` follow it from their next cycle). Forget is refused while `users_of` is non-empty; otherwise it deletes the `known_chats` row and the bot stays in the chat. The default chat is not in `/export` (only Source sections are).
+
 ## Failure handling
 
 - HTTP 403/429 or a captcha/challenge page → treat as blocked, exponential backoff.

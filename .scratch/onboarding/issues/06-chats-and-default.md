@@ -4,9 +4,9 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: set default takes effect next cycle; unusable chat cannot become default; forget refused while in use; forget of an unused chat
-- [ ] `/export` and `/import` unaffected (default chat is not part of the Source sections)
-- [ ] README: `/chats`
-- [ ] No deprecated libraries or APIs
+- [x] Tests: set default takes effect next cycle; unusable chat cannot become default; forget refused while in use; forget of an unused chat
+- [x] `/export` and `/import` unaffected (default chat is not part of the Source sections)
+- [x] README: `/chats`
+- [x] No deprecated libraries or APIs

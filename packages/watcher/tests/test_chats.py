@@ -503,3 +503,124 @@ def test_ordinary_talk_and_other_chats_do_not_trigger_the_fallback(tg: FakeTeleg
     assert not by_method(tg, "sendMessage") or all(
         "ka_test_bot" not in t and "News" not in t for t in texts(tg))
     assert known(db, CH) is None
+
+
+# ---- /chats: the list, [Set default], [Forget] -------------------------------------------------
+def chats_messages(tg: FakeTelegram) -> list[TgRequest]:
+    return [r for r in by_method(tg, "sendMessage") if r.chat_id == ADMIN]
+
+
+def test_chats_lists_known_chats_with_rights_group_users_and_default(tg: FakeTelegram, db: Path):
+    tg.add_channel(CH2, None, title="Deals")
+    with_watches(db, tech=CH, tv=None, other=CH2)
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.my_chat_member(CH2, "administrator", can_post_messages=False)
+        wait_until(lambda: len(texts(tg)) == 2)
+        tg.press(ADMIN, encode_callback("chatdef", str(CH)), message_id=501)
+        wait_until(lambda: bool(edits(tg)))
+        tg.message(ADMIN, "/chats")
+        wait_until(lambda: len(texts(tg)) == 5)  # two reports, a warning (CH2 is in use), two entries
+    entries = {m.text.split('"')[1]: m for m in chats_messages(tg)[-2:]}
+    first, second = entries["News"], entries["Deals"]
+    assert 'Channel "News"' in first.text and "ready" in first.text
+    assert 'Discussion group: "News chat"' in first.text
+    assert "Used by: tech, tv" in first.text and "default chat" in first.text.lower()
+    assert [label for label, _ in buttons(first)] == ["Forget"]  # already the default
+    assert 'Channel "Deals"' in second.text and "Not usable" in second.text
+    assert "Used by: other" in second.text and "Discussion group: none" in second.text
+    assert [label for label, _ in buttons(second)] == ["Forget"]  # unusable: cannot be default
+
+
+def test_chats_without_known_chats_points_to_addchat(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        tg.message(ADMIN, "/chats")
+        wait_until(lambda: bool(texts(tg)))
+    assert "/addchat" in texts(tg)[0]
+
+
+def test_help_lists_chats(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        tg.message(ADMIN, "/help")
+        wait_until(lambda: bool(texts(tg)))
+    assert "/chats" in texts(tg)[0]
+
+
+def test_set_default_takes_effect_for_watches_without_chat_id(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=None, other=7)
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.message(ADMIN, "/chats")
+        wait_until(lambda: len(texts(tg)) == 2)
+        [_, listing] = chats_messages(tg)
+        data = dict(buttons(listing))["Set default"]
+        assert users_of_chat(db, CH).watches == ()
+        tg.press(ADMIN, data, message_id=listing_id(tg))
+        wait_until(lambda: len(edits(tg)) == 1)
+    with WatchStore(db) as store:
+        assert store.chat_settings()["default_chat_id"] == CH
+    assert users_of_chat(db, CH).watches == ("tech",)
+    assert "default chat" in edit_text(edits(tg)[-1]).lower()
+    assert [label for label, _ in buttons(edits(tg)[-1])] == ["Forget"]
+
+
+def listing_id(tg: FakeTelegram) -> int:
+    return 502  # the second message of the Admin chat
+
+
+def test_set_default_of_an_unusable_chat_is_refused(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        tg.my_chat_member(CH, "administrator", can_post_messages=False)
+        wait_until(lambda: bool(texts(tg)))
+        tg.press(ADMIN, encode_callback("chatset", str(CH)), message_id=502)  # a stale button
+        settle(tg)
+    with WatchStore(db) as store:
+        assert "default_chat_id" not in store.chat_settings()
+
+
+def test_forget_is_refused_while_a_watch_uses_the_chat(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=CH, tv=CH)
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.press(ADMIN, encode_callback("chatforget", str(CH)), message_id=501)
+        wait_until(lambda: len(texts(tg)) == 2)
+    assert "tech" in texts(tg)[1] and "tv" in texts(tg)[1]
+    assert known(db, CH) is not None
+
+
+def test_forget_is_refused_for_the_default_chat(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.press(ADMIN, encode_callback("chatdef", str(CH)), message_id=501)
+        wait_until(lambda: bool(edits(tg)))
+        tg.press(ADMIN, encode_callback("chatforget", str(CH)), message_id=501)
+        wait_until(lambda: len(texts(tg)) == 2)
+    assert "default chat" in texts(tg)[1]
+    assert known(db, CH) is not None
+
+
+def test_forget_of_an_unused_chat_forgets_it_and_the_bot_stays(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.message(ADMIN, "/chats")
+        wait_until(lambda: len(texts(tg)) == 2)
+        [_, listing] = chats_messages(tg)
+        tg.press(ADMIN, dict(buttons(listing))["Forget"], message_id=502)
+        wait_until(lambda: bool(edits(tg)))
+        settle(tg)
+    assert known(db, CH) is None
+    assert tg.left == [] and by_method(tg, "leaveChat") == []
+    assert "Forgot" in edit_text(edits(tg)[-1])
+
+
+def test_export_does_not_contain_the_default_chat(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=None)
+    with Running([], tg, db):
+        ready_report(tg)
+        tg.press(ADMIN, encode_callback("chatdef", str(CH)), message_id=501)
+        wait_until(lambda: bool(edits(tg)))
+        tg.message(ADMIN, "/export")
+        wait_until(lambda: bool(by_method(tg, "sendDocument")))
+    [doc] = by_method(tg, "sendDocument")
+    body = doc.files["document"].decode()
+    assert "default_chat_id" not in body and str(CH) not in body

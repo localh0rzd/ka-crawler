@@ -23,6 +23,7 @@ from .adminchat import (
     watch_token,
     watch_yaml,
 )
+from .chatreport import list_chats
 from .chatreport import register_callbacks as register_chat_callbacks
 from .importplan import ImportPlan, parse_import, plan_import
 from .source import Change, Forget, PostCurrent, Rename, Reseed
@@ -58,6 +59,10 @@ def build_dispatcher() -> Dispatcher:
             "If no report comes, or to look at a chat again: send its @username here, or "
             "forward one of its posts (for a private channel). The bot then checks it and "
             "sends the same report.")
+
+    @d.command("chats", "the Known chats: what uses them, set the default chat, forget a chat")
+    def _chats(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
+        list_chats(ctx)
 
     @d.command("list", "the Watches of every Source, with a button to show each")
     def _list(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:

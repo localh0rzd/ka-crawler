@@ -171,6 +171,43 @@ def render(known: KnownChat, *, is_default: bool, gone: bool = False) -> tuple[s
     return "\n".join(lines), [row] if row else []
 
 
+def _use_phrase(users: Users) -> str:
+    parts = ([f"Watches {', '.join(users.watches)}"] if users.watches else []) \
+        + (["the default chat"] if users.default else [])
+    return " and ".join(parts)
+
+
+def render_entry(known: KnownChat, users: Users) -> tuple[str, list[list[Button]]]:
+    """One chat of the `/chats` list: what it is, whether it is usable, what uses it, and the
+    buttons [Set default] (usable chats that are not the default) and [Forget]."""
+    check = known.check
+    gone = check.status in GONE
+    lines = [f'{"Channel" if check.kind == "channel" else "Group"} "{check.title}" '
+             f"(id {known.chat_id})"]
+    if gone:
+        lines.append("Rights: the bot is no longer in this chat.")
+    elif check.ok:
+        lines.append("Rights: ready, the bot can post here.")
+    else:
+        lines.append("Rights: Not usable yet. To fix:")
+        lines += [f"- {p}" for p in check.problems]
+    if check.linked_id is not None:
+        name = f'"{check.linked_title}" ' if check.linked_title else ""
+        lines.append(f"Discussion group: {name}(id {check.linked_id}), bot there: "
+                     f"{check.linked_status or 'unknown'}")
+    elif check.kind == "channel":
+        lines.append("Discussion group: none linked")
+    if users.watches:
+        lines.append(f"Used by: {', '.join(users.watches)}")
+    if users.default:
+        lines.append("This is the default chat.")
+    row: list[Button] = []
+    if known.usable and not users.default:
+        row.append(("Set default", encode_callback("chatset", str(known.chat_id))))
+    row.append(("Forget", encode_callback("chatforget", str(known.chat_id))))
+    return "\n".join(lines), [row]
+
+
 def _warning(known: KnownChat, users: Users, changed: ChatCheck | None = None) -> str:
     """The warning for a chat in use that became unusable. `changed`: the discussion group
     whose change made the channel `known` unusable."""
@@ -333,6 +370,43 @@ def send_or_edit(
 
 
 # ---- the buttons -----------------------------------------------------------------------------
+def apply_default(
+    ctx: AdminContext, known: KnownChat, show: Callable[[KnownChat], None]
+) -> None:
+    """Store `known` (usable) as the default chat: the Watches without a `chat_id` follow it
+    from their next cycle. `show` redraws the chat that was pressed; then the report of the chat
+    it replaced is refreshed."""
+    old = numeric_chat_id(ctx.store.chat_settings().get("default_chat_id"))
+    ctx.store.set_chat_setting("default_chat_id", known.chat_id)
+    ctx.store.set_remembered(known.chat_id)
+    ctx.control.chats_changed()
+    refreshed = ctx.store.known_chat(known.chat_id)
+    assert refreshed is not None
+    show(refreshed)
+    previous = ctx.store.known_chat(old) if old is not None and old != known.chat_id else None
+    if previous is not None and previous.report_chat_id == ctx.chat_id:
+        text, rows = render(previous, is_default=False, gone=previous.check.status in GONE)
+        send_or_edit(ctx.hub, ctx.store, ctx.chat_id, previous, text, rows)
+
+
+def show_entry(ctx: AdminContext, known: KnownChat, message_id: int | None) -> None:
+    text, rows = render_entry(known, users_of(ctx.store, known.chat_id))
+    if message_id is None or not ctx.hub.edit_message_text(
+            ctx.chat_id, message_id, text, reply_markup=keyboard(rows)):
+        ctx.say(text, buttons=rows)
+
+
+def list_chats(ctx: AdminContext) -> None:
+    """`/chats`: one message per Known chat, each with its own buttons."""
+    chats = ctx.store.known_chats()
+    if not chats:
+        ctx.say("No known chats yet. /addchat explains how to add the bot to a channel or group.")
+        return
+    for known in chats:
+        text, rows = render_entry(known, users_of(ctx.store, known.chat_id))
+        ctx.say(text, buttons=rows)
+
+
 def register_callbacks(d: Dispatcher) -> None:
     """The buttons of a chat report: chatdef, chatmem, chatign (asks), chatleave, chatno."""
 
@@ -357,17 +431,37 @@ def register_callbacks(d: Dispatcher) -> None:
         if not known.usable:
             ctx.answer("Not usable yet: fix what the report lists first.")
             return
-        old = numeric_chat_id(ctx.store.chat_settings().get("default_chat_id"))
-        ctx.store.set_chat_setting("default_chat_id", known.chat_id)
-        ctx.store.set_remembered(known.chat_id)
-        ctx.control.chats_changed()  # Watches without a chat_id follow it from their next cycle
-        refreshed = ctx.store.known_chat(known.chat_id)
-        assert refreshed is not None
-        show(ctx, refreshed, ctx.message_id)
-        previous = ctx.store.known_chat(old) if old is not None and old != known.chat_id else None
-        if previous is not None and previous.report_chat_id == ctx.chat_id:
-            show(ctx, previous)  # no longer the default chat
+        apply_default(ctx, known, lambda fresh: show(ctx, fresh, ctx.message_id))
         ctx.answer("Default chat set.")
+
+    @d.callback("chatset")
+    def _set_from_list(ctx: AdminContext, args: Sequence[str]) -> None:
+        known = find(ctx, args)
+        if known is None:
+            return
+        if not known.usable:
+            ctx.answer("Not usable yet: fix what the report lists first.")
+            return
+        apply_default(ctx, known, lambda fresh: show_entry(ctx, fresh, ctx.message_id))
+        ctx.answer("Default chat set.")
+
+    @d.callback("chatforget")
+    def _forget(ctx: AdminContext, args: Sequence[str]) -> None:
+        known = find(ctx, args)
+        if known is None:
+            return
+        users = users_of(ctx.store, known.chat_id)
+        if users:
+            ctx.say(f'Can\'t forget "{known.title}": {_use_phrase(users)} use it. Point '
+                    "them at another chat (or set another default chat) first.")
+            ctx.answer("In use.")
+            return
+        ctx.store.forget_known_chat(known.chat_id)
+        note = f'Forgot "{known.title}". The bot is still in the chat.'
+        if ctx.message_id is None or not ctx.hub.edit_message_text(
+                ctx.chat_id, ctx.message_id, note, reply_markup=keyboard([])):
+            ctx.say(note)
+        ctx.answer("Forgotten.")
 
     @d.callback("chatmem")
     def _remember(ctx: AdminContext, args: Sequence[str]) -> None:

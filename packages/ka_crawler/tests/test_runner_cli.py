@@ -234,5 +234,6 @@ def test_watcher_discovers_channels_and_posts_comments(
     w.clock = clock
     seeded(store)
     run_watcher(channel_cfg(), db_path, w, clock, seconds=100)
-    assert [r.method for r in w.sent] == ["sendMediaGroup", "sendMessage"]
-    assert w.sent[1].chat_id == GROUP
+    posts = [r for r in w.sent if r.method != "setMyCommands"]
+    assert [r.method for r in posts] == ["sendMediaGroup", "sendMessage"]
+    assert posts[1].chat_id == GROUP

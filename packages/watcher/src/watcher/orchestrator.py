@@ -391,32 +391,26 @@ class Orchestrator:
     def suggest_places(self, source: str, query: str) -> list[Place]:
         """The Source's places for a city name, through the running Source (its client, its
         back-off) or, when it does not run, one built from its stored section for the purpose."""
-        live = self._live(source)
-        if live is not None:
-            return live.suggest_places(query, self._sleep)
-        if self._builder is None:
-            return []
-        with WatchStore(self._db_path) as store:
-            section = store.all_sections().get(source, {})
-        built = self._builder(source, section)
-        try:
-            return built.suggest_places(query, self._sleep)
-        finally:
-            self._discard(built)
+        return self._ask_source(source, [], lambda src: src.suggest_places(query, self._sleep))
 
     def category_tree(self, source: str) -> dict[int, CategoryNode]:
         """The Source's categories, like `suggest_places` through the running Source or one
         built for the purpose."""
+        return self._ask_source(source, {}, lambda src: src.category_tree(self._sleep))
+
+    def _ask_source[T](self, source: str, nothing: T, ask: Callable[[Source], T]) -> T:
+        """`ask` the running Source, or a Source built from the stored section just for it
+        (`nothing` when this Orchestrator has no builder)."""
         live = self._live(source)
         if live is not None:
-            return live.category_tree(self._sleep)
+            return ask(live)
         if self._builder is None:
-            return {}
+            return nothing
         with WatchStore(self._db_path) as store:
             section = store.all_sections().get(source, {})
         built = self._builder(source, section)
         try:
-            return built.category_tree(self._sleep)
+            return ask(built)
         finally:
             self._discard(built)
 

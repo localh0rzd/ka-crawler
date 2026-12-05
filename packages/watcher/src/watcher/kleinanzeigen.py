@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from ka_crawler.categories import fetch_category_tree, resolve_categories
+from ka_crawler.categories import blocked_message, fetch_category_tree, resolve_categories
 from ka_crawler.client import Blocked, FetchError, KaClient
 from ka_crawler.config import Config
 from ka_crawler.cycle import RuntimeState, run_cycle
@@ -101,10 +101,9 @@ class KleinanzeigenSource:
         ka = self._ensure_client(sleep)
         try:
             tree = fetch_category_tree(ka)
-        except ConfigError as exc:
-            if isinstance(exc.__cause__, Blocked):
-                self._state.record_blocked([s.name for s in self._config.searches], self._clock())
-            raise
+        except Blocked as exc:
+            self._state.record_blocked([s.name for s in self._config.searches], self._clock())
+            raise ConfigError(blocked_message(exc)) from exc
         return {i: CategoryNode(c.id, c.name, c.parent) for i, c in tree.items()}
 
     def check_watch(

@@ -61,23 +61,26 @@ def resolve_search_categories(
 
 
 def fetch_category_tree(client: KaClient) -> dict[int, Category]:
-    """Kleinanzeigen's category tree by id. Raises `ConfigError` when the page is blocked,
-    cannot be fetched or read."""
+    """Kleinanzeigen's category tree by id. Raises `Blocked` when the page is blocked (the caller
+    records it), `ConfigError` when it cannot be fetched or read."""
     try:
         return parse_category_tree(client.get_page(TREE_URL))
-    except Blocked as exc:
-        raise ConfigError(
-            f"category lookup was blocked by Kleinanzeigen ({exc}); try again later"
-        ) from exc
     except (FetchError, ParseError) as exc:
         raise ConfigError(f"could not load the category tree: {exc}") from exc
+
+
+def blocked_message(exc: Blocked) -> str:
+    return f"category lookup was blocked by Kleinanzeigen ({exc}); try again later"
 
 
 def resolve_categories(config: Config, client: KaClient) -> Config:
     """Fetch the category tree once (only if a search uses categories) and expand the ids."""
     if not any(s.categories.include or s.categories.exclude for s in config.searches):
         return config
-    tree = fetch_category_tree(client)
+    try:
+        tree = fetch_category_tree(client)
+    except Blocked as exc:
+        raise ConfigError(blocked_message(exc)) from exc
     resolved = []
     for search in config.searches:
         cats = search.categories

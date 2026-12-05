@@ -65,6 +65,7 @@ from .sources import (
     TermField,
     TermGroup,
     ToggleField,
+    SettingField,
     ValueField,
     source_title,
 )
@@ -74,8 +75,10 @@ from .watchops import (
     get_path,
     post_current,
     rename_watch,
+    save_settings,
     save_watch,
     set_paused,
+    source_settings,
     start_watch,
     with_value,
 )
@@ -103,6 +106,10 @@ TERM_GROUP = "tp"  # a TermGroup screen (Groups ▸), args: source, token, group
 NAME = "wn"  # ask for a new name, args: source, token
 ADD = "add"  # the Add Watch screen: a button per Source
 ADD_SOURCE = "as"  # a Source was chosen: ask for the new Watch's name, args: source
+SETTINGS = "settings"  # the Settings screen: a button per Source that has settings
+SETTINGS_SOURCE = "ss"  # one Source's settings card, args: source
+SETTING = "sv"  # ask for one setting, args: source, field code
+SETTING_CLEAR = "sc"  # [Clear] on its prompt
 START = "st"  # [▶ Start] of a paused Watch that has not run: post current matches or silently
 START_GO = "sg"  # args: source, token, "post" | "quiet"
 
@@ -354,7 +361,10 @@ class Menu:
         if action is None:
             ctx.say("This button is no longer valid.")
             return
-        action(ctx, args[1:])
+        try:
+            action(ctx, args[1:])
+        except Refused as exc:  # a toast; the screen stays as it is
+            ctx.answer(str(exc))
 
 
 def _unpack(screen: Screen) -> tuple[str, Sequence[Sequence[Button]]]:
@@ -471,11 +481,11 @@ def _value_rows(view: WatchView, group: str) -> list[list[Button]]:
     return [buttons[i:i + 3] for i in range(0, len(buttons), 3)]
 
 
-def _parse_value(field: ValueField, reply: str) -> str | int | float:
+def _parse_value(field: ValueField | SettingField, reply: str) -> str | int | float:
     text = reply.strip()
     if not text:
         raise Refused(f"{field.label} cannot be empty.")
-    if field.kind == "text":
+    if isinstance(field, ValueField) and field.kind == "text":
         return text
     try:
         number = float(text.replace(",", "."))
@@ -658,6 +668,88 @@ def _ask_new(
     ctx.ask(error + text, on_reply, card_id=card_id)
 
 
+# ---- the Settings screen ------------------------------------------------------------------------
+def _settings_spec(source: str) -> Any:
+    spec = SOURCES.get(source)
+    if spec is None or not spec.settings_fields:
+        raise Refused("This button is no longer valid.")
+    return spec
+
+
+def _setting_field(spec: Any, code: str) -> SettingField:
+    for field in spec.settings_fields:
+        if field.code == code:
+            return field  # type: ignore[no-any-return]
+    raise Refused("This button is no longer valid.")
+
+
+def _num(value: float) -> str:
+    return str(int(value)) if float(value).is_integer() else str(value)
+
+
+def _setting_unit(field: SettingField) -> str:
+    return "seconds" if field.unit == "s" else "days"
+
+
+def _setting_now(field: SettingField, current: Any) -> str:
+    if current is None:
+        return f"{UNSET} (default {_num(field.default())} {field.unit})"
+    return f"{_num(current)} {field.unit}"
+
+
+def settings_screen() -> Screen:
+    """The Settings screen: a button per Source that has settings."""
+    rows: list[list[Button]] = [[(spec.title, menu_button(SETTINGS_SOURCE, name))]
+                                for name, spec in SOURCES.items() if spec.settings_fields]
+    text = ("Settings of which Source? You change each setting by replying to a prompt; "
+            "/settings <source> with a YAML block sets them all at once." if rows
+            else "No Source has settings.")
+    return Screen(text, [*rows, [back_button(HOME)]])
+
+
+def source_settings_screen(ctx: AdminContext, spec: Any, note: str = "") -> Screen:
+    """One Source's settings: every setting with its value or default, each a button."""
+    stored = source_settings(ctx, spec.name)
+    lines = [f"{field.label}: {_setting_now(field, stored.get(field.key))}"
+             for field in spec.settings_fields]
+    text = (f"{note}\n\n" if note else "") + f"{spec.title} settings:\n" + "\n".join(lines)
+    rows: list[list[Button]] = [[(field.label, menu_button(SETTING, spec.name, field.code))]
+                                for field in spec.settings_fields]
+    return Screen(text, [*rows, [back_button(SETTINGS)]])
+
+
+def _finish_settings(
+    ctx: AdminContext, spec: Any, note: str, *replaced: int | None
+) -> None:
+    """After an accepted answer: the Source's settings are sent fresh at the bottom with the
+    note, then the messages they replace (the prompt, the old screen, the reply) are deleted."""
+    screen = source_settings_screen(ctx, spec, note)
+    ctx.say(screen.text, buttons=screen.rows)
+    for message_id in replaced:
+        ctx.delete(message_id)
+
+
+def _ask_setting(
+    ctx: AdminContext, spec: Any, field: SettingField, text: str, card_id: int | None,
+    error: str = "",
+) -> None:
+    def on_reply(reply: AdminContext, answer: str) -> None:
+        prompt = reply.prompt
+        assert prompt is not None
+        try:
+            new = {**source_settings(reply, spec.name), field.key: _parse_value(field, answer)}
+            note = save_settings(reply, spec.name, new)
+        except (Refused, ConfigError) as exc:
+            reply.delete(prompt.message_id)
+            _ask_setting(reply, spec, field, text, prompt.card_id, f"Not changed: {exc}\n\n")
+            return
+        _finish_settings(reply, spec, f"{field.label} changed; {note}",
+                         prompt.message_id, prompt.card_id, reply.reply_id)
+
+    clear = [("Clear", menu_button(SETTING_CLEAR, spec.name, field.code))]
+    ctx.ask(error + text, on_reply, card_id=card_id, buttons=[clear])
+
+
 # ---- registering the screens --------------------------------------------------------------------
 def register(d: Dispatcher) -> Menu:
     """Add the Menu's commands and buttons to the Dispatcher; returns the Menu for the
@@ -695,11 +787,39 @@ def register(d: Dispatcher) -> Menu:
         todo = tuple(f for code in spec.new_fields for f in spec.value_fields if f.code == code)
         _ask_new(menu, ctx, source, ctx.message_id, None, todo, {})
 
-    @menu.screen("settings")
+    @menu.screen(SETTINGS)
     def _settings(ctx: AdminContext, args: Sequence[str]) -> Screen:
-        return Screen(
-            "Show or change a Source's settings with /settings <source>, <source> one of "
-            f"{', '.join(SOURCES)}.", [[back_button(HOME)]])
+        return settings_screen()
+
+    @menu.screen(SETTINGS_SOURCE)
+    def _settings_source(ctx: AdminContext, args: Sequence[str]) -> Screen:
+        return source_settings_screen(ctx, _settings_spec(args[0] if args else ""))
+
+    @menu.action(SETTING)
+    def _setting(ctx: AdminContext, args: Sequence[str]) -> None:
+        spec = _settings_spec(args[0] if args else "")
+        field = _setting_field(spec, args[1] if len(args) > 1 else "")
+        current = source_settings(ctx, spec.name).get(field.key)
+        text = (f"Send the new {field.label} for {spec.title}, a number"
+                f" ({_setting_unit(field)}).\nNow: {_setting_now(field, current)}")
+        _ask_setting(ctx, spec, field, text, ctx.message_id)
+
+    @menu.action(SETTING_CLEAR)
+    def _setting_clear(ctx: AdminContext, args: Sequence[str]) -> None:
+        spec = _settings_spec(args[0] if args else "")
+        field = _setting_field(spec, args[1] if len(args) > 1 else "")
+        prompt = ctx.prompts.take(ctx.message_id) if ctx.message_id is not None else None
+        current = dict(source_settings(ctx, spec.name))
+        if field.key not in current:
+            note = f"{field.label} is not set; nothing changed."
+        else:
+            del current[field.key]
+            try:
+                note = f"{field.label} cleared; " + save_settings(ctx, spec.name, current)
+            except ConfigError as exc:
+                ctx.answer(str(exc))
+                return
+        _finish_settings(ctx, spec, note, ctx.message_id, prompt.card_id if prompt else None)
 
     @menu.action("chats")
     def _chats(ctx: AdminContext, args: Sequence[str]) -> None:

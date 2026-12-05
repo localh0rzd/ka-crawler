@@ -107,6 +107,27 @@ class TermGroup:
     fields: tuple[TermField, ...]
 
 
+@dataclass(frozen=True)
+class SettingField:
+    """A Source-level setting typed in reply to a prompt on the Settings screen (see `menu.py`).
+    `key` is where it is stored in the Source's section; `default` reads the value an unset key
+    means (lazily, from the crawler package); `unit` is appended to values ("s", "days")."""
+
+    code: str
+    label: str
+    key: str
+    default: Callable[[], float]
+    unit: str = ""
+
+
+def _mydealz_default(name: str) -> Callable[[], float]:
+    def read() -> float:
+        from md_crawler import config
+
+        return float(getattr(config, name))
+    return read
+
+
 _BACKFILL = ToggleField("bf", "Backfill", ("backfill",), "delivery")
 
 _MATCH_VALUES = (
@@ -169,6 +190,7 @@ class SourceSpec:
     # the `code`s of the `value_fields` a new Watch needs besides its name, asked in this order
     # when adding from the Menu (the Source's required fields)
     new_fields: tuple[str, ...]
+    settings_fields: tuple[SettingField, ...]  # the Source-level settings (none: Kleinanzeigen)
     watch_key: str  # the key of the Source's section that holds its Watches
     # the keys of a Watch that decide what the Source reads from the site: a change re-seeds
     # the Watch
@@ -303,7 +325,7 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         multi_fields=(), term_fields=_MATCH_TERMS, term_groups=(),
         parse=_parse_kleinanzeigen, build=_build_kleinanzeigen,
         forget=_forget_kleinanzeigen, rename=_rename_kleinanzeigen,
-        reseed=_reseed_kleinanzeigen, new_fields=("term",),
+        reseed=_reseed_kleinanzeigen, new_fields=("term",), settings_fields=(),
         first_run_pending=_first_run_pending_kleinanzeigen,
     ),
     SourceSpec(
@@ -330,6 +352,12 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         parse=_parse_mydealz, build=_build_mydealz,
         forget=_forget_mydealz, rename=_rename_mydealz, reseed=_reseed_mydealz,
         new_fields=(), first_run_pending=_first_run_pending_mydealz,
+        settings_fields=(
+            SettingField("iv", "interval", "interval", _mydealz_default("DEFAULT_INTERVAL"), "s"),
+            SettingField("rc", "recheck_interval", "recheck_interval",
+                         _mydealz_default("DEFAULT_RECHECK_INTERVAL"), "s"),
+            SettingField("ex", "expired_watch_days", "expired_watch_days",
+                         _mydealz_default("DEFAULT_EXPIRED_WATCH_DAYS"), "days")),
     ),
 )}
 

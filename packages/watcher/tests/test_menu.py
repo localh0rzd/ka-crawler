@@ -117,7 +117,7 @@ def test_home_to_watches_to_card_to_more_and_back_edits_one_message(tg: FakeTele
     assert len(by_method(tg, "answerCallbackQuery")) == 6
 
 
-def test_chats_opens_the_chats_report_add_lists_the_sources_and_settings_points_to_its_command(
+def test_chats_opens_the_chats_report_add_lists_the_sources_and_settings_lists_those_with_settings(
     tg: FakeTelegram, db: Path
 ):
     with Running([], tg, db):
@@ -129,7 +129,7 @@ def test_chats_opens_the_chats_report_add_lists_the_sources_and_settings_points_
     assert "No known chats" in texts(tg)[0]
     add, settings = edits(tg)
     assert labels(add) == ["Kleinanzeigen", "mydealz", "⬅ Back"]
-    assert "/settings <source>" in settings.text and "⬅ Back" in labels(settings)
+    assert labels(settings) == ["mydealz", "⬅ Back"]  # Kleinanzeigen has no settings
 
 
 # ---- the Watches screen -------------------------------------------------------------------------

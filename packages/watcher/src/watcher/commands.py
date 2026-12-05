@@ -26,12 +26,12 @@ from .adminchat import (
 )
 from .chatreport import chat_label, list_chats, resolve_username
 from .chatreport import register_callbacks as register_chat_callbacks
-from .menu import ADD, WATCHES
+from .menu import ADD, SETTINGS, WATCHES
 from .menu import register as register_menu
 from .importplan import ImportPlan, parse_import, plan_import
 from .source import Change, Forget, Rename, Reseed
 from .sources import SOURCES, source_title
-from .watchops import post_current, rename_watch, set_paused
+from .watchops import post_current, rename_watch, save_settings, set_paused, source_settings
 from .watchstore import SourceImport
 
 EXPORT_FILENAME = "watcher-config.yaml"
@@ -196,14 +196,16 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
     @d.command("settings", "show or change a Source's settings: /settings <source> [YAML]")
     def _settings(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
         source, block = (args.split(None, 1) + [""])[:2] if args else ("", "")
+        if not args:
+            menu.open(ctx, SETTINGS)
+            return
         if source not in SOURCES:
             ctx.say(f"Usage: /settings <source> with <source> one of {', '.join(SOURCES)}. "
                     "Add the new settings as a YAML block to change them.")
             return
         title = source_title(source)
         watch_key = SOURCES[source].watch_key
-        section = ctx.store.all_sections().get(source, {watch_key: []})
-        current = {k: v for k, v in section.items() if k != watch_key}
+        current = source_settings(ctx, source)
         if not block.strip():
             shown = yaml.safe_dump(current, sort_keys=False) if current else "{}\n"
             ctx.say(f"{title} settings (keys left out use their defaults):\n"
@@ -225,14 +227,9 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
                     "/add, /edit and /remove.")
             return
         try:
-            ctx.control.check_section(source, {**new, watch_key: section[watch_key]})
+            ctx.say(save_settings(ctx, source, new))
         except ConfigError as exc:
             ctx.say(f"Not changed: {exc}")
-            return
-        ctx.store.set_settings(source, new)
-        ctx.control.changed(source)
-        when = "at its next cycle" if ctx.control.is_running(source) else "when it starts"
-        ctx.say(f"{title} settings saved; they apply {when}.")
 
     @d.command("export", "send every Source's settings and Watches as one YAML file (a backup)")
     def _export(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:

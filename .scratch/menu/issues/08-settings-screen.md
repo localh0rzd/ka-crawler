@@ -4,8 +4,8 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: set and clear each setting; below-minimum value refused with fresh prompt; running vs. not running wording
-- [ ] README: settings from the Menu
-- [ ] No deprecated libraries or APIs
+- [x] Tests: set and clear each setting; below-minimum value refused with fresh prompt; running vs. not running wording
+- [x] README: settings from the Menu
+- [x] No deprecated libraries or APIs

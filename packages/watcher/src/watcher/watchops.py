@@ -166,3 +166,22 @@ def start_watch(ctx: AdminContext, source: str, watch: Mapping[str, Any], backfi
     if not ctx.store.is_enabled(source):
         note += f" {source_title(source)} is switched off; switch it on in /list."
     return note
+
+
+def source_settings(ctx: AdminContext, source: str) -> dict[str, Any]:
+    """The stored Source-level settings (the section's keys other than the Watch list)."""
+    watch_key = SOURCES[source].watch_key
+    section = ctx.store.all_sections().get(source, {})
+    return {k: v for k, v in section.items() if k != watch_key}
+
+
+def save_settings(ctx: AdminContext, source: str, new: Mapping[str, Any]) -> str:
+    """Check the complete new settings of a Source like startup does, store them and tell the
+    Source. Returns the sentence to tell the Admin chat; raises ConfigError, saving nothing."""
+    watch_key = SOURCES[source].watch_key
+    section = ctx.store.all_sections().get(source, {watch_key: []})
+    ctx.control.check_section(source, {**new, watch_key: section[watch_key]})
+    ctx.store.set_settings(source, new)
+    ctx.control.changed(source)
+    when = "at its next cycle" if ctx.control.is_running(source) else "when it starts"
+    return f"{source_title(source)} settings saved; they apply {when}."

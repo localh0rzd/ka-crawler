@@ -96,6 +96,27 @@ def test_several_terms_in_one_reply_are_added_and_duplicates_ignored(tg: FakeTel
     assert fresh.text.startswith("Added 'Gravel', 'titan'.")
 
 
+def test_an_escaped_comma_stays_inside_one_term(tg: FakeTelegram, db: Path):
+    with running(tg, db):
+        listing = match_list(tg, "kleinanzeigen", "Rennrad", "Any ▸")
+        add_terms(tg, listing, r"foo\, bar, baz, a\b")
+    assert stored(db, "kleinanzeigen", "Rennrad")["match"]["any"] == [
+        "carbon", "alu", "foo, bar", "baz", "a\\b"]
+
+
+@pytest.mark.parametrize("reply, note", [("titan", "Added 'titan'."), ("alu", "nothing new")])
+def test_after_adding_terms_the_term_list_follows_not_the_card(
+    tg: FakeTelegram, db: Path, reply: str, note: str
+):
+    with running(tg, db):
+        listing = match_list(tg, "kleinanzeigen", "Rennrad", "Any ▸")
+        fresh = add_terms(tg, listing, reply)
+    assert note in fresh.text.splitlines()[0]
+    assert "Match any" in fresh.text and "Press ❌ to remove a term" in fresh.text
+    assert labels(fresh)[-3:] == ["Add", "Clear all", "⬅ Back"]
+    assert "Match ▸" not in labels(fresh)
+
+
 def test_a_reply_with_only_known_terms_changes_nothing(tg: FakeTelegram, db: Path):
     with running(tg, db):
         listing = match_list(tg, "kleinanzeigen", "Rennrad", "Any ▸")

@@ -29,7 +29,8 @@ code here; a `watch_screen` or `watch_action` handler may raise `Refused`, or le
 
 Replies (spec 4, 6): `Ask.text` names the field and its current value; `Ask.apply(ctx, view,
 reply)` returns `Done(note)` (saved: the prompt, the old card and the reply are deleted and the
-card is sent fresh at the bottom with the note; `Done.name` when the Watch got a new name) or
+card is sent fresh at the bottom with the note; `Done.name` when the Watch got a new name;
+`Done.screen` builds another screen of the re-read Watch to send in place of the card) or
 raises `Refused(reason)` / `ConfigError` (nothing saved: the reason and a fresh prompt follow).
 `save_watch` in `watchops.py` validates, stores and tells the Source. Single values of a Source
 are declared as `ValueField`s in `sources.py` and need no code here.
@@ -43,6 +44,7 @@ no longer exists." with [⬅ Watches].
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
@@ -181,6 +183,7 @@ class Done:
 
     note: str
     name: str | None = None
+    screen: Callable[[WatchView], Screen] | None = None  # sent instead of the card
 
 
 @dataclass(frozen=True)
@@ -322,7 +325,7 @@ class Menu:
                     ctx.answer(str(exc))
                     return
                 self.finish(ctx, view.source, done.name or view.name, done.note,
-                             ctx.message_id, prompt.card_id if prompt else None)
+                             ctx.message_id, prompt.card_id if prompt else None, screen=done.screen)
             self._actions[name] = run
             return handler
         return register
@@ -344,20 +347,24 @@ class Menu:
                           card_id=prompt.card_id, buttons=ask.buttons)
                 return
             self.finish(reply, source, done.name or name, done.note,
-                         prompt.message_id, prompt.card_id, reply.reply_id)
+                         prompt.message_id, prompt.card_id, reply.reply_id, screen=done.screen)
 
         ctx.ask(ask.text, on_reply, card_id=card_id, buttons=ask.buttons)
 
     def finish(
-        self, ctx: AdminContext, source: str, name: str, note: str, *replaced: int | None
+        self, ctx: AdminContext, source: str, name: str, note: str, *replaced: int | None,
+        screen: Callable[[WatchView], Screen] | None = None
     ) -> None:
-        """After an accepted answer: the card of the Watch is sent fresh at the bottom with the
-        note, then the messages it replaces (the prompt, the old card, the reply) are deleted."""
-        if _by_name(ctx, source, name) is None:
+        """After an accepted answer: the card of the Watch (or `screen` of the re-read Watch)
+        is sent fresh at the bottom with the note, then the messages it replaces (the prompt,
+        the old card, the reply) are deleted."""
+        watch = _by_name(ctx, source, name)
+        if watch is None:
             _say_stale(ctx)
         else:
-            screen = self.card(ctx, source, name, note)
-            ctx.say(screen.text, buttons=screen.rows)
+            sent = (screen(WatchView(source, watch)) if screen
+                    else self.card(ctx, source, name, note))
+            ctx.say(sent.text, buttons=sent.rows)
         for message_id in replaced:
             ctx.delete(message_id)
 
@@ -643,6 +650,13 @@ def _terms_of(watch: Mapping[str, Any], field: TermField) -> list[str]:
 
 def _terms_text(watch: Mapping[str, Any], field: TermField) -> str:
     return ", ".join(_terms_of(watch, field)) or UNSET
+
+
+def _split_terms(reply: str) -> list[str]:
+    """The terms of a reply: split on commas, `\\,` is a comma inside a term; stripped, no
+    empty ones."""
+    parts = (part.replace("\\,", ",").strip() for part in re.split(r"(?<!\\),", reply))
+    return [part for part in parts if part]
 
 
 def _terms_screen(view: WatchView, field: TermField, note: str = "") -> Screen:
@@ -1197,22 +1211,26 @@ def register(d: Dispatcher) -> Menu:
         field = _term_field(view.source, _arg(args, 0))
         terms = _terms_of(view.watch, field)
         text = (f"Send the terms to add to {field.label.lower()} of '{view.name}', separated by "
-                f"commas.\nNow: {', '.join(terms) if terms else UNSET}")
+                f"commas (write \\, for a comma inside a term).\n"
+                f"Now: {', '.join(terms) if terms else UNSET}")
 
         def apply(ctx: AdminContext, view: WatchView, reply: str) -> Done:
             current = _terms_of(view.watch, field)
             known = {term.casefold() for term in current}
             added: list[str] = []
-            for term in (part.strip() for part in reply.split(",")):
-                if term and term.casefold() not in known:
+            parts = _split_terms(reply)
+            for term in parts:
+                if term.casefold() not in known:
                     known.add(term.casefold())
                     added.append(term)
-            if not any(part.strip() for part in reply.split(",")):
+            if not parts:
                 raise Refused("Send at least one term.")
             if not added:
-                return Done(f"{field.label}: nothing new, those terms are already in the list.")
-            return Done(_save_terms(ctx, view, field, current + added,
-                                    f"Added {', '.join(f'{t!r}' for t in added)}."))
+                note = f"{field.label}: nothing new, those terms are already in the list."
+            else:
+                note = _save_terms(ctx, view, field, current + added,
+                                   f"Added {', '.join(f'{t!r}' for t in added)}.")
+            return Done(note, screen=lambda fresh: _terms_screen(fresh, field, note))
         return Ask(text, apply)
 
     @menu.watch_screen(TERM_GROUP)

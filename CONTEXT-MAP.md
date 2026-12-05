@@ -21,7 +21,7 @@ _Avoid_: search (outside Kleinanzeigen), filter, alert
 The one Telegram chat that receives warnings and from which Watches and Source settings are added, edited, removed, imported and exported. Anyone in it may change them. It is a private chat with the bot or a group, set by claiming it with a Setup code.
 
 **Menu**:
-The button-driven way to work the Admin chat: one message whose inline buttons lead from Home to a Source, a Watch and a single field, rewritten in place on every press. Free-text values are given by replying to the bot's prompt. Everything the YAML commands can change, the Menu can change too.
+The button-driven way to work the Admin chat: one message whose inline buttons lead from Home to a Watch and a single field, rewritten in place on every press. Free-text values are given by answering the bot's prompt. Everything the YAML commands can change, the Menu can change too.
 _Avoid_: keyboard, wizard, panel
 
 **Setup code**:

@@ -89,6 +89,11 @@ class TelegramHub:
             return self._poster.edit_message_text(
                 chat_id, message_id, text, reply_markup=reply_markup)
 
+    def delete_message(self, chat_id: int | str, message_id: int) -> bool:
+        """Delete a message, best effort (see `Poster.delete_message`)."""
+        with self._exclusive():
+            return self._poster.delete_message(chat_id, message_id)
+
     def set_my_commands(
         self, chat_id: int | str, commands: Sequence[tuple[str, str]]
     ) -> None:

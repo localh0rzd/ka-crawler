@@ -24,6 +24,7 @@ class TgRequest:
     json: dict[str, Any] | None = None
     fields: dict[str, str] = field(default_factory=dict)
     files: dict[str, bytes] = field(default_factory=dict)
+    result_id: int | None = None  # the message id the fake gave a sent message
 
     @property
     def text(self) -> str:
@@ -195,14 +196,15 @@ class FakeTelegram:
     def message(
         self, chat: int, text: str, *, user: int = 7, document: str | None = None,
         chat_type: str | None = None, title: str | None = None, first_name: str | None = None,
-        forward_channel: int | None = None,
-    ) -> None:
+        forward_channel: int | None = None, reply_to: int | None = None,
+    ) -> int:
         """A user writes `text` into `chat` (an ordinary `message` update). `document` is the
         file id of an attached file (see `send_file`); `text` then is its caption. `chat_type`
         defaults to a private chat for a positive id, a supergroup for a negative one. `title`
         (groups) or `first_name` (private chats) is how Telegram names the chat.
         `forward_channel`: the message is a post forwarded from that channel (`forward_origin`
-        of type "channel", as the current Bot API has it)."""
+        of type "channel", as the current Bot API has it). `reply_to`: the message is a reply to
+        that message id. Returns the id of the new message."""
         kind = chat_type or ("private" if chat > 0 else "supergroup")
         chat_info: dict[str, Any] = {"id": chat, "type": kind}
         if title is not None:
@@ -218,10 +220,15 @@ class FakeTelegram:
                       if k != "linked_chat_id"} or {"id": forward_channel, "type": "channel"}
             msg["forward_origin"] = {"type": "channel", "chat": origin, "message_id": 1,
                                      "date": 1700000000}
+        if reply_to is not None:
+            msg["reply_to_message"] = {
+                "message_id": reply_to, "chat": {"id": chat},
+                "from": {"id": self.bot_id, "is_bot": True}}
         if document is not None:
             msg["document"] = {"file_id": document, "file_name": self.file_names.get(document)}
             msg["caption"] = msg.pop("text")
         self.queue_update({"message": msg})
+        return int(msg["message_id"])
 
     def send_file(self, file_id: str, name: str, content: str | bytes) -> str:
         """Make a file available to attach to a message (`message(..., document=file_id)`)."""
@@ -355,6 +362,7 @@ class FakeTelegram:
             result: Any = self._posted(rec.chat_id, len(rec.media))
         elif method in ("sendMessage", "sendPhoto", "sendDocument"):
             result = self._posted(rec.chat_id, 1)[0]
+            rec.result_id = result["message_id"]
         elif method == "leaveChat":
             assert rec.json is not None
             chat_id = rec.json["chat_id"]

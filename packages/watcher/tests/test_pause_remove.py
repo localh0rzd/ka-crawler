@@ -103,9 +103,9 @@ def test_list_marks_paused_watches_and_the_card_offers_pause_resume_and_remove(
     assert ("md · tv ⏸", menu_button("wc", "mydealz", watch_token("tv"))) in buttons(listed)
     assert ("md · tech", menu_button("wc", "mydealz", watch_token("tech"))) in buttons(listed)
     shown_tv, shown_tech, more = by_method(tg, "editMessageText")
-    assert [label for label, _ in buttons(shown_tv)][:3] == [
-        "Resume", "Post current matches", "Change chat"]
-    assert [label for label, _ in buttons(shown_tech)][:1] == ["Pause"]
+    tv_labels = [label for label, _ in buttons(shown_tv)]
+    assert {"Resume", "Post current matches", "Change chat"} <= set(tv_labels)
+    assert "Pause" in [label for label, _ in buttons(shown_tech)]
     assert "⏸ paused" in shown_tv.text and "paused" not in shown_tech.text
     assert ("Remove", encode_callback("remove", "mydealz", watch_token("tech"))) in buttons(more)
 

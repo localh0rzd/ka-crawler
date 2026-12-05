@@ -43,6 +43,27 @@ class CardField:
     unit: str = ""  # appended to a set value, e.g. " km"
 
 
+@dataclass(frozen=True)
+class ValueField:
+    """A single value of a Watch that is typed as a reply to a prompt (see `menu.py`). `code` is
+    its short name in `callback_data`; `path` where it is stored in the raw Watch; `kind` "text"
+    or "number"; `group` the Menu screen it is a button on: "search" and "filters" on the card,
+    "match" on the Match screen. A field that is not `required` can be cleared."""
+
+    code: str
+    label: str
+    path: tuple[str, ...]
+    kind: str  # "text" | "number"
+    group: str
+    required: bool = False
+
+
+_MATCH_VALUES = (
+    ValueField("rx", "Regex", ("match", "regex"), "text", "match"),
+    ValueField("pmin", "Price min", ("match", "price", "min"), "number", "match"),
+    ValueField("pmax", "Price max", ("match", "price", "max"), "number", "match"),
+)
+
 _MATCH_FIELDS = (
     CardField("Match all", ("match", "all")),
     CardField("Match any", ("match", "any")),
@@ -83,6 +104,7 @@ class SourceSpec:
     title: str  # what the Admin chat calls it
     tag: str  # its short label on Menu buttons (`KA · Rennrad`)
     card_fields: tuple[CardField, ...]  # the lines of a Watch card, in order
+    value_fields: tuple[ValueField, ...]  # the single values typed in reply to a prompt
     watch_key: str  # the key of the Source's section that holds its Watches
     # the keys of a Watch that decide what the Source reads from the site: a change re-seeds
     # the Watch
@@ -183,6 +205,8 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         name="kleinanzeigen", title="Kleinanzeigen", tag="KA",
         card_fields=_KLEINANZEIGEN_FIELDS, watch_key="searches",
         fetch_keys=("term", "location", "location_id", "radius_km", "categories"),
+        value_fields=(ValueField("term", "Term", ("term",), "text", "search", required=True),
+                      *_MATCH_VALUES),
         parse=_parse_kleinanzeigen, build=_build_kleinanzeigen,
         forget=_forget_kleinanzeigen, rename=_rename_kleinanzeigen,
         reseed=_reseed_kleinanzeigen,
@@ -190,6 +214,8 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
     SourceSpec(
         # mydealz reads the same pages for every Watch, so no fetch keys
         name="mydealz", title="mydealz", tag="md",
+        value_fields=(ValueField("mint", "Min temperature", ("min_temperature",), "number",
+                                 "filters"), *_MATCH_VALUES),
         card_fields=_MYDEALZ_FIELDS, watch_key="watches", fetch_keys=(),
         parse=_parse_mydealz, build=_build_mydealz,
         forget=_forget_mydealz, rename=_rename_mydealz, reseed=_reseed_mydealz,

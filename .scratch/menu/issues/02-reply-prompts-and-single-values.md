@@ -4,8 +4,8 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: reply to prompt saves and re-sends card; term change reseeds silently, regex change does not; invalid regex / negative price → error + new prompt, nothing saved; expired and unknown prompt replies; `/cancel`; [Cancel]; plain text in a group Admin chat still ignored, and in a private one ignored when no prompt is pending but taken as the answer when one is; Name rename keeps state and refuses a duplicate; Clear removes the key and empty blocks; group: reply from another member accepted
-- [ ] README: replying to prompts, `/cancel`
-- [ ] No deprecated libraries or APIs
+- [x] Tests: reply to prompt saves and re-sends card; term change reseeds silently, regex change does not; invalid regex / negative price → error + new prompt, nothing saved; expired and unknown prompt replies; `/cancel`; [Cancel]; plain text in a group Admin chat still ignored, and in a private one ignored when no prompt is pending but taken as the answer when one is; Name rename keeps state and refuses a duplicate; Clear removes the key and empty blocks; group: reply from another member accepted
+- [x] README: replying to prompts, `/cancel`
+- [x] No deprecated libraries or APIs

@@ -15,6 +15,22 @@ Extending it (later tickets add field buttons, prompts, screens):
     @menu.card_section(order=10)                # button rows on the Watch card
     def _(ctx: AdminContext, view: WatchView) -> list[list[Button]]: ...
 
+    @menu.screen_section(MATCH, order=10)       # button rows of another Watch screen (the
+    def _(ctx: AdminContext, view: WatchView) -> list[list[Button]]: ...  # Match screen)
+
+    @menu.watch_prompt("name")                  # a press that asks for text: the reply goes to
+    def _(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Ask: ...  # `Ask.apply`
+
+    @menu.prompt_action("clear")                # a button on such a prompt (e.g. [Clear])
+    def _(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Done: ...
+
+Replies (spec 4, 6): `Ask.text` names the field and its current value; `Ask.apply(ctx, view,
+reply)` returns `Done(note)` (saved: the prompt, the old card and the reply are deleted and the
+card is sent fresh at the bottom with the note; `Done.name` when the Watch got a new name) or
+raises `Refused(reason)` / `ConfigError` (nothing saved: the reason and a fresh prompt follow).
+`save_watch` in `watchops.py` validates, stores and tells the Source. Single values of a Source
+are declared as `ValueField`s in `sources.py` and need no code here.
+
 A button is `menu_button("screen", *args)` (`m:<screen>:<args>`, within the 64 bytes of
 `callback_data`); a Watch's button is `watch_button("screen", source, name, *args)`. A watch
 screen or action re-reads the Watch first, so a removed or renamed Watch turns into "This Watch
@@ -23,9 +39,12 @@ no longer exists." with [⬅ Watches].
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
+
+from watchconfig import ConfigError
 
 from .adminchat import (
     AdminContext,
@@ -36,8 +55,8 @@ from .adminchat import (
     watch_token,
 )
 from .chatreport import chat_label, list_chats
-from .sources import SOURCES, CardField, source_title
-from .watchops import post_current, set_paused
+from .sources import SOURCES, CardField, ValueField, source_title
+from .watchops import get_path, post_current, rename_watch, save_watch, set_paused, with_value
 
 VERB = "m"  # every Menu button is `m:<screen>:<args...>`
 PAGE_SIZE = 20
@@ -47,6 +66,10 @@ HOME = "home"
 WATCHES = "wl"  # the Watches screen, arg: page
 CARD = "wc"  # a Watch card, args: source, token
 MORE = "wm"  # a Watch's More screen, args: source, token
+MATCH = "wx"  # a Watch's Match screen, args: source, token
+VALUE = "vf"  # ask for a ValueField, args: source, token, field code
+VALUE_CLEAR = "vc"  # [Clear] on its prompt
+NAME = "wn"  # ask for a new name, args: source, token
 
 STALE = "This Watch no longer exists."
 
@@ -85,6 +108,27 @@ def back_button(screen: str, *args: str) -> Button:
     return ("⬅ Back", menu_button(screen, *args))
 
 
+class Refused(Exception):
+    """A reply that cannot be used (the text says why): nothing is saved, the prompt is asked
+    again."""
+
+
+@dataclass(frozen=True)
+class Done:
+    """A reply that was saved: `note` is shown on top of the fresh card; `name` the Watch's
+    name now when it changed."""
+
+    note: str
+    name: str | None = None
+
+
+@dataclass(frozen=True)
+class Ask:
+    text: str  # the prompt: the field and its current value
+    apply: Callable[[AdminContext, WatchView, str], Done]
+    buttons: Sequence[Sequence[Button]] = ()  # above [Cancel], e.g. [Clear]
+
+
 Action = Callable[[AdminContext, Sequence[str]], None]
 Section = Callable[[AdminContext, WatchView], list[list[Button]]]
 
@@ -92,7 +136,7 @@ Section = Callable[[AdminContext, WatchView], list[list[Button]]]
 class Menu:
     def __init__(self) -> None:
         self._actions: dict[str, Action] = {}
-        self._sections: list[tuple[int, Section]] = []
+        self._sections: dict[str, list[tuple[int, Section]]] = {}
 
     # ---- registering ------------------------------------------------------------------------
     def action(self, name: str) -> Callable[[Action], Action]:
@@ -145,11 +189,102 @@ class Menu:
 
     def card_section(self, order: int) -> Callable[[Section], Section]:
         """Button rows of the Watch card; sections are placed by ascending `order`."""
+        return self.screen_section(CARD, order)
+
+    def screen_section(self, screen: str, order: int) -> Callable[[Section], Section]:
+        """Button rows of a Watch screen that is built from sections (the card, the Match
+        screen); `screen_rows` collects them by ascending `order`."""
         def register(section: Section) -> Section:
-            self._sections.append((order, section))
-            self._sections.sort(key=lambda entry: entry[0])
+            sections = self._sections.setdefault(screen, [])
+            sections.append((order, section))
+            sections.sort(key=lambda entry: entry[0])
             return section
         return register
+
+    def screen_rows(self, screen: str, ctx: AdminContext, view: WatchView) -> list[list[Button]]:
+        return [row for _, section in self._sections.get(screen, []) for row in section(ctx, view)]
+
+    def watch_prompt(self, name: str) -> Callable[
+            [Callable[[AdminContext, WatchView, Sequence[str]], Ask]],
+            Callable[[AdminContext, WatchView, Sequence[str]], Ask]]:
+        """A press that asks for text: the handler returns the `Ask`; the prompt is sent below
+        the card and the reply goes to `Ask.apply`. Raise `Refused` to answer with a toast."""
+        def register(
+            handler: Callable[[AdminContext, WatchView, Sequence[str]], Ask]
+        ) -> Callable[[AdminContext, WatchView, Sequence[str]], Ask]:
+            def run(ctx: AdminContext, args: Sequence[str]) -> None:
+                view = self._read(ctx, args)
+                if view is None:
+                    ctx.show(*_unpack(_stale(ctx)))
+                    return
+                try:
+                    ask = handler(ctx, view, args[2:])
+                except Refused as exc:
+                    ctx.answer(str(exc))
+                    return
+                self._ask(ctx, view.source, view.name, ask, ctx.message_id)
+            self._actions[name] = run
+            return handler
+        return register
+
+    def prompt_action(self, name: str) -> Callable[
+            [Callable[[AdminContext, WatchView, Sequence[str]], Done]],
+            Callable[[AdminContext, WatchView, Sequence[str]], Done]]:
+        """A button on a prompt (e.g. [Clear]) that settles it without a reply: the handler
+        returns the `Done`; the prompt and the old card are replaced like after a reply."""
+        def register(
+            handler: Callable[[AdminContext, WatchView, Sequence[str]], Done]
+        ) -> Callable[[AdminContext, WatchView, Sequence[str]], Done]:
+            def run(ctx: AdminContext, args: Sequence[str]) -> None:
+                view = self._read(ctx, args)
+                if view is None:
+                    ctx.show(*_unpack(_stale(ctx)))
+                    return
+                prompt = ctx.prompts.take(ctx.message_id) if ctx.message_id is not None else None
+                try:
+                    done = handler(ctx, view, args[2:])
+                except (Refused, ConfigError) as exc:
+                    ctx.answer(str(exc))
+                    return
+                self._finish(ctx, view.source, done.name or view.name, done.note,
+                             ctx.message_id, prompt.card_id if prompt else None)
+            self._actions[name] = run
+            return handler
+        return register
+
+    def _ask(self, ctx: AdminContext, source: str, name: str, ask: Ask, card_id: int | None) -> None:
+        def on_reply(reply: AdminContext, text: str) -> None:
+            prompt = reply.prompt
+            assert prompt is not None
+            watch = _by_name(reply, source, name)
+            if watch is None:
+                reply.delete(prompt.message_id)
+                reply.say(STALE, buttons=[[("⬅ Watches", menu_button(WATCHES, "0"))]])
+                return
+            try:
+                done = ask.apply(reply, WatchView(source, watch), text)
+            except (Refused, ConfigError) as exc:
+                reply.delete(prompt.message_id)
+                reply.ask(f"Not changed: {exc}\n\n{ask.text}", on_reply,
+                          card_id=prompt.card_id, buttons=ask.buttons)
+                return
+            self._finish(reply, source, done.name or name, done.note,
+                         prompt.message_id, prompt.card_id, reply.reply_id)
+
+        ctx.ask(ask.text, on_reply, card_id=card_id, buttons=ask.buttons)
+
+    def _finish(
+        self, ctx: AdminContext, source: str, name: str, note: str, *replaced: int | None
+    ) -> None:
+        """After an accepted answer: the card of the Watch is sent fresh at the bottom with the
+        note, then the messages it replaces (the prompt, the old card, the reply) are deleted."""
+        if _by_name(ctx, source, name) is None:
+            ctx.say(STALE, buttons=[[("⬅ Watches", menu_button(WATCHES, "0"))]])
+        else:
+            screen = self.card(ctx, source, name, note)
+            ctx.say(screen.text, buttons=screen.rows)
+        for message_id in replaced:
+            ctx.delete(message_id)
 
     # ---- opening ----------------------------------------------------------------------------
     def open(self, ctx: AdminContext, screen: str, *args: str) -> None:
@@ -161,9 +296,10 @@ class Menu:
 
     def card(self, ctx: AdminContext, source: str, name: str, note: str = "") -> Screen:
         """The card of the Watch `name` (it exists), with `note` on top."""
-        watch = next(w for w in ctx.store.watches(source) if w["name"] == name)
+        watch = _by_name(ctx, source, name)
+        assert watch is not None
         view = WatchView(source, watch)
-        rows = [row for _, section in self._sections for row in section(ctx, view)]
+        rows = self.screen_rows(CARD, ctx, view)
         rows.append([("⬅ Watches", menu_button(WATCHES, str(_page_of(ctx, source, name))))])
         return Screen((f"{note}\n\n" if note else "") + card_text(ctx, view), rows)
 
@@ -183,6 +319,10 @@ class Menu:
 
 def _unpack(screen: Screen) -> tuple[str, Sequence[Sequence[Button]]]:
     return screen.text, screen.rows
+
+
+def _by_name(ctx: AdminContext, source: str, name: str) -> Mapping[str, Any] | None:
+    return next((w for w in ctx.store.watches(source) if w["name"] == name), None)
 
 
 def _stale(ctx: AdminContext) -> Screen:
@@ -277,6 +417,48 @@ def _default_chat(ctx: AdminContext) -> str:
     return f"default ({chat_label(ctx.store, default)})" if default is not None else "default"
 
 
+# ---- single values ------------------------------------------------------------------------------
+def _value_field(source: str, code: str) -> ValueField:
+    for field in SOURCES[source].value_fields:
+        if field.code == code:
+            return field
+    raise Refused("This button is no longer valid.")
+
+
+def _value_rows(view: WatchView, group: str) -> list[list[Button]]:
+    buttons = [(field.label, watch_button(VALUE, view, field.code))
+               for field in SOURCES[view.source].value_fields if field.group == group]
+    return [buttons[i:i + 3] for i in range(0, len(buttons), 3)]
+
+
+def _parse_value(field: ValueField, reply: str) -> str | int | float:
+    text = reply.strip()
+    if not text:
+        raise Refused(f"{field.label} cannot be empty.")
+    if field.kind == "text":
+        return text
+    try:
+        number = float(text.replace(",", "."))
+    except ValueError:
+        raise Refused(f"'{text}' is not a number.") from None
+    if not math.isfinite(number):
+        raise Refused(f"'{text}' is not a number.")
+    return int(number) if number.is_integer() else number
+
+
+def _save(ctx: AdminContext, view: WatchView, new: Mapping[str, Any], label: str,
+          *, cleared: bool = False) -> str:
+    """Validate and store the changed Watch; the sentence for the card's note."""
+    if new == view.watch:
+        return f"{label} is {'not set' if cleared else 'already that'}; nothing changed."
+    fetch = save_watch(ctx, view.source, view.watch, new)
+    note = (f"{', '.join(fetch)} changed; seeded again silently, nothing posted for what is "
+            "online now." if fetch else f"{label} {'cleared' if cleared else 'changed'}.")
+    if view.name in ctx.store.paused_names(view.source):
+        note += " It is paused: Resume it for this to take effect."
+    return note
+
+
 # ---- registering the screens --------------------------------------------------------------------
 def register(d: Dispatcher) -> Menu:
     """Add the Menu's commands and buttons to the Dispatcher; returns the Menu for the
@@ -325,6 +507,59 @@ def register(d: Dispatcher) -> Menu:
             [back_button(CARD, view.source, token)],
         ])
 
+    @menu.watch_screen(MATCH)
+    def _match(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        spec = SOURCES[view.source]
+        lines = [f"{field.label}: {field_value(view.watch, field)}"
+                 for field in spec.card_fields if field.path[0] == "match"]
+        return Screen(
+            f"Match for {spec.title} Watch '{view.name}'\n\n" + "\n".join(lines),
+            [*menu.screen_rows(MATCH, ctx, view), [back_button(CARD, view.source, view.token)]])
+
+    @menu.screen_section(MATCH, order=10)
+    def _match_values(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
+        return _value_rows(view, "match")
+
+    @menu.card_section(order=10)
+    def _search(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
+        return _value_rows(view, "search")
+
+    @menu.card_section(order=20)
+    def _filters(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
+        return [[("Match ▸", watch_button(MATCH, view))], *_value_rows(view, "filters")]
+
+    @menu.watch_prompt(VALUE)
+    def _value(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Ask:
+        field = _value_field(view.source, args[0] if args else "")
+        current = get_path(view.watch, field.path)
+        text = (f"Send the new {field.label.lower()} for '{view.name}'.\n"
+                f"Now: {UNSET if current is None else current}"
+                + ("\nA number." if field.kind == "number" else ""))
+        clear = [] if field.required else [[("Clear", watch_button(VALUE_CLEAR, view, field.code))]]
+
+        def apply(ctx: AdminContext, view: WatchView, reply: str) -> Done:
+            new = with_value(view.watch, field.path, _parse_value(field, reply))
+            return Done(_save(ctx, view, new, field.label))
+        return Ask(text, apply, clear)
+
+    @menu.prompt_action(VALUE_CLEAR)
+    def _clear(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Done:
+        field = _value_field(view.source, args[0] if args else "")
+        if field.required:
+            raise Refused(f"{field.label} cannot be cleared.")
+        return Done(_save(ctx, view, with_value(view.watch, field.path, None), field.label,
+                          cleared=True))
+
+    @menu.watch_prompt(NAME)
+    def _name(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Ask:
+        def apply(ctx: AdminContext, view: WatchView, reply: str) -> Done:
+            renamed = rename_watch(ctx, view.source, view.watch, reply)
+            if not renamed.ok:
+                raise Refused(renamed.text.removeprefix("Not renamed: ")
+                              or "the rename failed (the warning says why)")
+            return Done(renamed.text, renamed.name)
+        return Ask(f"Send the new name for '{view.name}'.", apply)
+
     @menu.watch_action("pause")
     def _pause(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> str:
         return set_paused(ctx, view.source, view.name, True)
@@ -344,7 +579,8 @@ def register(d: Dispatcher) -> Menu:
         return [
             [(toggle[0], watch_button(toggle[1], view)),
              ("Post current matches", watch_button("post", view))],
-            [("Change chat", encode_callback("chgchat", view.source, view.token)),
+            [("Name", watch_button(NAME, view)),
+             ("Change chat", encode_callback("chgchat", view.source, view.token)),
              ("More ▸", watch_button(MORE, view))],
         ]
 

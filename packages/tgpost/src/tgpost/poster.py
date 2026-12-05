@@ -386,6 +386,15 @@ class Poster:
             raise
         return True
 
+    def delete_message(self, chat_id: int | str, message_id: int) -> bool:
+        """Best effort: delete a message (one of the bot's, or a user's where the bot has the
+        right). False when it could not be deleted or was gone already; never raises."""
+        try:
+            return self._try_delete(int(chat_id), message_id, paced=False) == "deleted"
+        except (TelegramError, ValueError) as exc:
+            log.warning("could not delete message %s/%s: %s", chat_id, message_id, exc)
+            return False
+
     def set_my_commands(
         self, chat_id: int | str, commands: Sequence[tuple[str, str]]
     ) -> None:
@@ -612,11 +621,12 @@ class Poster:
             self._store.update_message(row.chat_id, row.message_id, photo_url=photo_url, text=caption)
         return done
 
-    def _try_delete(self, chat_id: int, message_id: int) -> str:
+    def _try_delete(self, chat_id: int, message_id: int, *, paced: bool = True) -> str:
         """deleteMessage: "deleted", "missing" (already gone) or "undeletable" (Telegram refuses
         for good: too old, or no delete right). Any other failure raises TelegramError."""
         try:
-            self._call("deleteMessage", payload={"chat_id": chat_id, "message_id": message_id})
+            self._call("deleteMessage", paced=paced,
+                       payload={"chat_id": chat_id, "message_id": message_id})
         except TelegramError as exc:
             text = _description(exc)
             if exc.status_code == 400 and "message to delete not found" in text:

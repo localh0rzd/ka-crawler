@@ -15,12 +15,18 @@ A command's `args` is everything after the command word, newlines included (a YA
 is referred to by `watch_token(name)` (10 hex digits) next to its Source name, and looked up
 again with `find_watch` when the button is pressed. Handlers run in the listener thread, after
 the update was recorded, and may call Telegram through the context.
+
+A handler that needs free text from the user asks with `ctx.ask(text, on_reply)`: the bot sends
+the prompt (with a [Cancel] button) and remembers it; the user's reply to it (or, in a private
+Admin chat, their next plain message) calls `on_reply(ctx, text)` with a context whose `prompt`
+is the Prompt and `reply_id` the user's message. See `prompts.py` and `menu.py`.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -28,6 +34,7 @@ from typing import Any
 import yaml
 
 from .hub import TelegramHub
+from .prompts import Prompt, Prompts
 from .source import SourceControl
 from .sources import SOURCES
 from .watchstore import WatchStore
@@ -37,6 +44,8 @@ log = logging.getLogger(__name__)
 MAX_CALLBACK_DATA = 64  # bytes, Telegram's limit for an inline button's callback_data
 
 Button = tuple[str, str]  # (label, callback_data)
+EXPIRED = "That prompt expired; open the field again from /menu."
+PROMPT_CANCEL = "pcancel"  # the [Cancel] button of a prompt
 
 
 def encode_callback(verb: str, *args: str) -> str:
@@ -88,6 +97,9 @@ class AdminContext:
     lookup: Callable[[int | str], Mapping[str, Any]] | None = None  # getChat of an id or `@name`
     callback_id: str | None = None  # set when a button was pressed
     message_id: int | None = None  # the message that button is on (to edit it in place)
+    prompts: Prompts = field(default_factory=Prompts)  # the Dispatcher's pending prompts
+    prompt: Prompt | None = None  # set while a reply is being handled: the prompt it answers
+    reply_id: int | None = None  # the user's reply message, while one is being handled
     answered: bool = field(default=False, init=False)
 
     def say(
@@ -107,6 +119,30 @@ class AdminContext:
             return
         self.say(text, buttons=buttons)
 
+    def ask(
+        self, text: str, on_reply: Callable[[AdminContext, str], None], *,
+        card_id: int | None = None, buttons: Sequence[Sequence[Button]] = ()
+    ) -> None:
+        """Send a prompt and remember it: the user's reply to it calls `on_reply(ctx, text)`.
+        `buttons` come above [Cancel]; `card_id` (the pressed message by default) is the Menu
+        message that is replaced when the prompt is answered."""
+        rows = [*buttons, [("Cancel", encode_callback(PROMPT_CANCEL))]]
+        message_id = self.hub.send_message(self.chat_id, text, reply_markup=keyboard(rows))
+        if message_id is not None:
+            self.prompts.add(message_id, on_reply, card_id if card_id is not None else self.message_id)
+
+    def delete(self, message_id: int | None) -> None:
+        """Delete a message of the Admin chat, best effort."""
+        if message_id is not None:
+            self.hub.delete_message(self.chat_id, message_id)
+
+    def cancel_prompts(self) -> int:
+        """Drop every pending prompt (and delete the prompt messages); how many there were."""
+        gone = self.prompts.clear()
+        for prompt in gone:
+            self.delete(prompt.message_id)
+        return len(gone)
+
     def send_file(self, filename: str, content: bytes, caption: str | None = None) -> None:
         self.hub.send_document(self.chat_id, filename, content, caption)
 
@@ -123,9 +159,10 @@ CallbackHandler = Callable[[AdminContext, Sequence[str]], None]
 
 
 class Dispatcher:
-    def __init__(self) -> None:
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._commands: dict[str, tuple[CommandHandler, str]] = {}
-        self._callbacks: dict[str, CallbackHandler] = {}
+        self._callbacks: dict[str, CallbackHandler] = {PROMPT_CANCEL: self._cancel_prompt}
+        self.prompts = Prompts(clock)
         self.command_order: list[str] = []  # the commands Telegram's command menu lists
 
     def command(
@@ -151,8 +188,41 @@ class Dispatcher:
     def help_lines(self) -> list[str]:
         return [f"/{name}: {text}" for name, (_, text) in self._commands.items() if text]
 
+    def _cancel_prompt(self, ctx: AdminContext, args: Sequence[str]) -> None:
+        if ctx.message_id is not None:
+            self.prompts.take(ctx.message_id)
+            ctx.delete(ctx.message_id)
+        ctx.answer("Cancelled.")
+
+    def _answered(self, message: Mapping[str, Any]) -> Prompt | None:
+        """The pending prompt this message answers, without taking it: a reply to the prompt, or
+        in a private chat a plain message (it answers the newest one)."""
+        text = str(message.get("text") or "")
+        if not text or text.startswith("/"):
+            return None
+        replied = (message.get("reply_to_message") or {}).get("message_id")
+        if isinstance(replied, int):
+            return next((p for p in self.prompts.pending() if p.message_id == replied), None)
+        if (message.get("chat") or {}).get("type") == "private":
+            return self.prompts.newest()
+        return None
+
+    def expects_reply(self, message: Mapping[str, Any]) -> bool:
+        """True when `handle_message` takes this message as the answer to a prompt."""
+        return self._answered(message) is not None
+
     def handle_message(self, ctx: AdminContext, message: Mapping[str, Any]) -> None:
         text = str(message.get("text") or message.get("caption") or "")
+        answered = self._answered(message)
+        if answered is not None:
+            self.prompts.take(answered.message_id)
+            ctx.prompt, ctx.reply_id = answered, message.get("message_id")
+            answered.on_reply(ctx, text.strip())
+            return
+        replied = message.get("reply_to_message") or {}
+        if (replied.get("from") or {}).get("is_bot") and text and not text.startswith("/"):
+            ctx.say(EXPIRED)  # a reply to one of the bot's messages, but not to a pending prompt
+            return
         if not text.startswith("/"):
             return  # ordinary talk in the chat is not for the bot
         head, _, args = text.partition("\n")

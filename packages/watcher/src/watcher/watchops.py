@@ -1,14 +1,101 @@
-"""What pausing and "post current matches" do to a Watch, shared by the buttons of the
-`/list` messages and of the Menu. Each returns the sentence to tell the Admin chat."""
+"""What pausing, renaming, changing and "post current matches" do to a Watch, shared by the
+commands and the buttons of the Menu. Most return the sentence to tell the Admin chat."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import copy
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
+from watchconfig import ConfigError
+
 from .adminchat import AdminContext
-from .source import PostCurrent
-from .sources import source_title
+from .source import PostCurrent, Rename, Reseed
+from .sources import SOURCES, source_title
+
+
+def get_path(watch: Mapping[str, Any], path: Sequence[str]) -> Any:
+    """The value at the nested `path` of a raw Watch, None when unset."""
+    value: Any = watch
+    for key in path:
+        value = value.get(key) if isinstance(value, Mapping) else None
+    return value
+
+
+def with_value(watch: Mapping[str, Any], path: Sequence[str], value: Any) -> dict[str, Any]:
+    """A copy of the raw Watch with `value` at `path` (blocks on the way are created); None
+    clears it: the key goes, and so does every block it leaves empty."""
+    new = copy.deepcopy(dict(watch))
+    parents: list[dict[str, Any]] = [new]
+    for key in path[:-1]:
+        child = parents[-1].get(key)
+        if not isinstance(child, dict):
+            if value is None:
+                return new
+            child = parents[-1][key] = {}
+        parents.append(child)
+    if value is None:
+        parents[-1].pop(path[-1], None)
+        for parent, key in zip(reversed(parents[:-1]), reversed(path[:-1]), strict=True):
+            if parent[key] == {}:
+                del parent[key]
+    else:
+        parents[-1][path[-1]] = value
+    return new
+
+
+def save_watch(
+    ctx: AdminContext, source: str, old: Mapping[str, Any], new: Mapping[str, Any]
+) -> list[str]:
+    """Check the changed Watch like `/edit` does, store it and tell the Source; a change to one of
+    the Source's fetch keys reseeds it. Returns those keys. Raises ConfigError, saving
+    nothing."""
+    name = old["name"]
+    ctx.control.check_watch(source, {SOURCES[source].watch_key: [dict(new)]}, name)
+    fetch = [k for k in SOURCES[source].fetch_keys if old.get(k) != new.get(k)]
+    ctx.store.upsert_watch(source, new)
+    if fetch:
+        ctx.control.changed(source, Reseed(name))
+    else:
+        ctx.control.changed(source)
+    return fetch
+
+
+@dataclass(frozen=True)
+class Renamed:
+    ok: bool
+    text: str  # what to tell the user (empty: the change failed and was reported already)
+    name: str  # the Watch's name now (the old one while the rename waits for a cycle to end)
+
+
+def rename_watch(
+    ctx: AdminContext, source: str, old: Mapping[str, Any], new_name: str
+) -> Renamed:
+    """Rename a Watch, keeping its state (the Source does it between two cycles)."""
+    old_name = old["name"]
+    if new_name == old_name:
+        return Renamed(True, "Nothing changed: that is already its name.", old_name)
+    title = source_title(source)
+    if any(w["name"] == new_name for w in ctx.store.watches(source)):
+        return Renamed(False, f"Not renamed: there is already a Watch '{new_name}' in {title}.",
+                       old_name)
+    try:  # the parser decides which names are valid
+        ctx.control.check_section(source, {SOURCES[source].watch_key: [{**old, "name": new_name}]})
+    except ConfigError as exc:
+        return Renamed(False, f"Not renamed: {exc}", old_name)
+    ctx.control.changed(source, Rename(old_name, new_name))
+    names = {w["name"] for w in ctx.store.watches(source)}
+    if new_name in names:
+        return Renamed(True, f"Renamed '{old_name}' to '{new_name}'. Its state, Posts and place "
+                       "in the list are kept; nothing is posted again.", new_name)
+    if old_name in names:
+        if ctx.control.is_running(source):
+            return Renamed(True, f"'{old_name}' is renamed to '{new_name}' after the current "
+                           f"cycle of {title}, between two cycles. Its state, Posts and place "
+                           "in the list are kept.", old_name)
+        return Renamed(False, "", old_name)  # the change failed and was reported already
+    return Renamed(False, "That Watch no longer exists.", old_name)
 
 
 def set_paused(ctx: AdminContext, source: str, name: str, paused: bool) -> str:

@@ -212,8 +212,8 @@ def test_the_card_names_the_paused_state_and_the_chat_title(tg: FakeTelegram, db
     [shown] = edits(tg)
     assert shown.text.splitlines()[0] == "mydealz Watch 'tv' ⏸ paused"
     assert "Chat: -555" in shown.text
-    assert labels(shown) == ["Resume", "Post current matches", "Change chat", "More ▸",
-                             "⬅ Watches"]
+    assert labels(shown) == ["Match ▸", "Min temperature", "Resume", "Post current matches",
+                             "Name", "Change chat", "More ▸", "⬅ Watches"]
 
 
 def test_pause_and_resume_edit_the_card_in_place_with_a_note(tg: FakeTelegram, db: Path):
@@ -226,9 +226,9 @@ def test_pause_and_resume_edit_the_card_in_place_with_a_note(tg: FakeTelegram, d
         wait_until(lambda: len(edits(tg)) == 2)
     paused, resumed = edits(tg)
     assert paused.text.startswith("Paused 'tv'") and "⏸ paused" in paused.text
-    assert labels(paused)[0] == "Resume"
+    assert "Resume" in labels(paused)
     assert resumed.text.startswith("Resumed 'tv'") and "⏸" not in resumed.text
-    assert labels(resumed)[0] == "Pause"
+    assert "Pause" in labels(resumed)
     assert not by_method(tg, "sendMessage")
     with WatchStore(db) as store:
         assert store.paused_names("mydealz") == set()

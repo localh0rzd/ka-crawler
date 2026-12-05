@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 import shlex
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,14 +31,14 @@ from .menu import register as register_menu
 from .importplan import ImportPlan, parse_import, plan_import
 from .source import Change, Forget, Rename, Reseed
 from .sources import SOURCES, source_title
-from .watchops import post_current, set_paused
+from .watchops import post_current, rename_watch, set_paused
 from .watchstore import SourceImport
 
 EXPORT_FILENAME = "watcher-config.yaml"
 
 
-def build_dispatcher() -> Dispatcher:
-    d = Dispatcher()
+def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
+    d = Dispatcher(clock)
 
     d.command_order = ["menu", "list", "add", "edit", "chats", "addchat", "settings", "import",
                        "export", "cancel", "help"]
@@ -51,7 +51,8 @@ def build_dispatcher() -> Dispatcher:
 
     @d.command("cancel", "cancel what is waiting for your answer")
     def _cancel(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
-        ctx.say("Nothing is waiting for an answer.")
+        count = ctx.cancel_prompts()
+        ctx.say("Cancelled." if count else "Nothing is waiting for an answer.")
 
     @d.command("addchat", "how to add the bot to a channel or group")
     def _addchat(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
@@ -343,30 +344,9 @@ def build_dispatcher() -> Dispatcher:
             ctx.say(f"Not renamed: there is no Watch '{old_name}'. /list shows the Watches.")
             return
         source, old = hits[0]
-        title = source_title(source)
-        if new_name == old_name:
-            ctx.say("Nothing changed: that is already its name.")
-            return
-        if any(w["name"] == new_name for w in _watches(ctx, source)):
-            ctx.say(f"Not renamed: there is already a Watch '{new_name}' in {title}.")
-            return
-        try:  # the parser decides which names are valid
-            ctx.control.check_section(source, {SOURCES[source].watch_key: [{**old, "name": new_name}]})
-        except ConfigError as exc:
-            ctx.say(f"Not renamed: {exc}")
-            return
-        ctx.control.changed(source, Rename(old_name, new_name))
-        if any(w["name"] == new_name for w in _watches(ctx, source)):
-            ctx.say(f"Renamed '{old_name}' to '{new_name}'. Its state, Posts and place in the "
-                    "list are kept; nothing is posted again.")
-        elif any(w["name"] == old_name for w in _watches(ctx, source)):
-            if ctx.control.is_running(source):
-                ctx.say(f"'{old_name}' is renamed to '{new_name}' after the current cycle of "
-                        f"{title}, between two cycles. Its state, Posts and place in the list "
-                        "are kept.")
-            # otherwise the change failed and was reported already
-        else:
-            ctx.say("That Watch no longer exists.")
+        result = rename_watch(ctx, source, old, new_name)
+        if result.text:
+            ctx.say(result.text)
 
     @d.callback("postnow")
     def _post_now(ctx: AdminContext, args: Sequence[str]) -> None:

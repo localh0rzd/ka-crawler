@@ -118,7 +118,7 @@ class Orchestrator:
         self._listen_poll, self._listen_gap, self._error_pause = listen_poll, listen_gap, error_pause
         self._last_report: dict[str, float] = {}
         self._hub: TelegramHub | None = None
-        self._dispatcher: Dispatcher = build_dispatcher()
+        self._dispatcher: Dispatcher = build_dispatcher(clock)
         self._runners: dict[str, _Runner] = {}  # the Sources that run now (or are starting)
         self._threads: list[threading.Thread] = []
         self._runners_lock = threading.Lock()  # guards `_runners`, `_threads` and `_closed`; no I/O

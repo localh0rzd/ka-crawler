@@ -120,13 +120,15 @@ class AdminListener:
             lookup=self._reporter.lookup if self._reporter is not None else None,
             callback_id=query["id"] if query else None,
             message_id=query["message"].get("message_id") if query else None,
+            prompts=self._dispatcher.prompts,
         )
         try:
             if query:
                 self._dispatcher.handle_callback(ctx, str(query.get("data") or ""))
             else:
                 assert message is not None
-                pasted = pasted_chat(message) if self._reporter is not None else None
+                pasted = (pasted_chat(message) if self._reporter is not None
+                          and not self._dispatcher.expects_reply(message) else None)
                 if pasted is not None and self._reporter is not None:
                     self._reporter.report_pasted(store, self._admin, pasted)
                 else:

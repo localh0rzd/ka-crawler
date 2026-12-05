@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Hashable, Mapping
+from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -66,6 +66,23 @@ class MatchRule:
             return False
         return self.regex is None or self.regex.search(text) is not None
 
+    def hits(self, text: str) -> tuple[str, ...]:
+        """The Match reason of `text`: what it hit in this rule, ready to show. First the `all`
+        terms found, then the `any` terms found (both as configured), then the distinct pieces of
+        text the `regex` found (as found, whitespace runs folded to one space, in „…“ quotes).
+        Each of the three has no duplicates, compared case-insensitively. `none` is never part of
+        it. Empty for a rule without `all` / `any` / `regex`, or when nothing was hit; it does not
+        say whether the rule matches (see `matches`)."""
+        haystack = text.casefold()
+        found = [
+            *_distinct(t for t in self.all if t.casefold() in haystack),
+            *_distinct(t for t in self.any if t.casefold() in haystack),
+        ]
+        if self.regex is not None:
+            finds = (" ".join(m.group(0).split()) for m in self.regex.finditer(text))
+            found.extend(f"„{find}“" for find in _distinct(f for f in finds if f))
+        return tuple(found)
+
     def describe(self) -> str:
         """The rule's non-empty parts in one line, e.g. `any=sony,bose none=defekt` (for logs)."""
         parts = [f"{label}={','.join(values)}"
@@ -74,6 +91,14 @@ class MatchRule:
         if self.regex is not None:
             parts.append(f"regex={self.regex.pattern}")
         return " ".join(parts)
+
+
+def _distinct(values: Iterable[str]) -> list[str]:
+    """The values in order, each duplicate (compared case-insensitively) dropped after its first."""
+    seen: dict[str, str] = {}
+    for value in values:
+        seen.setdefault(value.casefold(), value)
+    return list(seen.values())
 
 
 @dataclass(frozen=True)

@@ -6,8 +6,8 @@ import hashlib
 import logging
 import random
 import threading
-from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 
 import httpx
 from tgpost import (
@@ -22,11 +22,12 @@ from tgpost import (
     TelegramError,
     change_notice,
     is_copy_watch,
+    match_reason_line,
 )
 
 from .client import Blocked, FetchError, KaClient, ListingGone, search_url
 from .config import Config, Search
-from .matcher import matches
+from .matcher import match_hits, matches
 from .models import Listing, ListingStub
 from .parser import ParseError, category_of_url, parse_listing_page, parse_search_page
 from .posting import (
@@ -574,9 +575,11 @@ class _Runner:
 
     def _post(
         self, search: Search, ad_id: str, url: str, teaser_hash: str, desc_hash: str,
-        listing: Listing, rec: Record | None, report: SearchReport,
+        listing: Listing, rec: Record | None, report: SearchReport, *, shows_reason: bool = True,
     ) -> bool:
-        """Send a matching listing (resuming a partial send). False: stop the search."""
+        """Send a matching listing (resuming a partial send). False: stop the search.
+        `shows_reason` False: the listing does not match any more (it is sent again only to
+        carry a Change notice) and the Post shows no Match reason."""
         assert self.poster is not None
 
         def save(matched: bool, notified: bool) -> None:
@@ -584,7 +587,8 @@ class _Runner:
 
         try:  # tgpost resumes from the progress it stored for this Post
             self.poster.send_post(
-                search.chat_id, post_key(search.name, ad_id), build_post(listing, url),
+                search.chat_id, post_key(search.name, ad_id),
+                build_post(listing, url, match_hits(search, listing) if shows_reason else ()),
                 lambda _: save(True, False),
             )
         except DiscussionAccessError as exc:
@@ -625,7 +629,9 @@ class _Runner:
             self._gone(ad_id, followers, report)
             return
         report.opened += 1
-        self._sync_copy(ad_id, listing, url, report, self._followed_by(ad_id, followers))
+        self._sync_copy(ad_id, listing, url, report, self._followed_by(ad_id, followers),
+                        self._copy_reasons(followers, listing),
+                        [r.search_name for r in followers if self._configured(r.search_name) is None])
         for rec in followers:
             search = next((s for s in self.config.searches if s.name == rec.search_name), None)
             if search is None:  # paused or removed: edited only, never judged or deleted
@@ -641,18 +647,34 @@ class _Runner:
 
     def _sync_copy(
         self, ad_id: str, listing: Listing, url: str, report: SearchReport,
-        followed_by: Sequence[str] = (),
+        followed_by: Sequence[str] = (), reasons: Mapping[str, Sequence[str]] | None = None,
+        keep: Sequence[str] = (),
     ) -> None:
         """Send the Hearted copy of the item, or bring it up to date (it is the one Post that is
-        edited once it exists). A Telegram failure is retried at the next re-check."""
+        edited once it exists). `reasons`: the Match reason of each Watch it still matches (see
+        `_copy_reasons`); `keep`: the Watches that are paused or removed, whose lines
+        stay as the copy shows them. A Telegram failure is retried at the next re-check."""
         if self.copies is None or self.hearted_chat is None:
             return
         try:
             self.copies.sync(
-                ad_id, self.hearted_chat, build_post(listing, url), SURPLUS_TEXT, followed_by)
+                ad_id, self.hearted_chat, build_post(listing, url), SURPLUS_TEXT, followed_by,
+                reasons, keep)
         except TelegramError as exc:
             report.errors.append(f"telegram: {exc}")
             log.error("copying %s into the Hearted chat failed: %s", ad_id, exc)
+
+    def _copy_reasons(self, followers: Sequence[Record], listing: Listing) -> dict[str, tuple[str, ...]]:
+        """The hits of every configured Watch that follows the item and that the listing still
+        matches (the category rule waived, as for a Hearted item's Post); a Watch with an empty
+        Match rule, or one that is paused or removed, has none."""
+        reasons: dict[str, tuple[str, ...]] = {}
+        for rec in followers:
+            search = self._configured(rec.search_name)
+            if search is not None and matches(search, listing, check_category=False):
+                if hits := match_hits(search, listing):
+                    reasons[search.name] = hits
+        return reasons
 
     def _copy_target(self, ad_id: str) -> tuple[PostKey, int] | None:
         """The Hearted copy a Change notice replies to, and the Hearted chat: sent in full and
@@ -738,7 +760,7 @@ class _Runner:
             reset = self.store.get(rec.search_name, rec.ad_id) or rec
             if self._post(
                 search, rec.ad_id, rec.url or url, reset.teaser_hash, desc_hash, listing, reset,
-                report,
+                report, shows_reason=matches(search, listing, check_category=False),
             ):
                 # kept though it does not match: later passes edit it, they do not delete it
                 self._save(search, rec.ad_id, reset.teaser_hash, desc_hash, False, True,
@@ -761,7 +783,9 @@ class _Runner:
         if chat is None:  # nothing of it is in the Message map: nothing to edit
             return
         try:
-            self.poster.update_post(key, chat, build_post(listing, url), SURPLUS_TEXT)
+            # its rules are not known: the Post keeps the Match reason it shows
+            post = replace(build_post(listing, url), match_reason=self.store.posts.match_reason(key))
+            self.poster.update_post(key, chat, post, SURPLUS_TEXT)
         except TelegramError as exc:
             report.errors.append(f"telegram: {exc}")
             log.error("search %s: updating %s failed: %s", rec.search_name, rec.ad_id, exc)
@@ -792,8 +816,10 @@ class _Runner:
         try:
             if kept:
                 if not copied:
-                    self.poster.update_post(
-                        key, search.chat_id, build_post(listing, url), SURPLUS_TEXT)
+                    shown = (build_post(listing, url, match_hits(search, listing)) if is_match
+                             else replace(build_post(listing, url),  # the rule no longer passes:
+                                          match_reason=self.store.posts.match_reason(key)))  # as shown
+                    self.poster.update_post(key, search.chat_id, shown, SURPLUS_TEXT)
             elif mapped and not is_match:  # a full post or a partial send: nothing may stay behind
                 self.poster.delete_post(key, FILTER_MISMATCH_TEXT)
                 self.store.clear_post(search.name, ad_id)
@@ -805,7 +831,8 @@ class _Runner:
             elif posted:
                 if not copied:
                     self.poster.update_post(
-                        key, search.chat_id, build_post(listing, url), SURPLUS_TEXT)
+                        key, search.chat_id, build_post(listing, url, match_hits(search, listing)),
+                        SURPLUS_TEXT)
             elif is_match and not copied:
                 report.matches += 1
                 self._post(search, ad_id, url, teaser_hash, desc_hash, listing, rec, report)
@@ -944,5 +971,7 @@ class _Runner:
         self.out(f"  price: {listing.price_text or '-'}  location: {listing.location}  "
                  f"seller: {listing.seller_type}  top: {stub.is_top}  photos: {len(listing.photo_urls)}")
         self.out(f"  {stub.url}")
+        if hits := match_hits(search, listing):
+            self.out(f"  {match_reason_line(hits)}")
         snippet = listing.description.replace("\n", " ")
         self.out(f"  {snippet[:200]}")

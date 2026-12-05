@@ -724,7 +724,7 @@ If the bot is removed from a chat, or loses a needed right there, and a Watch or
   listings beyond that are missed. The dry run (`--once`) reads page 1 only.
 - You are notified at most once per listing per search, also across restarts.
 - A matching listing arrives as an album of up to 10 photos (caption: title, price, location,
-  link) followed by the full description. Listings without photos arrive as text.
+  link, and a `🎯 Treffer: …` line naming the Match rule terms that hit) followed by the full description. Listings without photos arrive as text.
 - For a channel with a linked discussion group (see [posting to a channel with
   comments](#optional-posting-to-a-channel-with-the-description-as-comments)) the album (or, for
   a listing without photos, a header message) is posted to the channel. Telegram forwards the

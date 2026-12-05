@@ -14,6 +14,8 @@ from tgpost import (
 )
 from tgpost.testing import FakeClock, FakeTelegram
 
+from tgpost.post import marked_caption, split_match_reason, utf16_len, with_match_reason
+
 from .conftest import SOURCE
 
 CHAT = 111
@@ -428,3 +430,192 @@ def test_forgetting_a_watch_keeping_hearted_items_keeps_their_posts_and_hearts(s
     assert store.progress(kept).chunks_sent == 1 and store.progress(hearted).chunks_sent == 0
     forget_watch(store._db, SOURCE, removed_watch("v"))  # noqa: SLF001
     assert store.posts_of_item(SOURCE, "1") == [] and not store.is_item_hearted(SOURCE, "1")
+
+
+# ---- Match reason ------------------------------------------------------------------------
+REASON = "🎯 Treffer: unbenutzt · ovp · „54 cm“"
+
+
+def reasoned(n: int = 2, *, caption: str = "Title\nDetail", reason: str = REASON,
+             marker: str = "", text: str = "") -> Post:
+    return Post(photos(n), caption, text, "https://x/1", marker, reason)
+
+
+def test_the_match_reason_is_the_last_line_of_the_album_caption_after_the_link(
+    poster: Poster, tg: FakeTelegram, store: PostStore
+):
+    poster.send_post(CHAT, KEY, reasoned())
+    assert tg.sent[0].media[0]["caption"] == f"Title\nDetail\nhttps://x/1\n{REASON}"
+    assert store.messages(KEY)[0].text == f"Title\nDetail\nhttps://x/1\n{REASON}"
+
+
+def test_a_post_without_match_reason_has_no_extra_line(poster: Poster, tg: FakeTelegram):
+    poster.send_post(CHAT, KEY, reasoned(reason=""))
+    assert tg.sent[0].media[0]["caption"] == "Title\nDetail\nhttps://x/1"
+
+
+def test_a_post_without_photos_has_the_match_reason_at_the_end_of_its_header(
+    poster: Poster, tg: FakeTelegram
+):
+    poster.send_post(CHAT, KEY, reasoned(0, text="body"))
+    assert body(tg.sent[0])["text"] == f"Title\nDetail\nhttps://x/1\n{REASON}\n\nbody"
+
+
+def test_in_comments_mode_the_match_reason_is_in_the_channel_post(
+    poster: Poster, tg: FakeTelegram
+):
+    tg.add_channel(CHANNEL, GROUP)
+    poster.discover([CHANNEL])
+    poster.send_post(CHANNEL, KEY, reasoned(2, text="body"))
+    assert tg.sent[0].media[0]["caption"].endswith(REASON)
+    poster.send_post(CHANNEL, PostKey(SOURCE, "w", "2"), reasoned(0))
+    header = next(r for r in tg.sent[1:] if r.method == "sendMessage" and str(r.chat_id) == str(CHANNEL))
+    assert body(header)["text"].endswith(REASON) and str(header.chat_id) == str(CHANNEL)
+
+
+def test_a_long_caption_keeps_its_base_whole_and_shortens_the_match_reason(
+    poster: Poster, tg: FakeTelegram
+):
+    detail = "D" * 900
+    base = f"Title\n{detail}\nhttps://x/1"
+    poster.send_post(CHAT, KEY, reasoned(caption=f"Title\n{detail}", reason="🎯 Treffer: " + " · ".join(["x" * 10] * 30)))
+    caption = tg.sent[0].media[0]["caption"]
+    assert len(caption) <= 1024 and caption.startswith(base + "\n🎯 Treffer: x")
+    assert caption.endswith("x" * 10 + "…")  # cut after a whole hit
+    assert caption.count("x" * 10) == (caption.count(" · ") + 1)
+
+
+def test_a_match_reason_with_no_room_left_is_dropped(poster: Poster, tg: FakeTelegram):
+    detail = "D" * (1024 - len("Title\n\nhttps://x/1") - 3)  # 3 characters left in the caption
+    poster.send_post(CHAT, KEY, reasoned(caption=f"Title\n{detail}"))
+    assert tg.sent[0].media[0]["caption"] == f"Title\n{detail}\nhttps://x/1"
+
+
+def test_a_marker_and_a_match_reason_near_the_limit_never_cut_the_base_caption(
+    poster: Poster, tg: FakeTelegram
+):
+    detail = "D" * 970
+    post_ = reasoned(caption=f"Title\n{detail}", marker="❌ Abgelaufen")
+    poster.send_post(CHAT, KEY, post_)
+    caption = tg.sent[0].media[0]["caption"]
+    assert caption.startswith(f"❌ Abgelaufen\nTitle\n{detail}\nhttps://x/1")
+    assert len(caption) <= 1024 and caption.endswith("…")
+
+
+def test_the_match_reason_is_recomputed_and_edited_in_when_the_post_is_updated(
+    poster: Poster, tg: FakeTelegram, store: PostStore
+):
+    poster.send_post(CHAT, KEY, reasoned(reason="🎯 Treffer: ovp"))
+    poster.update_post(KEY, CHAT, reasoned(reason="🎯 Treffer: neu"), SURPLUS)
+    assert body(tg.sent[-1])["caption"] == "Title\nDetail\nhttps://x/1\n🎯 Treffer: neu"
+    n = len(tg.sent)
+    poster.update_post(KEY, CHAT, reasoned(reason="🎯 Treffer: neu"), SURPLUS)
+    assert len(tg.sent) == n  # unchanged: no edit
+    poster.update_post(KEY, CHAT, reasoned(reason=""), SURPLUS)
+    assert body(tg.sent[-1])["caption"] == "Title\nDetail\nhttps://x/1"
+
+
+def test_a_post_sent_before_the_match_reason_gets_the_line_on_its_next_edit(
+    poster: Poster, tg: FakeTelegram
+):
+    poster.send_post(CHAT, KEY, reasoned(reason=""))
+    poster.update_post(KEY, CHAT, reasoned(), SURPLUS)
+    assert body(tg.sent[-1])["caption"].endswith(REASON)
+
+
+def test_a_header_post_gets_its_match_reason_edited_in(poster: Poster, tg: FakeTelegram):
+    poster.send_post(CHAT, KEY, reasoned(0, reason=""))
+    poster.update_post(KEY, CHAT, reasoned(0), SURPLUS)
+    assert body(tg.sent[-1])["text"] == f"Title\nDetail\nhttps://x/1\n{REASON}"
+
+
+def test_marking_a_post_gone_keeps_the_match_reason_last_and_the_base_whole(
+    poster: Poster, tg: FakeTelegram
+):
+    detail = "D" * 950
+    poster.send_post(CHAT, KEY, reasoned(caption=f"Title\n{detail}", reason="🎯 Treffer: " + " · ".join(["x" * 8] * 6)))
+    poster.mark_gone(KEY, GONE)
+    caption = body(tg.sent[-1])["caption"]
+    assert caption.startswith(f"{GONE}Title\n{detail}\nhttps://x/1\n🎯 Treffer: x")
+    assert len(caption) <= 1024 and caption.endswith("…")
+    poster.send_post(CHAT, PostKey(SOURCE, "w", "2"), reasoned())
+    poster.mark_gone(PostKey(SOURCE, "w", "2"), GONE)
+    assert body(tg.sent[-1])["caption"] == f"{GONE}Title\nDetail\nhttps://x/1\n{REASON}"
+
+
+def test_the_store_tells_the_match_reason_a_post_shows(
+    poster: Poster, tg: FakeTelegram, store: PostStore
+):
+    assert store.match_reason(KEY) == ""
+    poster.send_post(CHAT, KEY, reasoned(text="body"))
+    assert store.match_reason(KEY) == REASON
+    other = PostKey(SOURCE, "w", "2")
+    poster.send_post(CHAT, other, reasoned(0, text="body"))  # the header holds the body's start
+    assert store.match_reason(other) == REASON
+    third = PostKey(SOURCE, "w", "3")
+    poster.send_post(CHAT, third, reasoned(reason=""))
+    assert store.match_reason(third) == ""
+
+
+# ---- shortening at whole hits and lines, UTF-16 lengths, empty-location captions ------------
+def test_the_match_reason_is_cut_at_whole_hits_and_marked_with_an_ellipsis():
+    reason = "🎯 Treffer: aaaa · bbbb · cccc"  # 30 UTF-16 units
+    base = "x" * 1000
+    assert with_match_reason(base, reason, 1031) == base + "\n" + reason
+    assert with_match_reason(base, reason, 1025) == base + "\n🎯 Treffer: aaaa · bbbb…"
+    assert with_match_reason(base, reason, 1024) == base + "\n🎯 Treffer: aaaa…"
+    assert with_match_reason(base, reason, 1018) == base + "\n🎯 Treffer: aaaa…"
+    assert with_match_reason(base, reason, 1017) == base  # not even one whole hit fits: dropped
+
+
+def test_a_line_is_kept_only_with_its_prefix_and_a_whole_hit_else_the_ellipsis_moves_up():
+    reason = "🎯 A: aaaa\n🎯 B: bbbb"  # two lines of 10 units
+    base = "x" * 1011
+    for room in range(0, 26):  # every cut, incl. on the line boundary and right after the 🎯
+        shown = with_match_reason(base, reason, 1011 + 1 + room)
+        expected = (base + "\n" + reason if room >= 21
+                    else base + "\n🎯 A: aaaa…" if room >= 11 else base)
+        assert shown == expected, room
+
+
+def test_a_shortened_reason_still_splits_off_as_a_reason():
+    base = "Title\n" + "D" * 990 + "\nhttps://x/1"
+    shown = with_match_reason(base, "🎯 A: aaaa\n🎯 B: bbbb", 1024)
+    assert split_match_reason(shown) == (base, shown[len(base) + 1:]) and shown != base
+    marked = marked_caption(shown, "❌ Abgelaufen\n")
+    assert marked.split("\n")[1] == "Title" and len(marked) <= 1024  # the title, not the line, gave way
+
+
+def test_only_reason_shaped_trailing_lines_are_split_off():
+    assert split_match_reason("Title\nlink\n🎯…") == ("Title\nlink\n🎯…", "")
+    assert split_match_reason("Title\nlink\n🎯 Treffer…") == ("Title\nlink\n🎯 Treffer…", "")
+    assert split_match_reason("Title\nlink\n🎯 A: x\n🎯 B: y") == ("Title\nlink", "🎯 A: x\n🎯 B: y")
+
+
+def test_lengths_are_counted_in_utf16_units_so_emoji_captions_stay_within_the_limit(
+    poster: Poster, tg: FakeTelegram
+):
+    assert utf16_len("🎯") == 2 and utf16_len("a") == 1
+    title = "😀" * 600  # 1200 units
+    poster.send_post(CHAT, KEY, reasoned(caption=f"{title}\nDetail", reason="🎯 Treffer: " + " · ".join(["ovp"] * 40)))
+    caption = tg.sent[0].media[0]["caption"]
+    assert utf16_len(caption) <= 1024 and caption.endswith("https://x/1")
+    poster.send_post(CHAT, PostKey(SOURCE, "w", "9"),
+                     reasoned(caption="Title\n" + "D" * 950, reason="🎯 Treffer: " + " · ".join(["ovp"] * 40)))
+    caption = tg.sent[1].media[0]["caption"]
+    assert utf16_len(caption) <= 1024 and "🎯 Treffer: ovp" in caption and caption.endswith("…")
+
+
+def test_the_store_finds_the_reason_of_a_caption_with_an_empty_location_line(
+    poster: Poster, store: PostStore
+):
+    caption = "Title\n10 €\n"  # the location line is empty: a blank line inside the caption
+    poster.send_post(CHAT, KEY, reasoned(caption=caption))
+    assert "\n\n" in (store.messages(KEY)[0].text or "")
+    assert store.match_reason(KEY) == REASON
+    other = PostKey(SOURCE, "w", "2")
+    poster.send_post(CHAT, other, reasoned(0, caption=caption, text="body\n\n🎯 not: a reason"))
+    assert store.match_reason(other) == REASON
+    third = PostKey(SOURCE, "w", "3")
+    poster.send_post(CHAT, third, reasoned(0, caption=caption, reason="", text="🎯 not: a reason"))
+    assert store.match_reason(third) == ""

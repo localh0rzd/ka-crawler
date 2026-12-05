@@ -463,3 +463,91 @@ def test_the_heart_stale_column_is_added_to_an_older_state_file(db: sqlite3.Conn
                      " hearted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (chat_id, message_id));")
     PostStore(db)
     assert "heart_stale" in {r[1] for r in db.execute("PRAGMA table_info(messages)")}
+
+
+# ---- Match reason lines on the copy --------------------------------------------------------
+def test_copy_post_with_one_watch_shows_the_plain_match_reason_of_an_original():
+    shown = copy_post(post(), SOURCE, ("a",), {"a": ("ovp", "„54 cm“")})
+    assert shown.match_reason == "🎯 Treffer: ovp · „54 cm“"
+
+
+def test_copy_post_names_every_watch_it_still_matches_in_the_order_of_the_copy():
+    shown = copy_post(post(), SOURCE, ("a", "b"), {"b": ("neu",), "a": ("ovp", "„54 cm“")})
+    assert shown.match_reason == "🎯 a: ovp · „54 cm“\n🎯 b: neu"
+
+
+def test_copy_post_shows_no_line_for_a_watch_without_hits_and_the_plain_line_for_the_last():
+    shown = copy_post(post(), SOURCE, ("a", "b"), {"a": (), "b": ("neu",)})
+    assert shown.match_reason == "🎯 b: neu"  # two Watches are named: the line says which
+    assert copy_post(post(), SOURCE, ("a",), {"a": ("neu",)}).match_reason == "🎯 Treffer: neu"
+    assert copy_post(post(), SOURCE, ("a", "b"), {"a": (), "b": ()}).match_reason == ""
+    assert copy_post(post(), SOURCE, ("a",), {}).match_reason == ""
+
+
+def test_copy_post_without_reasons_keeps_the_posts_own_match_reason():
+    own = replace(post(), match_reason="🎯 Treffer: x")
+    assert copy_post(own, SOURCE, ("a",)).match_reason == "🎯 Treffer: x"
+
+
+def test_the_copy_shows_a_line_per_watch_and_loses_the_line_of_a_watch_no_longer_matched(
+    copies: HeartedCopies, poster: Poster, store: PostStore, tg: FakeTelegram
+):
+    original(poster, store, A)
+    original(poster, store, B, CHAT - 1)
+    copies.sync(ITEM, HEARTED, post(), "", reasons={"a": ("ovp",), "b": ("neu",)})
+    sent = [r for r in tg.sent if str(r.chat_id) == str(HEARTED)]
+    caption = sent[0].media[0]["caption"]
+    assert caption.endswith("https://x/1\n🎯 a: ovp\n🎯 b: neu")
+    copies.sync(ITEM, HEARTED, post(), "", reasons={"b": ("neu",)})  # a no longer matches
+    edit = [r for r in tg.sent if r.method == "editMessageCaption"][-1]
+    assert edit.json is not None and edit.json["caption"].endswith("https://x/1\n🎯 b: neu")
+    copies.sync(ITEM, HEARTED, post(), "", reasons={})
+    edit = [r for r in tg.sent if r.method == "editMessageCaption"][-1]
+    assert edit.json is not None and edit.json["caption"].endswith("https://x/1")
+
+
+def test_many_watches_near_the_caption_limit_shorten_the_lines_and_never_the_base(
+    copies: HeartedCopies, poster: Poster, store: PostStore, tg: FakeTelegram
+):
+    original(poster, store, A)
+    big = replace(post(), caption="Title\n" + "D" * 700)
+    reasons = {f"watch{i}": ("treffer" * 5,) for i in range(20)}
+    copies.sync(ITEM, HEARTED, big, "", followed_by=list(reasons), reasons=reasons)
+    caption = [r for r in tg.sent if str(r.chat_id) == str(HEARTED)][0].media[0]["caption"]
+    assert caption.startswith("Title\n" + "D" * 700 + f"\n🔎 {SOURCE}: a, watch0")
+    assert len(caption) <= 1024 and caption.endswith("treffer" * 5 + "…")
+    assert "\nhttps://x/1\n🎯 watch0: " in caption and "🎯 watch19" not in caption
+
+
+def test_a_paused_or_removed_watch_keeps_the_line_the_copy_showed(
+    copies: HeartedCopies, poster: Poster, store: PostStore, tg: FakeTelegram
+):
+    original(poster, store, A)
+    original(poster, store, B, CHAT - 1)
+    copies.sync(ITEM, HEARTED, post(), "", reasons={"a": ("ovp", "x1"), "b": ("neu",)})
+    # a is paused: only b can be read; a keeps its line, b's changes
+    copies.sync(ITEM, HEARTED, post(), "", reasons={"b": ("neu", "alt")}, keep=["a"])
+    edit = [r for r in tg.sent if r.method == "editMessageCaption"][-1]
+    assert edit.json is not None
+    assert edit.json["caption"].endswith("https://x/1\n🎯 a: ovp · x1\n🎯 b: neu · alt")
+    # without `keep` a paused Watch loses its line
+    copies.sync(ITEM, HEARTED, post(), "", reasons={"b": ("neu", "alt")})
+    edit = [r for r in tg.sent if r.method == "editMessageCaption"][-1]
+    assert edit.json is not None and edit.json["caption"].endswith("https://x/1\n🎯 b: neu · alt")
+
+
+def test_the_plain_line_is_used_only_for_one_line_and_one_named_watch(
+    copies: HeartedCopies, poster: Poster, store: PostStore, tg: FakeTelegram
+):
+    original(poster, store, A)
+    copies.sync(ITEM, HEARTED, post(), "", reasons={"a": ("ovp",)})
+    sent = [r for r in tg.sent if str(r.chat_id) == str(HEARTED)]
+    assert sent[0].media[0]["caption"].endswith("https://x/1\n🎯 Treffer: ovp")
+    original(poster, store, B, CHAT - 1)  # a second Watch is named now: its line is named too
+    copies.sync(ITEM, HEARTED, post(), "", reasons={"a": ("ovp",)})
+    edit = [r for r in tg.sent if r.method == "editMessageCaption" and str(r.chat_id) == str(HEARTED)][-1]
+    assert edit.json is not None and edit.json["caption"].endswith("https://x/1\n🎯 a: ovp")
+    # and a kept plain line moves to the named form
+    copies.sync(ITEM, HEARTED, post(), "", reasons={"b": ("neu",)}, keep=["a"])
+    edit = [r for r in tg.sent if r.method == "editMessageCaption" and str(r.chat_id) == str(HEARTED)][-1]
+    assert edit.json is not None and edit.json["caption"].endswith("🎯 a: ovp\n🎯 b: neu")

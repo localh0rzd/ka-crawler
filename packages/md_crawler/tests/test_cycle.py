@@ -599,7 +599,7 @@ def page_numbers(site: FakeMydealz) -> list[str]:
 
 
 def posted_ids(tg: FakeTelegram) -> list[str]:
-    return [r.media[0]["caption"].rsplit("-", 1)[1] for r in tg.sent if r.media]
+    return [r.media[0]["caption"].partition("\n🎯")[0].rsplit("-", 1)[1] for r in tg.sent if r.media]
 
 
 def test_a_thread_below_min_temperature_is_posted_once_when_it_is_hot_later(

@@ -9,11 +9,11 @@ never edited again.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
 from .poster import PostSender, is_missing_message
-from .post import Post, PostKey
+from .post import MATCH_REASON_PREFIX, Post, PostKey, match_reason_line, shown_match_reason
 from .store import PostStore, copy_key, display_watch
 from .telegram import TelegramError
 
@@ -23,12 +23,52 @@ MARKER = "❤ → Merkliste"
 STOPPED_TEXT = "✖ Nicht mehr verfolgt"  # what a copy that cannot be deleted shows after a stop
 
 
-def copy_post(post: Post, source: str, watches: tuple[str, ...]) -> Post:
+def copy_match_reason(
+    reasons: Mapping[str, Sequence[str]], watches: tuple[str, ...],
+    kept: Mapping[str, str] | None = None,
+) -> str:
+    """The Match reason of a copy: one `🎯 <Watch>: …` line per Watch (in the order of
+    `watches`, then any other in `reasons` or `kept`) that has hits. `reasons` maps a Watch to
+    the hits of its Match rule; `kept` maps a Watch whose rule cannot be read any more to the
+    hits its line showed before. Plain `🎯 Treffer: …` only when there is exactly one line and
+    the copy names exactly one Watch."""
+    kept = kept or {}
+    shown = {w: " · ".join(reasons[w]) if reasons.get(w) else kept.get(w, "")
+             for w in dict.fromkeys([*watches, *reasons, *kept])}
+    lines = {w: hits for w, hits in shown.items() if hits}
+    if len(lines) == 1 and len({display_watch(w) for w in watches} | {display_watch(w) for w in lines}) == 1:
+        return match_reason_line([next(iter(lines.values()))])
+    return "\n".join(match_reason_line([hits], display_watch(w)) for w, hits in lines.items())
+
+
+def shown_copy_lines(text: str, watches: tuple[str, ...]) -> dict[str, str]:
+    """Watch -> the hits its line shows in a posted copy (`text` is the copy's first
+    message). A plain `🎯 Treffer: …` belongs to the one Watch the copy names."""
+    lines: dict[str, str] = {}
+    names = {display_watch(w): w for w in watches}
+    for line in shown_match_reason(text).split("\n"):
+        name, _, hits = line[len(MATCH_REASON_PREFIX):].partition(": ")
+        if name == "Treffer" and len(names) == 1:
+            lines[next(iter(names.values()))] = hits
+        elif name in names:
+            lines[names[name]] = hits
+    return lines
+
+
+def copy_post(
+    post: Post, source: str, watches: tuple[str, ...],
+    reasons: Mapping[str, Sequence[str]] | None = None,
+    kept: Mapping[str, str] | None = None,
+) -> Post:
     """The Post as the copy shows it: the original's layout plus a line naming the Source and
-    every Watch the item came from."""
+    every Watch the item came from. With `reasons` (Watch -> hits of its Match rule, for the
+    Watches the item still matches) the copy's Match reason is built from them
+    (`copy_match_reason`); without, the Post's own is kept."""
     names = list(dict.fromkeys(display_watch(w) for w in watches))
     line = f"🔎 {source}: {', '.join(names)}" if names else f"🔎 {source}"
-    return replace(post, caption=post.caption + "\n" + line)
+    shown = post if reasons is None else replace(
+        post, match_reason=copy_match_reason(reasons, watches, kept))
+    return replace(shown, caption=post.caption + "\n" + line)
 
 
 def message_link(chat_id: int, message_id: int) -> str | None:
@@ -140,13 +180,18 @@ class HeartedCopies:
 
     def sync(
         self, item_id: str, chat_id: int, post: Post, surplus_text: str,
-        followed_by: Sequence[str] = (),
+        followed_by: Sequence[str] = (), reasons: Mapping[str, Sequence[str]] | None = None,
+        keep: Sequence[str] = (),
     ) -> PostKey | None:
         """Bring the copy of the item in line with `post` (what the item shows now): send it
         if it does not exist, else edit it, add the Watches of the Posts hearted since, and mark
         the originals that have no marker yet. `followed_by`: the Watches the Source follows the
         item for; they are named on the copy and make the item worth a copy even when none of
-        its originals is in the Message map any more. Returns the copy's key; None when there
+        its originals is in the Message map any more. `reasons`: the Match rule hits of each
+        Watch the item still matches (None: keep `post`'s own Match reason); the copy shows a
+        line per Watch, and a Watch that is not in it has no line, except those in `keep` (the
+        Watches whose rules the Source cannot read any more: paused or removed), which keep
+        the line the copy shows. Returns the copy's key; None when there
         is nothing to copy (no Post of the item is hearted, it is followed by no Watch and no
         copy exists). Raises
         TelegramError; what was confirmed stays and the next call goes on from there.
@@ -177,7 +222,12 @@ class HeartedCopies:
         watches = rec.watches + tuple(dict.fromkeys(
             w for w in [*(k.watch for k in originals), *followed_by] if w not in rec.watches))
         key = copy_key(source, item_id, chat_id)
-        shown = copy_post(post, source, watches)
+        kept: dict[str, str] = {}
+        if reasons is not None and keep and rec.done:
+            head = store.first_message(key)
+            before = shown_copy_lines(head.text or "", watches) if head is not None else {}
+            kept = {w: before[w] for w in keep if w in before and w not in reasons}
+        shown = copy_post(post, source, watches, reasons, kept)
         if not rec.done:
             if watches != rec.watches:
                 store.update_copy(source, item_id, chat_id, watches=watches)

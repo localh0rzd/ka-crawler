@@ -12,7 +12,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .housekeeping import limit_wal
-from .post import PostKey, SendProgress, SentMessage
+from .post import PostKey, SendProgress, SentMessage, shown_match_reason
 
 _ROLE_ORDER = "CASE role WHEN 'header' THEN 0 WHEN 'album' THEN 1 WHEN 'desc' THEN 2 ELSE 3 END"
 
@@ -420,6 +420,15 @@ class PostStore:
         """The message that starts the Post (its first album photo or its header): the channel
         post in Comments mode. None when no message of it is mapped."""
         return next((m for m in self.messages(key) if m.role in ("album", "header")), None)
+
+    def match_reason(self, key: PostKey) -> str:
+        """The Match reason the Post's first message shows now ("" when none, or the Post is
+        not mapped): for a Source that cannot compute it any more (the Watch is paused or
+        removed) and keeps what was shown."""
+        first = self.first_message(key)
+        if first is None:
+            return ""
+        return shown_match_reason(first.text or "")
 
     # ---- Hearted copies ------------------------------------------------------------------
     def copy(self, source: str, item_id: str, chat_id: int) -> CopyRecord | None:

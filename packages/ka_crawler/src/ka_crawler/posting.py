@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 import httpx
-from tgpost import AVAILABLE_AGAIN, RESERVED, ChatUse, Post, PostKey, Poster, price_change
+from tgpost import (
+    AVAILABLE_AGAIN, RESERVED, ChatUse, Post, PostKey, Poster, match_reason_line, price_change,
+)
 
 from .client import KaClient
 from .config import Config
@@ -27,15 +29,17 @@ def post_key(search_name: str, ad_id: str) -> PostKey:
     return PostKey(SOURCE, search_name, ad_id)
 
 
-def build_post(listing: Listing, url: str) -> Post:
+def build_post(listing: Listing, url: str, hits: Sequence[str] = ()) -> Post:
     """Title, price and location as the caption (the link follows), the description as text.
-    A reserved listing's caption starts with RESERVED_PREFIX."""
+    A reserved listing's caption starts with RESERVED_PREFIX. `hits`: what the listing hit in
+    its Watch's Match rule (`match_hits`), shown as the Match reason after the link."""
     caption = "\n".join([listing.title, listing.price_text or NO_PRICE, listing.location])
     return Post(
         photos=tuple(listing.photo_urls),
         caption=(RESERVED_PREFIX if listing.reserved else "") + caption,
         text=listing.description,
         link=url,
+        match_reason=match_reason_line(hits),
     )
 
 

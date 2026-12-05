@@ -22,13 +22,14 @@ from tgpost import (
     TelegramError,
     change_notice,
     is_copy_watch,
+    match_reason_line,
     price_change,
 )
 
 from .client import ALLES_URL, HOT_URL, FetchError, MdClient, alles_page_url
 from .config import Config, Watch
 from .detect import Verdict, classify, classify_thread_page
-from .matcher import match_rule_passes, passes_list_rules
+from .matcher import match_hits, match_rule_passes, passes_list_rules
 from .models import Thread, thread_page_url
 from .posting import (
     GONE_PREFIX,
@@ -471,12 +472,13 @@ def _decide(
         return
     report.matches += 1
     if dry_run:
-        _print_match(watch, thread, out)
+        _print_match(watch, thread, out, match_hits(watch, thread, description))
         return
     assert poster is not None
     try:
         poster.send_post(
-            watch.chat_id, post_key(watch.name, thread.thread_id), build_post(thread, description)
+            watch.chat_id, post_key(watch.name, thread.thread_id),
+            build_post(thread, description, match_hits(watch, thread, description)),
         )
     except TelegramError as exc:
         report.errors.append(f"telegram: {exc}")
@@ -486,12 +488,16 @@ def _decide(
     report.posted += 1
 
 
-def _print_match(watch: Watch, thread: Thread, out: Callable[[str], None]) -> None:
+def _print_match(
+    watch: Watch, thread: Thread, out: Callable[[str], None], hits: Sequence[str] = ()
+) -> None:
     out(f"[{watch.name}] MATCH {thread.title}")
     price = "-" if thread.price is None else f"{thread.price:g} €"
     out(f"  type: {thread.type}  price: {price}  temperature: {thread.temperature:.0f}°  "
         f"merchant: {thread.merchant_name or '-'}  group: {thread.group_name or '-'}")
     out(f"  {thread.link}")
+    if hits:
+        out(f"  {match_reason_line(hits)}")
 
 
 @dataclass
@@ -610,6 +616,7 @@ def run_recheck(
         if check.verdict is Verdict.OK and check.thread is not None:
             _recheck_update(_chats_of(config, store, posts), store, poster,
                             posts, check.thread, check.description, expired_since, report, now(),
+                            watches={w.name: w for w in config.watches},
                             copies=copies, hearted_chat=chat)
             continue
         if check.verdict is Verdict.OK or check.verdict is Verdict.LAYOUT:
@@ -783,19 +790,32 @@ def _recheck_gone_copy(
 def _recheck_update(
     chats: Mapping[str, int | str], store: Store, poster: PostSender, posts: Sequence[PostKey],
     thread: Thread, description: str, expired_since: float | None, report: RecheckReport,
-    now: float, *, copies: HeartedCopies | None = None, hearted_chat: int | None = None,
+    now: float, *, watches: Mapping[str, Watch] | None = None, copies: HeartedCopies | None = None,
+    hearted_chat: int | None = None,
 ) -> None:
-    """Edit every Post of the Thread (`chats`: each Post's Watch's chat). A Post that fails is
-    retried at the next interval, the others are done. Then one Change notice for a price
+    """Edit every Post of the Thread (`chats`: each Post's Watch's chat; `watches`: the configured
+    Watches by name). Each Post shows the Match reason of its own Watch, recomputed from the
+    description now; the Post of a Watch that is paused or removed, or whose Match rule the Thread no longer passes,
+    keeps the one it shows. A Post
+    that fails is retried at the next interval, the others are done. Then one Change notice for a price
     change or the Thread becoming Expired or active again."""
     if thread.group_name is None:  # the page named no default group: keep the list page's
         name, url_name = store.stored_group(thread.thread_id)
         thread = replace(thread, group_name=name, group_url_name=url_name)
+    watches = watches if watches is not None else {}
     post = build_post(thread, description)
+    reasons = {
+        key.watch: hits for key in posts
+        if (watch := watches.get(key.watch)) is not None
+        and match_rule_passes(watch, thread, description)
+        and (hits := match_hits(watch, thread, description))
+    }
     copy: PostKey | None = None
     if copies is not None and hearted_chat is not None:
         try:
-            copy = copies.sync(thread.thread_id, hearted_chat, post, SURPLUS_TEXT)
+            copy = copies.sync(
+                thread.thread_id, hearted_chat, post, SURPLUS_TEXT, reasons=reasons,
+                keep=[k.watch for k in posts if k.watch not in watches])
         except TelegramError as exc:  # sent or edited at the next re-check
             report.errors.append(f"telegram: {exc}")
             log.error("copying %s into the Hearted chat failed: %s", thread.thread_id, exc)
@@ -808,8 +828,14 @@ def _recheck_update(
         chat = chats.get(key.watch)
         if chat is None:  # no message of it is mapped any more: nothing to edit
             continue
+        watch = watches.get(key.watch)
+        # a Watch that is gone, or whose Match rule the Thread no longer passes, keeps the line
+        shown = replace(post, match_reason=(
+            match_reason_line(match_hits(watch, thread, description))
+            if watch is not None and match_rule_passes(watch, thread, description)
+            else store.posts.match_reason(key)))
         try:
-            poster.update_post(key, chat, post, SURPLUS_TEXT)
+            poster.update_post(key, chat, shown, SURPLUS_TEXT)
         except TelegramError as exc:
             report.errors.append(f"telegram: {exc}")
             log.error("watch %s: updating %s failed: %s", key.watch, thread.thread_id, exc)

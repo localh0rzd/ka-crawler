@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 CAPTION_LIMIT = 1024
 MESSAGE_LIMIT = 4096
 ALBUM_LIMIT = 10
+MATCH_REASON_PREFIX = "🎯 "  # starts every line of a Post's Match reason
 
 
 @dataclass(frozen=True)
@@ -35,6 +38,7 @@ class Post:
     text: str
     link: str
     marker: str = ""
+    match_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -78,29 +82,125 @@ def split_text(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
     return chunks
 
 
+def match_reason_line(hits: Sequence[str], watch: str | None = None) -> str:
+    """One line of a Match reason: `🎯 Treffer: a · b`, or `🎯 <watch>: a · b` for a Hearted
+    copy that names the Watch. Empty without hits."""
+    if not hits:
+        return ""
+    return f"{MATCH_REASON_PREFIX}{'Treffer' if watch is None else watch}: {' · '.join(hits)}"
+
+
+def utf16_len(text: str) -> int:
+    """The length Telegram measures limits in: UTF-16 code units (an emoji is 2)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def cut_utf16(text: str, units: int) -> str:
+    """The longest start of `text` that is at most `units` UTF-16 code units."""
+    if utf16_len(text) <= units:
+        return text
+    return text.encode("utf-16-le")[: max(units, 0) * 2].decode("utf-16-le", errors="ignore")
+
+
 def fit_caption(title: str, tail: str, prefix: str = "") -> str:
     """`prefix + title + tail` within the caption limit; the title is trimmed first so the
     tail (details, link) survives."""
-    room = CAPTION_LIMIT - len(prefix) - len(tail)
-    if len(title) > room:
-        title = title[: max(room - 1, 0)] + "…"
-    return (prefix + title + tail)[:CAPTION_LIMIT]
+    room = CAPTION_LIMIT - utf16_len(prefix) - utf16_len(tail)
+    if utf16_len(title) > room:
+        title = cut_utf16(title, max(room - 1, 0)) + "…"
+    return cut_utf16(prefix + title + tail, CAPTION_LIMIT)
+
+
+def shorten_match_reason(match_reason: str, room: int) -> str:
+    """The Match reason within `room` UTF-16 units, cut only at whole hits and whole lines. A
+    line is kept only with its `🎯 <name>: ` and at least one whole hit; the cut is marked by
+    `…` at the end of the last kept line. "" when not even one hit fits."""
+    if utf16_len(match_reason) <= room:
+        return match_reason
+    lines = match_reason.split("\n")
+    kept: list[str] = []
+    used = 0
+    for i, line in enumerate(lines):
+        sep = 1 if kept else 0
+        last = i == len(lines) - 1
+        if used + sep + utf16_len(line) <= room - (0 if last else 1):
+            kept.append(line)
+            used += sep + utf16_len(line)
+            continue
+        head, colon, hits = line.partition(": ")
+        parts = hits.split(" · ")
+        budget = room - used - sep - 1  # the `…`
+        fit = 0
+        while fit < len(parts) and utf16_len(head + colon + " · ".join(parts[: fit + 1])) <= budget:
+            fit += 1
+        if fit:
+            kept.append(head + colon + " · ".join(parts[:fit]) + "…")
+        elif kept:
+            kept[-1] += "…"
+        break
+    return "\n".join(kept)
+
+
+def with_match_reason(base: str, match_reason: str, limit: int) -> str:
+    """`base` followed by the Match reason on a line of its own, within `limit`. Never cuts
+    `base`: a Match reason that does not fit is shortened at whole hits (`shorten_match_reason`)
+    or dropped when not even one hit fits."""
+    if not match_reason:
+        return base
+    shown = shorten_match_reason(match_reason, limit - utf16_len(base) - 1)
+    return base + "\n" + shown if shown else base
+
+
+_REASON_LINE = re.compile(r"🎯 .+?: ")
+
+
+def is_match_reason_line(line: str) -> bool:
+    """`🎯 Treffer: …` or `🎯 <name>: …`."""
+    return _REASON_LINE.match(line) is not None
+
+
+def split_match_reason(caption: str) -> tuple[str, str]:
+    """A posted caption as (the caption without its Match reason, the Match reason): the
+    trailing lines of the form `🎯 <Treffer or a Watch name>: …`. The first line is never one."""
+    lines = caption.split("\n")
+    cut = len(lines)
+    while cut > 1 and is_match_reason_line(lines[cut - 1]):
+        cut -= 1
+    return "\n".join(lines[:cut]), "\n".join(lines[cut:])
+
+
+def shown_match_reason(text: str) -> str:
+    """The Match reason inside a posted first message: the block of reason lines right after
+    the link line (a text-only header may go on with the description after it)."""
+    lines = text.split("\n")
+    for i in range(1, len(lines)):
+        if is_match_reason_line(lines[i]) and lines[i - 1].startswith("http"):
+            end = i
+            while end < len(lines) and is_match_reason_line(lines[end]):
+                end += 1
+            return "\n".join(lines[i:end])
+    return ""
 
 
 def header_text(post: Post) -> str:
-    """The text-only header of a Post: marker, caption, then the link."""
+    """The text-only header of a Post: marker, caption, then the link, then the Match reason."""
     prefix = post.marker + "\n" if post.marker else ""
-    return (prefix + post.caption + "\n" + post.link)[:MESSAGE_LIMIT]
+    base = cut_utf16(prefix + post.caption + "\n" + post.link, MESSAGE_LIMIT)
+    return with_match_reason(base, post.match_reason, MESSAGE_LIMIT)
 
 
 def album_caption(post: Post) -> str:
     """The caption of a Post's first photo, within the caption limit."""
     title, newline, details = post.caption.partition("\n")
     prefix = post.marker + "\n" if post.marker else ""
-    return fit_caption(title, newline + details + "\n" + post.link, prefix)
+    base = fit_caption(title, newline + details + "\n" + post.link, prefix)
+    return with_match_reason(base, post.match_reason, CAPTION_LIMIT)
 
 
 def marked_caption(caption: str, marker: str) -> str:
-    """A posted caption with `marker` in front of it, within the caption limit."""
-    title, newline, details = caption.partition("\n")
-    return fit_caption(title, newline + details, marker)
+    """A posted caption with `marker` in front of it, within the caption limit. The Match
+    reason at its end gives way before the caption does."""
+    base, match_reason = split_match_reason(caption)
+    title, newline, details = base.partition("\n")
+    return with_match_reason(fit_caption(title, newline + details, marker), match_reason,
+                             CAPTION_LIMIT)

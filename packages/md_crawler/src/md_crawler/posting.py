@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from tgpost import ChatUse, Post, PostKey
+from collections.abc import Sequence
+
+from tgpost import ChatUse, Post, PostKey, match_reason_line
 
 from .config import Config
 from .models import Thread
@@ -50,10 +52,11 @@ def shipping_line(thread: Thread) -> str | None:
     return None
 
 
-def build_post(thread: Thread, description: str) -> Post:
+def build_post(thread: Thread, description: str, hits: Sequence[str] = ()) -> Post:
     """Main image; caption: title, price, shipping, merchant, temperature, group, voucher code
     (the link follows); the full description is the body (follow-up message, or the comments).
-    An Expired Thread's caption starts with the `EXPIRED_MARKER` line."""
+    An Expired Thread's caption starts with the `EXPIRED_MARKER` line. `hits`: what the Thread
+    hit in its Watch's Match rule (`match_hits`), shown as the Match reason after the link."""
     details = [
         price_line(thread),
         shipping_line(thread),
@@ -69,6 +72,7 @@ def build_post(thread: Thread, description: str) -> Post:
         text=description,
         link=thread.link,
         marker=EXPIRED_MARKER if thread.is_expired else "",
+        match_reason=match_reason_line(hits),
     )
 
 

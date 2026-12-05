@@ -126,7 +126,14 @@ Per search, every ~5 minutes (`interval`) with ±30% jitter:
 
 Limits: album ≤ 10 photos, caption ≤ 1024 chars, text message ≤ 4096 chars.
 
-1. `sendMediaGroup` with up to 10 photos; caption = title, price, location, link.
+1. `sendMediaGroup` with up to 10 photos; caption = title, price, location, link, then the
+   **Match reason** line `🎯 Treffer: unbenutzt · ovp · „54 cm“` (the Match rule's `all` terms,
+   then `any` terms as configured, then distinct regex finds as found; `none` never shown; no line
+   for an empty Match rule). It is the last line, never cuts the base caption (shortened with `…`
+   or dropped when there is no room), is recomputed on every update, and a change of it alone
+   sends no Change notice. The dry run (`--once`) prints it too.
+   The Hearted copy shows one `🎯 <Watch>: …` line per Watch that still matches (a single Watch:
+   plain `🎯 Treffer: …`); a Watch that no longer matches loses its line.
    Photos are **downloaded by us and uploaded** (Telegram fetching from
    `img.kleinanzeigen.de` may fail).
 2. Follow-up `sendMessage` with the full description (split if > 4096 chars).

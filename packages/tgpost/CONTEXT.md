@@ -5,7 +5,7 @@ Shared by both watchers: everything about Telegram, nothing about where the item
 ## Language
 
 **Post**:
-What a watcher wants shown in a chat for one item: photos, caption, body text and link. One Post exists per (source, watch name, item id).
+What a watcher wants shown in a chat for one item: photos, caption, body text and link, and the Match reason line after the link. One Post exists per (source, watch name, item id).
 _Avoid_: notification, message (a Post is usually several Telegram messages)
 
 **Message map**:
@@ -20,7 +20,7 @@ The one chat (a Known chat, Comments mode allowed) that Hearted Posts are copied
 _Avoid_: watchlist, Merkliste (as a term; fine as display text)
 
 **Hearted copy**:
-The full repost of a Hearted item in the Hearted chat, one per item per Source, naming every Watch it came from. Once it exists it is the one kept up to date and the one Change notices reply to (as channel messages, not in the comments); the original is no longer edited and gets a marker linking to the copy. Stopping deletes the copy (or marks it, if it cannot be deleted); a gone item's copy stays, marked. Copies left in a former Hearted chat are no longer touched.
+The full repost of a Hearted item in the Hearted chat, one per item per Source, naming every Watch it came from, with one `🎯 <Watch>: …` Match reason line per Watch it still matches (plain `🎯 Treffer: …` for one line and one Watch). Once it exists it is the one kept up to date and the one Change notices reply to (as channel messages, not in the comments); the original is no longer edited and gets a marker linking to the copy. Stopping deletes the copy (or marks it, if it cannot be deleted); a gone item's copy stays, marked. Copies left in a former Hearted chat are no longer touched.
 _Avoid_: mirror, clone
 
 **Change notice**:

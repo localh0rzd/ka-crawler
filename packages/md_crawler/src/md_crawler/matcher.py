@@ -47,10 +47,21 @@ def passes_list_rules(watch: Watch, thread: Thread) -> bool:
     return True
 
 
+def match_text(thread: Thread, description: str) -> str:
+    """The text the Match rule reads: the title plus the full description (the Thread page's,
+    not the list teaser)."""
+    return f"{thread.title}\n{description}"
+
+
 def match_rule_passes(watch: Watch, thread: Thread, description: str) -> bool:
-    """The text part of `match` alone, over the title plus the full description (the Thread page's, not
-    the list teaser)."""
-    return watch.match.matches(f"{thread.title}\n{description}")
+    """The text part of `match` alone, over `match_text`."""
+    return watch.match.matches(match_text(thread, description))
+
+
+def match_hits(watch: Watch, thread: Thread, description: str) -> tuple[str, ...]:
+    """The Match reason of the Thread for the Watch: what `match_text` hit in the Match rule
+    (never the list rules: price, Temperature, groups, merchants, ...)."""
+    return watch.match.hits(match_text(thread, description))
 
 
 def matches(watch: Watch, thread: Thread, description: str) -> bool:

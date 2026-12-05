@@ -80,3 +80,49 @@ def test_parse_match_reads_a_price_range_and_its_minimum():
         parse_match("m", {"price": {"min": -3}}, minimum_price=0)
     with pytest.raises(ConfigError, match="m.price: min is larger than max"):
         parse_match("m", {"price": {"min": 9, "max": 1}})
+
+
+def _hits(raw: object, text: str) -> tuple[str, ...]:
+    return parse_match("m", raw).hits(text)
+
+
+def test_hits_lists_all_then_any_then_regex_finds():
+    rule = {"all": ["unbenutzt"], "any": ["OVP", "originalverpackt"], "regex": r"\b(52|54) ?cm\b"}
+    text = "Unbenutzt, ovp und originalverpackt, 54 cm breit"
+    assert _hits(rule, text) == ("unbenutzt", "OVP", "originalverpackt", "„54 cm“")
+
+
+def test_hits_shows_terms_as_configured_and_regex_finds_as_found():
+    assert _hits({"any": ["ovp"], "regex": r"\d+ ?cm"}, "OVP, 54CM") == ("ovp", "„54CM“")
+
+
+def test_hits_names_only_the_any_terms_that_are_in_the_text():
+    assert _hits({"any": ["sony", "bose", "jbl"]}, "Bose Kopfhörer") == ("bose",)
+
+
+def test_hits_drops_duplicates_case_insensitively_within_each_list():
+    rule = {"all": ["ovp", "OVP"], "any": ["Neu", "neu"], "regex": r"\d+ ?cm"}
+    assert _hits(rule, "ovp neu 54 cm, 54 CM, 60 cm") == ("ovp", "Neu", "„54 cm“", "„60 cm“")
+
+
+def test_hits_lists_every_distinct_regex_find():
+    assert _hits({"regex": r"\b(52|54) ?cm\b"}, "52 cm oder 54 cm, auch 52 cm") == (
+        "„52 cm“", "„54 cm“")
+
+
+def test_hits_folds_whitespace_of_a_regex_find_into_one_line():
+    assert _hits({"regex": r"54\s+cm"}, "54 \n  cm") == ("„54 cm“",)
+
+
+def test_hits_never_names_none_terms():
+    assert _hits({"any": ["a"], "none": ["defekt"]}, "a, nicht defekt") == ("a",)
+
+
+def test_hits_is_empty_for_an_empty_rule_or_without_a_hit():
+    assert _hits(None, "irgendein Text") == ()
+    assert _hits({"none": ["x"]}, "irgendein Text") == ()
+    assert _hits({"any": ["ovp"], "regex": r"\d+ cm"}, "nichts") == ()
+
+
+def test_hits_ignores_an_empty_regex_find():
+    assert _hits({"regex": r"x*"}, "abc") == ()

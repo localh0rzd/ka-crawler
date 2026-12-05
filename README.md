@@ -37,8 +37,31 @@ its dry run needs no preparation (without a token, Telegram is not checked).
 
 The code lives in memory only, is valid for one hour and works once; restart the watcher for a
 new one. A wrong or expired code gets no reply. Channels cannot be the Admin chat. The code is
-never sent to Telegram. Until a chat is claimed the watcher reads updates from every chat but
-answers none of them.
+never sent to Telegram.
+
+### Recovery, and moving the Admin chat (for example to a group)
+
+There is one mechanism for both: **write to the bot from the chat that should become the Admin
+chat**, whatever you write (`/start` will do). The watcher logs a fresh code bound to that chat:
+
+```
+WARNING Setup: chat "Family" (id -1001234567890) asked for access. Send /claim 4HQ2-K81M there to make it the Admin chat.
+```
+
+and the chat gets one neutral reply ("If you run this bot, the setup code is in its log. Send
+/claim <code> here."). Read the code from the log and send `/claim 4HQ2-K81M` there (in a
+group: `/claim@your_bot 4HQ2-K81M`). The claim works while an Admin chat exists, too: it moves
+the Admin chat at once, and the old Admin chat is told "The Admin chat moved to Family."
+(best effort; the move stands even if that message cannot be sent). The old chat is an ordinary
+stranger afterwards: its commands are ignored. So to move the Admin chat to a group, add the
+bot to the group, write anything there and claim with the code from the log; if the Admin chat
+is lost (you left the chat, blocked the bot), do the same from any new chat. Having the log
+counts as trust, so there is no `--reset-admin` flag and no `/moveadmin`.
+
+A code works only in the chat it was issued for, for one hour, once. Each chat can get one code
+per hour and at most 10 codes are issued per hour overall; requests beyond that are only
+logged at debug level and get no reply. A chat that is not the Admin chat gets nothing else
+answered.
 
 The token is only ever read from the `TELEGRAM_BOT_TOKEN` environment variable, never from the
 config file. (An existing `telegram.admin_chat_id` in the config file still works: it is
@@ -527,7 +550,8 @@ from the repository root again and restart the service.
 The Admin chat (`telegram.admin_chat_id` on the first start, imported into the database once and read from there afterwards; a numeric chat id, quoted or not; a `@channelname` cannot be matched against Telegram updates, so commands stay disabled and the start logs a warning) is the chat the watcher takes commands from. It also
 receives the warnings (blocked, layout changed, crash). **Anyone in that chat may use the
 commands and change things**, so use a private chat with the bot or a group of people you trust.
-Messages and buttons from every other chat are ignored. Without an Admin chat the watcher only
+Messages and buttons from every other chat are ignored (they only ask for a Setup code, see
+[recovery](#recovery-and-moving-the-admin-chat-for-example-to-a-group)). Without an Admin chat the watcher only
 reads hearts and listens for `/claim <code>` (see [step 1](#1-create-a-telegram-bot-and-claim-the-admin-chat)):
 a claim takes effect at once, without a restart, and Watches that have no `chat_id` and there is
 no default chat for post to the new Admin chat from their next cycle. A listener thread polls Telegram continuously, so commands are answered within

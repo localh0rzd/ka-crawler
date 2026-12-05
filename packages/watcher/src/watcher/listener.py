@@ -39,13 +39,23 @@ def numeric_chat_id(value: int | str | None) -> int | None:
 
 
 CLAIMABLE_CHATS = frozenset({"private", "group", "supergroup"})  # not "channel"
+NEUTRAL_REPLY = ("If you run this bot, the setup code is in its log. "
+                 "Send /claim <code> here.")
+
+
+def _chat_name(chat: Mapping[str, Any]) -> str:
+    """How a chat is called in the log and in the move notice: its title, else its name."""
+    person = " ".join(str(chat[k]) for k in ("first_name", "last_name") if chat.get(k))
+    return str(chat.get("title") or person or chat.get("username") or chat.get("id") or "?")
 
 
 class AdminListener:
     """`admin_chat_id` None (or a `@name`, which updates cannot be matched against): only
     hearts are read and `/claim` is listened for; every other message is ignored. Updates are
-    read from every chat, so a chat can claim the Admin chat with a Setup code (`codes`); the
-    listener then serves that chat at once. `sleep` must return early on stop."""
+    read from every chat. A chat that is not the Admin chat gets a Setup code bound to it in
+    the log when it writes (once per code a neutral reply), and can claim the Admin chat with
+    it (`codes`), also while one exists: the listener then serves the new chat at once and the
+    old one is told. `sleep` must return early on stop."""
 
     def __init__(
         self,
@@ -68,6 +78,7 @@ class AdminListener:
         self._stop, self._sleep = stop, sleep
         self._poll_timeout, self._gap, self._error_pause = poll_timeout, gap, error_pause
         self._admin = numeric_chat_id(admin_chat_id)
+        self._admin_target = admin_chat_id  # who hears of a move (a `@name` too)
         if admin_chat_id is not None and self._admin is None:
             log.warning(
                 "admin_chat_id %r is a channel name, not a number: Telegram updates carry only "
@@ -122,25 +133,45 @@ class AdminListener:
             self._try(ctx.answer)  # the button stops spinning whatever happened
 
     def _try_claim(self, store: WatchStore, message: Mapping[str, Any]) -> None:
-        """`/claim <code>` (or `/claim@<bot> <code>`) from a private chat or group makes it the
-        Admin chat if the code is valid. Anything else, a wrong code too, gets no reply."""
+        """A message from a chat that is not the Admin chat. `/claim <code>` (or
+        `/claim@<bot> <code>`) from a private chat or group makes it the Admin chat if the code
+        is valid; a wrong code gets no reply. Any other message asks for access: a Setup code
+        bound to that chat is logged and the chat gets one neutral reply."""
         chat = message.get("chat") or {}
         chat_id = chat.get("id")
-        code = self._claim_code(message)
-        if code is None or not isinstance(chat_id, int) or isinstance(chat_id, bool):
+        if not isinstance(chat_id, int) or isinstance(chat_id, bool):
             log.debug("ignored an update from chat %s (not the Admin chat)", chat_id)
             return
         if chat.get("type") not in CLAIMABLE_CHATS:
             log.info("chat %s is a %s: only a private chat or a group can be the Admin chat",
                      chat_id, chat.get("type"))
             return
-        if not self._codes.redeem(code, chat_id):
+        code = self._claim_code(message)
+        if code is None:
+            self._request_access(chat_id, _chat_name(chat))
+        elif self._codes.redeem(code, chat_id):
+            self._claimed(store, chat_id, _chat_name(chat))
+        else:
             log.info("a /claim from chat %s was refused (wrong or expired code)", chat_id)
+
+    def _request_access(self, chat_id: int, name: str) -> None:
+        code = self._codes.issue_for(chat_id)
+        if code is None:
+            log.debug("chat %s asked for access: rate limit, no code issued", chat_id)
             return
+        log.warning(
+            'Setup: chat "%s" (id %s) asked for access. Send /claim %s there to make it the '
+            "Admin chat.", name, chat_id, code)
+        self._try(lambda: self._hub.send_message(chat_id, NEUTRAL_REPLY))
+
+    def _claimed(self, store: WatchStore, chat_id: int, name: str) -> None:
+        old = self._admin_target
         store.set_chat_setting("admin_chat_id", chat_id)
-        self._admin = chat_id
-        log.warning("chat %s (%s) is now the Admin chat", chat_id, chat.get("title") or chat.get("first_name") or "?")
+        self._admin = self._admin_target = chat_id
+        log.warning("chat %s (%s) is now the Admin chat", chat_id, name)
         self._control.chats_changed()
+        if old is not None and old != chat_id:  # best effort: the move stands either way
+            self._try(lambda: self._hub.send_message(old, f"The Admin chat moved to {name}."))
         welcome = ("This chat is now the Admin chat: warnings arrive here and Watches are "
                    "managed from here. Anyone in this chat may change them.\n\n"
                    + "\n".join(self._dispatcher.help_lines()))

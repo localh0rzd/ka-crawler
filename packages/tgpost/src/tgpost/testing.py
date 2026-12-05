@@ -166,14 +166,20 @@ class FakeTelegram:
 
     def message(
         self, chat: int, text: str, *, user: int = 7, document: str | None = None,
-        chat_type: str | None = None,
+        chat_type: str | None = None, title: str | None = None, first_name: str | None = None,
     ) -> None:
         """A user writes `text` into `chat` (an ordinary `message` update). `document` is the
         file id of an attached file (see `send_file`); `text` then is its caption. `chat_type`
-        defaults to a private chat for a positive id, a supergroup for a negative one."""
+        defaults to a private chat for a positive id, a supergroup for a negative one. `title`
+        (groups) or `first_name` (private chats) is how Telegram names the chat."""
         kind = chat_type or ("private" if chat > 0 else "supergroup")
+        chat_info: dict[str, Any] = {"id": chat, "type": kind}
+        if title is not None:
+            chat_info["title"] = title
+        if first_name is not None:
+            chat_info["first_name"] = first_name
         msg: dict[str, Any] = {
-            "message_id": 9000 + self._update_id, "chat": {"id": chat, "type": kind},
+            "message_id": 9000 + self._update_id, "chat": chat_info,
             "from": {"id": user}, "text": text,
         }
         if document is not None:

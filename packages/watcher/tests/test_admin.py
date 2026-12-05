@@ -122,8 +122,10 @@ def test_commands_from_other_chats_are_ignored_silently(
         tg.press(OTHER, encode_callback("show", "mydealz", watch_token("tech")))
         tg.message(ADMIN, "/help")  # processed after the two above
         wait_until(lambda: bool(texts(tg)))
-    assert texts(tg, OTHER) == [] and by_method(tg, "answerCallbackQuery") == []
-    assert all(r.chat_id == ADMIN for r in tg.sent)
+    # a stranger is answered once with the neutral reply (it asked for access), not its command
+    assert texts(tg, OTHER) == [
+        "If you run this bot, the setup code is in its log. Send /claim <code> here."]
+    assert by_method(tg, "answerCallbackQuery") == []
     assert "ignored" in caplog.text
 
 
@@ -161,7 +163,8 @@ def test_no_admin_chat_means_the_listener_only_reads_hearts(tg: FakeTelegram, db
     finally:
         stop.set()
         t.join(10)
-    assert tg.sent == []
+    assert [r.json["text"] for r in tg.sent if r.json] == [  # only the neutral reply
+        "If you run this bot, the setup code is in its log. Send /claim <code> here."]
 
 
 def test_the_listener_survives_a_telegram_error(tg: FakeTelegram, db: Path):

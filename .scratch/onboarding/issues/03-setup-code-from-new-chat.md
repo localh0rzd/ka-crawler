@@ -4,8 +4,8 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: code bound to its chat (rejected elsewhere); both rate limits; claim moves the Admin chat and notifies the old one; a failing notification does not undo the move; the old chat is ignored afterwards
-- [ ] README: recovery and moving the Admin chat to a group
-- [ ] No deprecated libraries or APIs
+- [x] Tests: code bound to its chat (rejected elsewhere); both rate limits; claim moves the Admin chat and notifies the old one; a failing notification does not undo the move; the old chat is ignored afterwards
+- [x] README: recovery and moving the Admin chat to a group
+- [x] No deprecated libraries or APIs

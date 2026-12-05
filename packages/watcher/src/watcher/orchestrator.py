@@ -103,7 +103,7 @@ class Orchestrator:
         self._sources = list(sources)
         self._token = token
         self._admin = admin_chat_id  # the listener may set it live (a claim): `chats_changed`
-        self._codes = SetupCodes()
+        self._codes = SetupCodes(clock)
         self._db_path = db_path
         self._http = http
         self._stop = stop

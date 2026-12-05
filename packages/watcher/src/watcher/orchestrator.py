@@ -29,7 +29,7 @@ from .hub import TelegramHub
 from .listener import AdminListener, register_commands
 from .setupcode import SetupCodes
 from .source import (
-    Change, Forget, Reseed, Rename, Source, SourceBuilder, SourceContext, SourceSession,
+    Change, Forget, Place, Reseed, Rename, Source, SourceBuilder, SourceContext, SourceSession,
 )
 from .state import StateError, forget_watch_state, rename_watch_state, reseed_watch_state
 from .sources import SOURCES
@@ -375,15 +375,34 @@ class Orchestrator:
         if self._builder is None or self._hub is None:
             return []
         built = self._builder(source, section)  # parses: raises ConfigError
-        with self._runners_lock:
-            runner = self._runners.get(source)
-        live = runner.source if runner is not None else None
+        live = self._live(source)
         try:
             lines = (live or built).check_watch(section, name, self._sleep)
             lines += self._check_chats(built, source)
         finally:
             self._discard(built)
         return lines
+
+    def _live(self, source: str) -> Source | None:
+        with self._runners_lock:
+            runner = self._runners.get(source)
+        return runner.source if runner is not None else None
+
+    def suggest_places(self, source: str, query: str) -> list[Place]:
+        """The Source's places for a city name, through the running Source (its client, its
+        back-off) or, when it does not run, one built from its stored section for the purpose."""
+        live = self._live(source)
+        if live is not None:
+            return live.suggest_places(query, self._sleep)
+        if self._builder is None:
+            return []
+        with WatchStore(self._db_path) as store:
+            section = store.all_sections().get(source, {})
+        built = self._builder(source, section)
+        try:
+            return built.suggest_places(query, self._sleep)
+        finally:
+            self._discard(built)
 
     def _check_chats(self, built: Source, source: str) -> list[str]:
         in_use = {str(self._admin)}

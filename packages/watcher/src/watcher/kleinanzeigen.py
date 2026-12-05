@@ -14,16 +14,16 @@ from typing import Any
 
 import httpx
 from ka_crawler.categories import resolve_categories
-from ka_crawler.client import Blocked, KaClient
+from ka_crawler.client import Blocked, FetchError, KaClient
 from ka_crawler.config import Config
 from ka_crawler.cycle import RuntimeState, run_cycle
-from ka_crawler.location import resolve_locations
+from ka_crawler.location import resolve_locations, suggest_locations
 from ka_crawler.posting import SOURCE, chat_uses, photo_download_url
 from ka_crawler.store import Store
 from tgpost import ChatUse
 from watchconfig import ConfigError
 
-from .source import Change, Forget, Heart, PostCurrent, Reseed, Rename, SourceContext, SourceSession
+from .source import Change, Forget, Heart, Place, PostCurrent, Reseed, Rename, SourceContext, SourceSession
 
 log = logging.getLogger(__name__)
 
@@ -74,6 +74,28 @@ class KleinanzeigenSource:
                 self._ka = KaClient(self._http, sleep)  # one politeness state for the whole run
             return self._ka
 
+    def _refuse_while_backing_off(self) -> None:
+        # The Source thread owns the back-off: while it backs off after a block, the site is not
+        # asked for anything more, and neither does a check.
+        if self._state.backing_off():
+            raise ConfigError(
+                "Kleinanzeigen is blocking requests at the moment and the Source is backing "
+                "off; the location and category checks would only make that worse. Try again "
+                "later.")
+
+    def suggest_places(self, query: str, sleep: Callable[[float], None]) -> list[Place]:
+        self._refuse_while_backing_off()
+        ka = self._ensure_client(sleep)
+        try:
+            return [Place(i, label) for i, label in suggest_locations(ka, query)]
+        except Blocked as exc:
+            self._state.record_blocked([s.name for s in self._config.searches], self._clock())
+            raise ConfigError(
+                f"the location lookup for '{query}' was blocked by Kleinanzeigen ({exc}); "
+                "try again later") from exc
+        except FetchError as exc:
+            raise ConfigError(f"could not look up the location '{query}': {exc}") from exc
+
     def check_watch(
         self, section: Mapping[str, Any], name: str, sleep: Callable[[float], None]
     ) -> list[str]:
@@ -83,13 +105,7 @@ class KleinanzeigenSource:
         search = next((s for s in parsed.searches if s.name == name), None)
         if search is None:
             raise ConfigError(f"Watch '{name}' is not in the section")
-        # The Source thread owns the back-off: while it backs off after a block, the site is not
-        # asked for anything more, and neither does a check.
-        if self._state.backing_off():
-            raise ConfigError(
-                "Kleinanzeigen is blocking requests at the moment and the Source is backing "
-                "off; the location and category checks would only make that worse. Try again "
-                "later.")
+        self._refuse_while_backing_off()
         try:
             resolved = self._resolve(
                 self._ensure_client(sleep), dataclasses.replace(parsed, searches=(search,))

@@ -73,6 +73,14 @@ class PostCurrent:
     watch: str
 
 
+@dataclass(frozen=True)
+class Place:
+    """A location a Source offers for a city name: its id and its label ("Leipzig - Sachsen")."""
+
+    id: int
+    label: str
+
+
 Change = Reseed | Forget | PostCurrent | Rename
 """A one-shot instruction to a running Source, on top of the new section it reloads. Add new
 kinds here and handle them in the sessions' `apply_changes`."""
@@ -108,6 +116,12 @@ class SourceControl(Protocol):
         Runs in the caller's thread, holds the Telegram lock only for a moment. Raises
         `ConfigError` with a message for the user; returns what to tell them about the result
         (e.g. `Leipzig → 4233 (Leipzig - Sachsen)`, `chat -100123 OK`)."""
+        ...
+
+    def suggest_places(self, source: str, query: str) -> list[Place]:
+        """The places `source` knows for a city name, best first (empty: none), through the
+        running Source's client and back-off like `check_watch`. Raises `ConfigError` when the
+        lookup is blocked or fails, or the Source has no places."""
         ...
 
 
@@ -176,6 +190,14 @@ class Source(Protocol):
         (then the check shares its client and its back-off: a Source the site blocks refuses),
         else on a Source built for the purpose (then closed). Raises `ConfigError`; returns the
         result lines."""
+        ...
+
+    def suggest_places(
+        self, query: str, sleep: Callable[[float], None]
+    ) -> list[Place]:
+        """The Source's places for a city name, best first; same rules as `check_watch`
+        (its client, its back-off). Raises `ConfigError` when the lookup is blocked or fails,
+        or the Source has no places."""
         ...
 
     def open(self, ctx: SourceContext) -> SourceSession:

@@ -120,6 +120,19 @@ class SettingField:
     unit: str = ""
 
 
+@dataclass(frozen=True)
+class LocationField:
+    """A Source whose Watches can be limited to a place and a radius around it. The keys of the
+    raw Watch: `label_key` holds the chosen place's label, `id_key` its id, `radius_key` the
+    radius (one of `radii`, in km). The Location button on the card asks for a city, the Source
+    suggests places, and nationwide removes all three keys."""
+
+    label_key: str
+    id_key: str
+    radius_key: str
+    radii: tuple[int, ...]
+
+
 def _mydealz_default(name: str) -> Callable[[], float]:
     def read() -> float:
         from md_crawler import config
@@ -205,6 +218,7 @@ class SourceSpec:
     # True when the Watch has never been seeded and is not waiting for a silent re-seed: its
     # first run is still to come, so `backfill` decides whether it posts what is online
     first_run_pending: Callable[[sqlite3.Connection, str], bool]
+    location: LocationField | None = None  # places and a radius (None: the Source has none)
 
 
 def _parse_kleinanzeigen(config: WatcherConfig, section: Any, require_watches: bool) -> Any:
@@ -327,6 +341,8 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         forget=_forget_kleinanzeigen, rename=_rename_kleinanzeigen,
         reseed=_reseed_kleinanzeigen, new_fields=("term",), settings_fields=(),
         first_run_pending=_first_run_pending_kleinanzeigen,
+        location=LocationField("location", "location_id", "radius_km",
+                               (5, 10, 20, 30, 50, 100, 150, 200)),
     ),
     SourceSpec(
         # mydealz reads the same pages for every Watch, so no fetch keys

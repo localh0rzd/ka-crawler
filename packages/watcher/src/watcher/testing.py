@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from tgpost import ChatUse, Post, PostKey
-from watcher.source import Change, Heart, SourceContext
+from watchconfig import ConfigError
+from watcher.source import Change, Heart, Place, SourceContext
 
 
 def wait_until(cond: Callable[[], bool], timeout: float = 10.0) -> None:
@@ -92,6 +93,9 @@ class FakeSource:
         self.check_error: Exception | None = None  # raised by check_watch (a ConfigError)
         self.check_lines: list[str] = []  # what check_watch returns
         self.checks: list[tuple[Mapping[str, Any], str]] = []  # check_watch calls
+        self.places: dict[str, list[Place]] = {}  # suggest_places: city (lower case) -> places
+        self.place_error: Exception | None = None  # raised by suggest_places (a ConfigError)
+        self.place_queries: list[str] = []  # suggest_places calls
 
     def check_watch(
         self, section: Mapping[str, Any], name: str, sleep: Callable[[float], None]
@@ -100,6 +104,12 @@ class FakeSource:
         if self.check_error is not None:
             raise self.check_error
         return list(self.check_lines)
+
+    def suggest_places(self, query: str, sleep: Callable[[float], None]) -> list[Place]:
+        self.place_queries.append(query)
+        if self.place_error is not None:
+            raise self.place_error
+        return list(self.places.get(query.lower(), []))
 
     def chat_uses(self) -> Sequence[ChatUse]:
         return self.uses

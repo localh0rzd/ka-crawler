@@ -14,6 +14,7 @@ import httpx
 import pytest
 from ka_crawler.store import Store as _Store
 
+from watcher.adminchat import encode_callback, watch_token
 from watcher.config import parse_source
 from watcher.kleinanzeigen import KleinanzeigenSource
 from watcher.testing import wait_until
@@ -256,3 +257,38 @@ def test_a_check_for_a_watch_that_is_not_in_the_section_says_watch_not_search(
     with Real(world, db) as r:
         with pytest.raises(ConfigError, match="Watch 'nope' is not in the section"):
             r.source.check_watch({"searches": [{"name": "x", "term": "y"}]}, "nope", fast)
+
+
+def _menu_texts(world: Any) -> list[Any]:
+    return [r for r in world.sent if r.method == "sendMessage" and str(r.chat_id) == str(ADMIN)]
+
+
+def _ask_city(world: Any, city: str) -> None:
+    """Press [Location] on the card of 'rad' and answer the prompt with `city`."""
+    world.press(ADMIN, encode_callback("m", "lc", "kleinanzeigen", watch_token("rad")))
+    wait_until(lambda: len(_menu_texts(world)) == 1)
+    world.message(ADMIN, city, reply_to=_menu_texts(world)[0].result_id)
+    wait_until(lambda: len(_menu_texts(world)) == 2)
+
+
+def test_the_menu_offers_the_places_the_sources_client_found(world: Any, db: Path):
+    with Real(world, db) as r:
+        wait_until(lambda: r.seeded("rad"))
+        _ask_city(world, "Leipzig")
+    offered = [b["text"] for row in _menu_texts(world)[1].json["reply_markup"]["inline_keyboard"]
+               for b in row]
+    assert offered[:3] == ["Leipzig - Sachsen", "Leipzig, Zentrum - Leipzig",
+                           "Leipzig, Zentrum-Nord - Leipzig"]
+    assert len(offered) == 8 + 2  # at most 8 places, then [Type again] and [Cancel]
+    assert any(q.url.path == "/s-ort-empfehlungen.json" for q in world.ka_requests)
+
+
+def test_a_blocked_menu_lookup_puts_the_source_into_back_off_and_saves_nothing(world: Any, db: Path):
+    world.location_status = 429
+    before = stored(db)
+    with Real(world, db) as r:
+        wait_until(lambda: r.seeded("rad"))
+        _ask_city(world, "Leipzig")
+        assert "blocked" in _menu_texts(world)[1].json["text"]
+        assert r.source._state.backing_off()  # noqa: SLF001
+    assert stored(db) == before

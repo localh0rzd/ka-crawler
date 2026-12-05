@@ -50,6 +50,7 @@ from typing import Any
 from watchconfig import ConfigError
 
 from .adminchat import (
+    PROMPT_CANCEL,
     AdminContext,
     Button,
     Dispatcher,
@@ -58,9 +59,11 @@ from .adminchat import (
     watch_token,
 )
 from .chatreport import chat_label, list_chats
+from .source import Place
 from .sources import (
     SOURCES,
     CardField,
+    LocationField,
     MultiField,
     TermField,
     TermGroup,
@@ -110,6 +113,13 @@ SETTINGS = "settings"  # the Settings screen: a button per Source that has setti
 SETTINGS_SOURCE = "ss"  # one Source's settings card, args: source
 SETTING = "sv"  # ask for one setting, args: source, field code
 SETTING_CLEAR = "sc"  # [Clear] on its prompt
+LOCATION = "lc"  # [Location]: ask for a city, args: source, token
+LOCATION_NATIONWIDE = "ln"  # [Nationwide] on that prompt
+LOCATION_PICK = "lp"  # a suggested place, args: source, token, offer key, index
+LOCATION_AGAIN = "la"  # [Type again] under the suggestions, args: source, token, offer key
+LOCATION_RADIUS = "lq"  # a radius for the picked place, args: source, token, key, index, km
+RADIUS = "rs"  # the Radius screen, args: source, token
+RADIUS_SET = "rv"  # one radius of it, args: source, token, km
 START = "st"  # [▶ Start] of a paused Watch that has not run: post current matches or silently
 START_GO = "sg"  # args: source, token, "post" | "quiet"
 
@@ -179,6 +189,9 @@ class Menu:
     def __init__(self) -> None:
         self._actions: dict[str, Action] = {}
         self._sections: dict[str, list[tuple[int, Section]]] = {}
+        # the places offered under a Location prompt: key -> (places, the card they are for)
+        self._offers: dict[str, tuple[list[Place], int | None]] = {}
+        self._offer_count = 0
 
     # ---- registering ------------------------------------------------------------------------
     def action(self, name: str) -> Callable[[Action], Action]:
@@ -349,6 +362,15 @@ class Menu:
         rows = self.screen_rows(CARD, ctx, view)
         rows.append([("⬅ Watches", menu_button(WATCHES, str(_page_of(ctx, source, name))))])
         return Screen((f"{note}\n\n" if note else "") + card_text(ctx, view), rows)
+
+    def _offer(self, places: list[Place], card_id: int | None) -> str:
+        """Remember the places offered under a prompt; the key goes into their buttons."""
+        self._offer_count += 1
+        key = format(self._offer_count, "x")
+        self._offers[key] = (places, card_id)
+        while len(self._offers) > OFFERS_KEPT:
+            del self._offers[next(iter(self._offers))]
+        return key
 
     def _read(self, ctx: AdminContext, args: Sequence[str]) -> WatchView | None:
         source, token = args[0], args[1]
@@ -750,6 +772,105 @@ def _ask_setting(
     ctx.ask(error + text, on_reply, card_id=card_id, buttons=[clear])
 
 
+# ---- location and radius ------------------------------------------------------------------------
+OFFERS_KEPT = 20  # suggestion lists remembered at once; an older one is "expired"
+MAX_PLACES = 8
+PLACES_EXPIRED = "That list expired; press Location again."
+
+
+def _location_spec(source: str) -> LocationField:
+    location = SOURCES[source].location if source in SOURCES else None
+    if location is None:
+        raise Refused("This button is no longer valid.")
+    return location
+
+
+def has_location(watch: Mapping[str, Any], field: LocationField) -> bool:
+    return get_path(watch, (field.label_key,)) is not None or get_path(watch, (field.id_key,)) is not None
+
+
+def _location_rows(view: WatchView) -> list[list[Button]]:
+    field = SOURCES[view.source].location
+    if field is None:
+        return []
+    row = [("Location", watch_button(LOCATION, view))]
+    if has_location(view.watch, field):
+        row.append(("Radius", watch_button(RADIUS, view)))
+    return [row]
+
+
+def _with_place(watch: Mapping[str, Any], field: LocationField, place: Place,
+                radius: int | None) -> dict[str, Any]:
+    new = with_value(watch, (field.label_key,), place.label)
+    new = with_value(new, (field.id_key,), place.id)
+    return with_value(new, (field.radius_key,), radius)
+
+
+def _radius_rows(field: LocationField, callback: Callable[[int], str],
+                 current: object = None) -> list[list[Button]]:
+    buttons = [(f"{'✅ ' if km == current else ''}{km} km", callback(km)) for km in field.radii]
+    return [buttons[i:i + 4] for i in range(0, len(buttons), 4)]
+
+
+def _ask_city(
+    menu: Menu, ctx: AdminContext, view: WatchView, card_id: int | None, error: str = ""
+) -> None:
+    """Ask for a city; the reply is looked up and the suggestions are sent as buttons."""
+    field = _location_spec(view.source)
+    source, name = view.source, view.name
+    now = get_path(view.watch, (field.label_key,))
+    radius = get_path(view.watch, (field.radius_key,))
+    text = (f"Send the city for '{name}'.\nNow: "
+            + (f"{now}, {radius} km" if now is not None else "nationwide"))
+
+    def on_reply(reply: AdminContext, answer: str) -> None:
+        prompt = reply.prompt
+        assert prompt is not None
+        watch = _by_name(reply, source, name)
+        if watch is None:
+            reply.delete(prompt.message_id)
+            reply.say(STALE, buttons=[[("⬅ Watches", menu_button(WATCHES, "0"))]])
+            return
+        current = WatchView(source, watch)
+        try:
+            places = reply.control.suggest_places(source, answer)[:MAX_PLACES]
+        except ConfigError as exc:  # blocked or failed: nothing to choose from, nothing saved
+            menu._finish(reply, source, name, f"Not changed: {exc}",  # noqa: SLF001
+                         prompt.message_id, prompt.card_id, reply.reply_id)
+            return
+        reply.delete(prompt.message_id)
+        if not places:
+            reply.delete(reply.reply_id)
+            _ask_city(menu, reply, current, prompt.card_id,
+                      f"Not changed: no place found for '{answer}'.\n\n")
+            return
+        key = menu._offer(places, prompt.card_id)  # noqa: SLF001
+        rows: list[list[Button]] = [[(place.label, watch_button(LOCATION_PICK, current, key, str(i)))]
+                                    for i, place in enumerate(places)]
+        rows.append([("Type again", watch_button(LOCATION_AGAIN, current, key)),
+                     ("Cancel", encode_callback(PROMPT_CANCEL))])
+        reply.say(f"Which place for '{name}'?", buttons=rows)
+        reply.delete(reply.reply_id)
+
+    ctx.ask(error + text, on_reply, card_id=card_id,
+            buttons=[[("Nationwide", watch_button(LOCATION_NATIONWIDE, view))]])
+
+
+def _finish_place(menu: Menu, ctx: AdminContext, view: WatchView, place: Place, radius: object,
+                  card_id: int | None) -> None:
+    """Store the chosen place with its radius; the card is sent fresh with the note, replacing the
+    pressed message (the suggestions or radius buttons) and the old card."""
+    field = _location_spec(view.source)
+    assert isinstance(radius, int)
+    try:
+        note = _save(ctx, view, _with_place(view.watch, field, place, radius), "Location")
+    except ConfigError as exc:  # e.g. the place is gone, or Kleinanzeigen blocks
+        ctx.answer(str(exc))
+        return
+    menu._finish(ctx, view.source, view.name, f"Location is now {place.label}, {radius} km. {note}",  # noqa: SLF001
+                 ctx.message_id, card_id)
+
+
 # ---- registering the screens --------------------------------------------------------------------
 def register(d: Dispatcher) -> Menu:
     """Add the Menu's commands and buttons to the Dispatcher; returns the Menu for the
@@ -944,6 +1065,94 @@ def register(d: Dispatcher) -> Menu:
     def _match_terms(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
         return [[(f"{f.short} ▸", watch_button(TERMS, view, f.code))
                  for f in SOURCES[view.source].term_fields]]
+
+    @menu.card_section(order=11)
+    def _location(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
+        return _location_rows(view)
+
+    @menu.action(LOCATION)
+    def _location_ask(ctx: AdminContext, args: Sequence[str]) -> None:
+        view = menu._read(ctx, args)  # noqa: SLF001
+        if view is None:
+            ctx.show(*_unpack(_stale(ctx)))
+            return
+        _location_spec(view.source)
+        _ask_city(menu, ctx, view, ctx.message_id)
+
+    @menu.prompt_action(LOCATION_NATIONWIDE)
+    def _nationwide(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Done:
+        field = _location_spec(view.source)
+        new = view.watch
+        for key in (field.label_key, field.id_key, field.radius_key):
+            new = with_value(new, (key,), None)
+        return Done(_save(ctx, view, new, "Location", cleared=True))
+
+    @menu.action(LOCATION_AGAIN)
+    def _location_again(ctx: AdminContext, args: Sequence[str]) -> None:
+        view = menu._read(ctx, args)  # noqa: SLF001
+        if view is None:
+            ctx.show(*_unpack(_stale(ctx)))
+            return
+        offered = menu._offers.pop(args[2], None) if len(args) > 2 else None  # noqa: SLF001
+        ctx.delete(ctx.message_id)
+        _ask_city(menu, ctx, view, offered[1] if offered else None)
+
+    @menu.action(LOCATION_PICK)
+    def _location_pick(ctx: AdminContext, args: Sequence[str]) -> None:
+        view = menu._read(ctx, args)  # noqa: SLF001
+        if view is None:
+            ctx.show(*_unpack(_stale(ctx)))
+            return
+        field = _location_spec(view.source)
+        offered = menu._offers.get(args[2]) if len(args) > 2 else None  # noqa: SLF001
+        index = int(args[3]) if len(args) > 3 and args[3].isdigit() else -1
+        if offered is None or not 0 <= index < len(offered[0]):
+            raise Refused(PLACES_EXPIRED)
+        place = offered[0][index]
+        radius = get_path(view.watch, (field.radius_key,))
+        if radius is None:  # nationwide so far: the radius is still to be chosen
+            rows = _radius_rows(field, lambda km: watch_button(
+                LOCATION_RADIUS, view, args[2], args[3], str(km)))
+            ctx.show(f"How far around {place.label} for '{view.name}'?",
+                     [*rows, [("Cancel", encode_callback(PROMPT_CANCEL))]])
+            return
+        _finish_place(menu, ctx, view, place, radius, offered[1])
+
+    @menu.action(LOCATION_RADIUS)
+    def _location_radius(ctx: AdminContext, args: Sequence[str]) -> None:
+        view = menu._read(ctx, args)  # noqa: SLF001
+        if view is None:
+            ctx.show(*_unpack(_stale(ctx)))
+            return
+        field = _location_spec(view.source)
+        offered = menu._offers.get(args[2]) if len(args) > 2 else None  # noqa: SLF001
+        index = int(args[3]) if len(args) > 3 and args[3].isdigit() else -1
+        if offered is None or not 0 <= index < len(offered[0]):
+            raise Refused(PLACES_EXPIRED)
+        km = int(args[4]) if len(args) > 4 and args[4].isdigit() else -1
+        if km not in field.radii:
+            raise Refused("This button is no longer valid.")
+        _finish_place(menu, ctx, view, offered[0][index], km, offered[1])
+
+    @menu.watch_screen(RADIUS)
+    def _radius(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        field = _location_spec(view.source)
+        if not has_location(view.watch, field):
+            raise Refused("Set a location first.")
+        current = get_path(view.watch, (field.radius_key,))
+        rows = _radius_rows(field, lambda km: watch_button(RADIUS_SET, view, str(km)), current)
+        place = get_path(view.watch, (field.label_key,)) or "its place"
+        return Screen(f"Radius around {place} for '{view.name}'\nNow: "
+                      f"{f'{current} km' if current is not None else UNSET}",
+                      [*rows, [back_button(CARD, view.source, view.token)]])
+
+    @menu.watch_action(RADIUS_SET)
+    def _radius_set(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> str:
+        field = _location_spec(view.source)
+        km = int(args[0]) if args and args[0].isdigit() else -1
+        if km not in field.radii:
+            raise Refused("This button is no longer valid.")
+        return _save(ctx, view, with_value(view.watch, (field.radius_key,), km), "Radius")
 
     @menu.card_section(order=10)
     def _search(ctx: AdminContext, view: WatchView) -> list[list[Button]]:

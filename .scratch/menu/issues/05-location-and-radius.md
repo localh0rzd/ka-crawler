@@ -4,8 +4,8 @@
 
 **Blocked by:** 02, 03
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: city → suggestions → pick → radius saves all three and reseeds; several suggestions offered (not silently the first); changing the place keeps the radius without asking; nationwide → place asks for a radius before saving; nationwide clears all three; no suggestions; blocked lookup; radius-only change
-- [ ] README: location picker
-- [ ] No deprecated libraries or APIs
+- [x] Tests: city → suggestions → pick → radius saves all three and reseeds; several suggestions offered (not silently the first); changing the place keeps the radius without asking; nationwide → place asks for a radius before saving; nationwide clears all three; no suggestions; blocked lookup; radius-only change
+- [x] README: location picker
+- [x] No deprecated libraries or APIs

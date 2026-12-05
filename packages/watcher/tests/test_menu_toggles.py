@@ -17,7 +17,7 @@ from watcher.watchstore import WatchStore
 
 from .test_admin import by_method
 from .test_live import Sources
-from .test_menu import KA, MD, card, data_of, edits, labels
+from .test_menu import KA, MD, card, data_of, edits, labels, seed
 from .test_orchestrator import ADMIN, Running
 
 CARD_ID = 8000
@@ -90,6 +90,7 @@ def test_a_toggle_edits_in_place_and_stored_value_is_flipped(tg: FakeTelegram, d
 def test_a_toggle_on_a_paused_watch_keeps_it_paused(tg: FakeTelegram, db: Path):
     with WatchStore(db) as store:
         store.set_paused("kleinanzeigen", "bare", True)
+    seed(db, "kleinanzeigen", "bare")
     with running(tg, db):
         shown = open_card(tg, "kleinanzeigen", "bare")
         flipped = press_button(tg, shown, "⬜ Private only")

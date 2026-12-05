@@ -13,6 +13,7 @@ from watchconfig import ConfigError
 from .adminchat import AdminContext
 from .source import PostCurrent, Rename, Reseed
 from .sources import SOURCES, source_title
+from .state import first_run_pending
 
 
 def get_path(watch: Mapping[str, Any], path: Sequence[str]) -> Any:
@@ -127,3 +128,41 @@ def post_current(ctx: AdminContext, source: str, watch: Mapping[str, Any]) -> st
     ctx.control.changed(source, PostCurrent(name))  # pressing twice is one
     return (f"'{name}' posts the matches that are online now and have no Post yet at its "
             "next cycle.")
+
+
+def add_watch(ctx: AdminContext, source: str, watch: Mapping[str, Any], *, paused: bool) -> list[str]:
+    """Check a new Watch like `/add` does (the parser, then the network and chat checks), store
+    it, paused or not, and tell the Source. Returns what the checks found; raises ConfigError,
+    saving nothing."""
+    lines = ctx.control.check_watch(source, {SOURCES[source].watch_key: [dict(watch)]},
+                                    watch["name"])
+    ctx.store.upsert_watch(source, watch)
+    if paused:
+        ctx.store.set_paused(source, watch["name"], True)
+    ctx.control.changed(source)
+    return lines
+
+
+def awaits_start(ctx: AdminContext, source: str, name: str) -> bool:
+    """A paused Watch whose first run is still to come: it asks to be started (posting what is
+    online or silently) instead of resumed."""
+    return (name in ctx.store.paused_names(source)
+            and first_run_pending(ctx.store.path, source, name))
+
+
+def start_watch(ctx: AdminContext, source: str, watch: Mapping[str, Any], backfill: bool) -> str:
+    """Resume a paused Watch that has not run yet with `backfill` set as asked, so its first run
+    posts what is online now or only records it; what to tell the user."""
+    name = watch["name"]
+    new = with_value(watch, ("backfill",), True if backfill else None)
+    if new != dict(watch):
+        save_watch(ctx, source, watch, new)  # still paused: the Source does not poll it yet
+    ctx.store.set_paused(source, name, False)
+    ctx.control.changed(source)
+    note = (f"Started '{name}': its first run posts the matches that are online now (backfill)."
+            if backfill else
+            f"Started '{name}': its first run only records what is online now, nothing is "
+            "posted for it.")
+    if not ctx.store.is_enabled(source):
+        note += f" {source_title(source)} is switched off; switch it on in /list."
+    return note

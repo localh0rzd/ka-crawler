@@ -19,7 +19,7 @@ from watcher.source import Reseed, Source
 from watcher.testing import FakeSource, wait_until
 from watcher.watchstore import WatchStore
 
-from .test_admin import KA, MD, by_method, texts
+from .test_admin import KA, MD, buttons, by_method, texts
 from .test_live import CONFIG, Sources
 from .test_orchestrator import ADMIN, Running
 
@@ -111,8 +111,14 @@ def test_add_to_a_source_that_is_switched_off_says_so(tg: FakeTelegram, db: Path
     assert "switched off" in reply and "gpu" in names(db)
 
 
+def test_add_without_arguments_opens_the_menus_source_buttons(tg: FakeTelegram, db: Path):
+    [reply] = ask(tg, db, "/add")
+    assert "Add a Watch to which Source" in reply
+    [screen] = by_method(tg, "sendMessage")
+    assert [label for label, _ in buttons(screen)] == ["Kleinanzeigen", "mydealz", "⬅ Back"]
+
+
 @pytest.mark.parametrize("message, complaint", [
-    ("/add", "Usage"),
     ("/add nowhere\nname: x", "Usage"),
     ("/add mydealz", "no YAML"),
     ("/add mydealz\nname: [x", "not valid YAML"),

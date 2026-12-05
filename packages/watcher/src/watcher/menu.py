@@ -68,7 +68,17 @@ from .sources import (
     ValueField,
     source_title,
 )
-from .watchops import get_path, post_current, rename_watch, save_watch, set_paused, with_value
+from .watchops import (
+    add_watch,
+    awaits_start,
+    get_path,
+    post_current,
+    rename_watch,
+    save_watch,
+    set_paused,
+    start_watch,
+    with_value,
+)
 
 VERB = "m"  # every Menu button is `m:<screen>:<args...>`
 PAGE_SIZE = 20
@@ -91,6 +101,10 @@ TERM_CLEAR = "tc"  # [Clear all], args: source, token, field code
 TERM_ADD = "ta"  # [Add]: ask for comma-separated terms, args: source, token, field code
 TERM_GROUP = "tp"  # a TermGroup screen (Groups ▸), args: source, token, group code
 NAME = "wn"  # ask for a new name, args: source, token
+ADD = "add"  # the Add Watch screen: a button per Source
+ADD_SOURCE = "as"  # a Source was chosen: ask for the new Watch's name, args: source
+START = "st"  # [▶ Start] of a paused Watch that has not run: post current matches or silently
+START_GO = "sg"  # args: source, token, "post" | "quiet"
 
 STALE = "This Watch no longer exists."
 
@@ -590,6 +604,60 @@ def _save(ctx: AdminContext, view: WatchView, new: Mapping[str, Any], label: str
     return note
 
 
+# ---- adding a Watch -----------------------------------------------------------------------------
+def _ask_new(
+    menu: Menu, ctx: AdminContext, source: str, card_id: int | None, name: str | None,
+    todo: Sequence[ValueField], values: Mapping[str, str | int | float], error: str = "",
+) -> None:
+    """Ask for the next thing a new Watch needs: its name (`name` None), then the first of the
+    `todo` fields; the reply goes on to the next, and the last one stores the Watch paused and
+    opens its card. A reply that cannot be used gets `error` and the same prompt again."""
+    title = source_title(source)
+    if name is None:
+        text = f"Send a name for the new {title} Watch; it must be unique in {title}."
+    else:
+        field = todo[0]
+        text = f"Send the {field.label.lower()} for '{name}'." + (
+            "\nA number." if field.kind == "number" else "")
+
+    def on_reply(reply: AdminContext, answer: str) -> None:
+        prompt = reply.prompt
+        assert prompt is not None
+        new_name, rest, got = name, todo, dict(values)
+        try:
+            if new_name is None:
+                new_name = answer.strip()
+                if not new_name:
+                    raise Refused("A name cannot be empty.")
+                if any(w["name"] == new_name for w in reply.store.watches(source)):
+                    raise Refused(f"there is already a Watch '{new_name}' in {title}.")
+            else:
+                got[todo[0].code] = _parse_value(todo[0], answer)
+                rest = todo[1:]
+            if rest:
+                reply.delete(prompt.message_id)
+                reply.delete(reply.reply_id)
+                _ask_new(menu, reply, source, prompt.card_id, new_name, rest, got)
+                return
+            watch: dict[str, Any] = {"name": new_name}
+            for field in SOURCES[source].value_fields:
+                if field.code in got:
+                    watch = with_value(watch, field.path, got[field.code])
+            lines = add_watch(reply, source, watch, paused=True)
+        except (Refused, ConfigError) as exc:
+            reply.delete(prompt.message_id)
+            _ask_new(menu, reply, source, prompt.card_id, name, todo, values,
+                     f"Not added: {exc}\n\n")
+            return
+        note = f"Added '{new_name}'. Paused until you start it."
+        if lines:
+            note += " Checked: " + "; ".join(lines) + "."
+        menu._finish(reply, source, new_name, note,  # noqa: SLF001
+                     prompt.message_id, prompt.card_id, reply.reply_id)
+
+    ctx.ask(error + text, on_reply, card_id=card_id)
+
+
 # ---- registering the screens --------------------------------------------------------------------
 def register(d: Dispatcher) -> Menu:
     """Add the Menu's commands and buttons to the Dispatcher; returns the Menu for the
@@ -608,12 +676,24 @@ def register(d: Dispatcher) -> Menu:
     def _watches(ctx: AdminContext, args: Sequence[str]) -> Screen:
         return watches_screen(ctx, int(args[0]) if args and args[0].isdigit() else 0)
 
-    @menu.screen("add")
+    @menu.screen(ADD)
     def _add(ctx: AdminContext, args: Sequence[str]) -> Screen:
         return Screen(
-            f"Add a Watch with /add <source>, <source> one of {', '.join(SOURCES)}, and the "
-            "Watch as YAML (one entry of the config's list) in the same message.",
-            [[back_button(HOME)]])
+            "Add a Watch to which Source? You are asked for its name and what else it needs; "
+            "it is stored paused until you start it. /add <source> with a YAML block adds a "
+            "complete Watch at once.",
+            [[(spec.title, menu_button(ADD_SOURCE, name)) for name, spec in SOURCES.items()],
+             [back_button(HOME)]])
+
+    @menu.action(ADD_SOURCE)
+    def _add_source(ctx: AdminContext, args: Sequence[str]) -> None:
+        source = args[0] if args else ""
+        if source not in SOURCES:
+            ctx.say("This button is no longer valid.")
+            return
+        spec = SOURCES[source]
+        todo = tuple(f for code in spec.new_fields for f in spec.value_fields if f.code == code)
+        _ask_new(menu, ctx, source, ctx.message_id, None, todo, {})
 
     @menu.screen("settings")
     def _settings(ctx: AdminContext, args: Sequence[str]) -> Screen:
@@ -800,6 +880,26 @@ def register(d: Dispatcher) -> Menu:
     def _resume(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> str:
         return set_paused(ctx, view.source, view.name, False)
 
+    @menu.watch_screen(START)
+    def _start(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        if not awaits_start(ctx, view.source, view.name):
+            raise Refused("It has run before: use Resume.")
+        return Screen(
+            f"Start {source_title(view.source)} Watch '{view.name}'? Its first run sees what is "
+            "online now. Post current matches posts the matches among it; Start silently only "
+            "records them, and only new items are posted after that.",
+            [[("Post current matches", watch_button(START_GO, view, "post")),
+              ("Start silently", watch_button(START_GO, view, "quiet"))],
+             [back_button(CARD, view.source, view.token)]])
+
+    @menu.watch_action(START_GO)
+    def _start_go(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> str:
+        if view.name not in ctx.store.paused_names(view.source):
+            return f"'{view.name}' is already running."
+        if not awaits_start(ctx, view.source, view.name):
+            return set_paused(ctx, view.source, view.name, False)  # it has run before
+        return start_watch(ctx, view.source, view.watch, args[:1] == ["post"])
+
     @menu.watch_action("post")
     def _post(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> str:
         return post_current(ctx, view.source, view.watch)
@@ -808,6 +908,8 @@ def register(d: Dispatcher) -> Menu:
     def _actions(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
         paused = view.name in ctx.store.paused_names(view.source)
         toggle = ("Resume", "resume") if paused else ("Pause", "pause")
+        if paused and awaits_start(ctx, view.source, view.name):
+            toggle = ("▶ Start", START)
         return [
             [(toggle[0], watch_button(toggle[1], view)),
              ("Post current matches", watch_button("post", view))],

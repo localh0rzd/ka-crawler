@@ -160,6 +160,7 @@ class WatchStore:
     stores). Every write is its own transaction."""
 
     def __init__(self, path: Path | str) -> None:
+        self.path = Path(path)  # the state file (`:memory:` for tests)
         self._db = sqlite3.connect(str(path), timeout=30.0)
         self._db.execute("PRAGMA journal_mode=WAL")  # no-op for :memory:
         self._db.executescript(_SCHEMA)

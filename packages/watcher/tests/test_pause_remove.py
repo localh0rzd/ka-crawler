@@ -91,6 +91,8 @@ def test_list_marks_paused_watches_and_the_card_offers_pause_resume_and_remove(
 ):
     with WatchStore(db) as store:
         store.set_paused("mydealz", "tv", True)
+    with closing(MdStore(db)) as md:
+        md.mark_seeded("tv")  # it has run before: Resume, not Start
     with Running([], tg, db, source_builder=Sources()):
         tg.message(ADMIN, "/list")
         wait_until(lambda: len(texts(tg)) == 1)

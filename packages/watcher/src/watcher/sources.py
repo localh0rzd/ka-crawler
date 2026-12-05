@@ -166,6 +166,9 @@ class SourceSpec:
     multi_fields: tuple[MultiField, ...]  # the multi-select fields
     term_fields: tuple[TermField, ...]  # the term lists on the Match screen
     term_groups: tuple[TermGroup, ...]  # the term lists behind a `<label> ▸` button of the card
+    # the `code`s of the `value_fields` a new Watch needs besides its name, asked in this order
+    # when adding from the Menu (the Source's required fields)
+    new_fields: tuple[str, ...]
     watch_key: str  # the key of the Source's section that holds its Watches
     # the keys of a Watch that decide what the Source reads from the site: a change re-seeds
     # the Watch
@@ -177,6 +180,9 @@ class SourceSpec:
     forget: Callable[[sqlite3.Connection, str], None]
     rename: Callable[[sqlite3.Connection, str, str], None]
     reseed: Callable[[Path, str], None]
+    # True when the Watch has never been seeded and is not waiting for a silent re-seed: its
+    # first run is still to come, so `backfill` decides whether it posts what is online
+    first_run_pending: Callable[[sqlite3.Connection, str], bool]
 
 
 def _parse_kleinanzeigen(config: WatcherConfig, section: Any, require_watches: bool) -> Any:
@@ -218,6 +224,30 @@ def _reseed_kleinanzeigen(db_path: Path, name: str) -> None:
         store.reseed(name)
     finally:
         store.close()
+
+
+def _table_exists(db: sqlite3.Connection, table: str) -> bool:
+    return db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone() is not None
+
+
+def _first_run_pending(db: sqlite3.Connection, seen: str, quiet: str, column: str, name: str) -> bool:
+    """No row in the `seen` table (it is seeded once it has one) and none in the `quiet` table
+    (a re-seed is always silent); a table that does not exist yet is empty."""
+    for table in (seen, quiet):
+        if _table_exists(db, table) and db.execute(
+                f"SELECT 1 FROM {table} WHERE {column} = ?", (name,)).fetchone():
+            return False
+    return True
+
+
+def _first_run_pending_kleinanzeigen(db: sqlite3.Connection, name: str) -> bool:
+    return _first_run_pending(db, "searches", "ka_quiet", "search_name", name)
+
+
+def _first_run_pending_mydealz(db: sqlite3.Connection, name: str) -> bool:
+    return _first_run_pending(db, "md_watches", "md_quiet", "watch_name", name)
 
 
 def _parse_mydealz(config: WatcherConfig, section: Any, require_watches: bool) -> Any:
@@ -273,7 +303,8 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         multi_fields=(), term_fields=_MATCH_TERMS, term_groups=(),
         parse=_parse_kleinanzeigen, build=_build_kleinanzeigen,
         forget=_forget_kleinanzeigen, rename=_rename_kleinanzeigen,
-        reseed=_reseed_kleinanzeigen,
+        reseed=_reseed_kleinanzeigen, new_fields=("term",),
+        first_run_pending=_first_run_pending_kleinanzeigen,
     ),
     SourceSpec(
         # mydealz reads the same pages for every Watch, so no fetch keys
@@ -298,6 +329,7 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         card_fields=_MYDEALZ_FIELDS, watch_key="watches", fetch_keys=(),
         parse=_parse_mydealz, build=_build_mydealz,
         forget=_forget_mydealz, rename=_rename_mydealz, reseed=_reseed_mydealz,
+        new_fields=(), first_run_pending=_first_run_pending_mydealz,
     ),
 )}
 

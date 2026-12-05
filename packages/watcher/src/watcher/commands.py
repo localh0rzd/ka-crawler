@@ -26,7 +26,7 @@ from .adminchat import (
 )
 from .chatreport import chat_label, list_chats, resolve_username
 from .chatreport import register_callbacks as register_chat_callbacks
-from .menu import WATCHES
+from .menu import ADD, WATCHES
 from .menu import register as register_menu
 from .importplan import ImportPlan, parse_import, plan_import
 from .source import Change, Forget, Rename, Reseed
@@ -250,9 +250,12 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
         ctx.send_file(EXPORT_FILENAME, export_document(sections).encode(), caption)
 
     # ---- /add and /edit ------------------------------------------------------------------------
-    @d.command("add", "add a Watch: /add <source> and a YAML block or attached .yaml file")
+    @d.command("add", "add a Watch with buttons, or /add <source> and a YAML block or .yaml file")
     def _add(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
         words = args.split(None, 1)
+        if not words and "document" not in message:
+            menu.open(ctx, ADD)  # buttons: Source, name, required fields
+            return
         source, block = (words[0], words[1] if len(words) > 1 else "") if words else ("", "")
         if source not in SOURCES:
             ctx.say(f"Usage: /add <source> with <source> one of {', '.join(SOURCES)}, then "

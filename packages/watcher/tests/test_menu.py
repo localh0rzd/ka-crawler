@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from ka_crawler.store import Store as KaStore
+from md_crawler.store import Store as MdStore
 from tgpost.testing import FakeTelegram, TgRequest
 
 from watcher.adminchat import encode_callback, watch_token
@@ -64,6 +66,15 @@ def data_of(req: TgRequest, label: str) -> str:
     return dict(buttons(req))[label]
 
 
+def seed(db: Path, source: str, name: str) -> None:
+    """The Watch has run before (a paused one then offers Resume, not Start)."""
+    store = KaStore(db) if source == "kleinanzeigen" else MdStore(db)
+    try:
+        store.mark_seeded(name)
+    finally:
+        store.close()
+
+
 def card(source: str, name: str) -> tuple[str, str, str]:
     return ("wc", source, watch_token(name))
 
@@ -106,7 +117,7 @@ def test_home_to_watches_to_card_to_more_and_back_edits_one_message(tg: FakeTele
     assert len(by_method(tg, "answerCallbackQuery")) == 6
 
 
-def test_chats_opens_the_chats_report_and_add_and_settings_point_to_their_commands(
+def test_chats_opens_the_chats_report_add_lists_the_sources_and_settings_points_to_its_command(
     tg: FakeTelegram, db: Path
 ):
     with Running([], tg, db):
@@ -117,7 +128,7 @@ def test_chats_opens_the_chats_report_and_add_and_settings_point_to_their_comman
         wait_until(lambda: len(edits(tg)) == 2)
     assert "No known chats" in texts(tg)[0]
     add, settings = edits(tg)
-    assert "/add <source>" in add.text and "⬅ Back" in labels(add)
+    assert labels(add) == ["Kleinanzeigen", "mydealz", "⬅ Back"]
     assert "/settings <source>" in settings.text and "⬅ Back" in labels(settings)
 
 
@@ -206,6 +217,7 @@ def test_the_card_names_the_paused_state_and_the_chat_title(tg: FakeTelegram, db
     with WatchStore(db) as store:
         store.set_paused("mydealz", "tv", True)
         store.upsert_watch("mydealz", {"name": "tv", "types": ["deal"], "chat_id": -555})
+    seed(db, "mydealz", "tv")
     with Running([], tg, db):
         press(tg, *card("mydealz", "tv"))
         wait_until(lambda: bool(edits(tg)))
@@ -220,6 +232,7 @@ def test_the_card_names_the_paused_state_and_the_chat_title(tg: FakeTelegram, db
 
 
 def test_pause_and_resume_edit_the_card_in_place_with_a_note(tg: FakeTelegram, db: Path):
+    seed(db, "mydealz", "tv")
     src = FakeSource("mydealz")
     with Running([src], tg, db, source_builder=Sources()):
         wait_until(lambda: src.polls >= 1)

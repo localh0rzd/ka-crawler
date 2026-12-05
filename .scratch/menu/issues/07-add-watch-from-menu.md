@@ -4,8 +4,8 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: both Sources end to end; duplicate name refused with fresh prompt; Watch stored paused and not polled; Start with posting posts current matches, Start silently records them; a Watch that was seeded shows Resume, not Start
-- [ ] README: adding a Watch from the Menu
-- [ ] No deprecated libraries or APIs
+- [x] Tests: both Sources end to end; duplicate name refused with fresh prompt; Watch stored paused and not polled; Start with posting posts current matches, Start silently records them; a Watch that was seeded shows Resume, not Start
+- [x] README: adding a Watch from the Menu
+- [x] No deprecated libraries or APIs

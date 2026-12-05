@@ -21,27 +21,15 @@ from tgpost import ChatCheck, TelegramError, inspect_chat, make_call, read_bot
 
 from .adminchat import AdminContext, Button, Dispatcher, encode_callback, keyboard
 from .hub import TelegramHub
-from .watchstore import KnownChat, WatchStore
+from .sources import SOURCES
+from .watchstore import GONE, KnownChat, WatchStore, numeric_chat_id
 
 log = logging.getLogger(__name__)
 
 REPORTED_KINDS = frozenset({"channel", "group", "supergroup"})
-GONE = frozenset({"left", "kicked"})
 Inspector = Callable[[int], ChatCheck]
 Lookup = Callable[[int | str], Mapping[str, Any]]  # getChat of an id or a `@name`
 USERNAME = re.compile(r"@[A-Za-z][A-Za-z0-9_]{3,31}")
-
-
-def numeric_chat_id(value: int | str | None) -> int | None:
-    """The number of a chat id as Telegram reports it in updates: a number, or a string of
-    digits as a quoted YAML value gives (`"-100123"`). A `@name` has none."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str) and re.fullmatch(r"-?\d+", value.strip()):
-        return int(value.strip())
-    return None
 
 
 def make_inspector(
@@ -62,8 +50,8 @@ def make_lookup(token: str, http: httpx.Client, sleep: Callable[[float], None]) 
     Telegram refuses)."""
     call = make_call(token, http, sleep)
 
-    def lookup(target: int | str) -> Mapping[str, Any]:
-        chat = call("getChat", chat_id=target)
+    def lookup(chat_ref: int | str) -> Mapping[str, Any]:
+        chat = call("getChat", chat_id=chat_ref)
         if not isinstance(chat, dict):
             raise TelegramError("getChat: malformed response from Telegram")
         return chat
@@ -92,6 +80,42 @@ def chat_label(store: WatchStore, chat_id: int | str) -> str:
     return known.title if known is not None else str(chat_id)
 
 
+@dataclass(frozen=True)
+class Resolved:
+    """A channel or group found with getChat."""
+
+    chat: Mapping[str, Any]
+    chat_id: int
+
+
+@dataclass(frozen=True)
+class NotFound:
+    """getChat could not find the chat (or resolving is not available): Telegram's detail."""
+
+    detail: str
+
+
+@dataclass(frozen=True)
+class WrongKind:
+    """The chat exists but is not a channel or group: its type."""
+
+    kind: Any
+
+
+def resolve_chat(lookup: Lookup | None, chat_ref: int | str) -> Resolved | NotFound | WrongKind:
+    """getChat of an id or `@name`, and whether it is a channel or group."""
+    try:
+        if lookup is None:
+            raise TelegramError("resolving chats is not available")
+        chat = lookup(chat_ref)
+    except TelegramError as exc:
+        return NotFound(getattr(exc, "description", "") or str(exc))
+    chat_id = chat.get("id")
+    if chat.get("type") not in REPORTED_KINDS or not isinstance(chat_id, int):
+        return WrongKind(chat.get("type"))
+    return Resolved(chat, chat_id)
+
+
 def resolve_username(ctx: AdminContext, watch: dict[str, Any], refusal: str) -> bool:
     """Replace a `chat_id: "@username"` of `watch` by the numeric id of that channel or group
     (getChat). Anything else is left to the parser. False, after telling the user why, when it
@@ -100,26 +124,21 @@ def resolve_username(ctx: AdminContext, watch: dict[str, Any], refusal: str) -> 
     if not isinstance(value, str) or not USERNAME.fullmatch(value.strip()):
         return True
     name = value.strip()
-    try:
-        if ctx.lookup is None:
-            raise TelegramError("resolving chats is not available")
-        chat = ctx.lookup(name)
-    except TelegramError as exc:
-        detail = getattr(exc, "description", "") or str(exc)
-        ctx.say(f"{refusal}: chat_id {name}: I can't find that chat ({detail}). Check the "
+    found = resolve_chat(ctx.lookup, name)
+    if isinstance(found, NotFound):
+        ctx.say(f"{refusal}: chat_id {name}: I can't find that chat ({found.detail}). Check the "
                 "spelling, or use the numeric id.")
         return False
-    chat_id = chat.get("id")
-    if chat.get("type") not in REPORTED_KINDS or not isinstance(chat_id, int):
+    if isinstance(found, WrongKind):
         ctx.say(f"{refusal}: chat_id {name} is not a channel or group (it is a "
-                f"{chat.get('type')}): only channels and groups can be posting targets.")
+                f"{found.kind}): only channels and groups can be Known chats.")
         return False
-    watch["chat_id"] = chat_id
+    watch["chat_id"] = found.chat_id
     return True
 
 
 @dataclass(frozen=True)
-class Users:
+class WatchesInChat:
     """What posts into a chat: the Watches that name it, or follow the default chat when it is
     the default."""
 
@@ -130,31 +149,27 @@ class Users:
         return bool(self.watches) or self.default
 
 
-def users_of(store: WatchStore, chat_id: int, username: str | None = None) -> Users:
+def users_of(store: WatchStore, chat_id: int, username: str | None = None) -> WatchesInChat:
     """The Watches that post to `chat_id` (a Watch without `chat_id` follows the default chat,
     else the Admin chat), of every Source, switched off or not, paused Watches too, and whether
     it is the default chat."""
-    settings = store.chat_settings()
-    default = numeric_chat_id(settings.get("default_chat_id"))
-    admin = numeric_chat_id(settings.get("admin_chat_id"))
+    default = store.default_chat_id()
+    admin = numeric_chat_id(store.chat_settings().get("admin_chat_id"))
     follows = default if default is not None else admin
     names: list[str] = []
-    for section in store.all_sections().values():
-        for key, value in section.items():
-            if not isinstance(value, list) or not value or not isinstance(value[0], dict):
-                continue
-            for watch in value:
-                target = watch.get("chat_id")
-                if target is None:
-                    hit = follows == chat_id
-                else:
-                    number = numeric_chat_id(target)
-                    hit = number == chat_id or (
-                        number is None and username is not None
-                        and str(target).lower() == f"@{username}".lower())
-                if hit and str(watch["name"]) not in names:
-                    names.append(str(watch["name"]))
-    return Users(tuple(names), default == chat_id)
+    for source, section in store.all_sections().items():
+        for watch in section[SOURCES[source].watch_key]:
+            ref = watch.get("chat_id")
+            if ref is None:
+                hit = follows == chat_id
+            else:
+                number = numeric_chat_id(ref)
+                hit = number == chat_id or (
+                    number is None and username is not None
+                    and str(ref).lower() == f"@{username}".lower())
+            if hit and str(watch["name"]) not in names:
+                names.append(str(watch["name"]))
+    return WatchesInChat(tuple(names), default == chat_id)
 
 
 # ---- the report text -------------------------------------------------------------------------
@@ -162,11 +177,21 @@ def _yes(value: bool) -> str:
     return "yes" if value else "no"
 
 
+def _header(known: KnownChat) -> str:
+    kind = "Channel" if known.check.kind == "channel" else "Group"
+    return f'{kind} "{known.title}" (id {known.chat_id})'
+
+
+def _linked_group(check: ChatCheck) -> str:
+    """The discussion group of a channel as `"title" (id N)`."""
+    name = f'"{check.linked_title}" ' if check.linked_title else ""
+    return f"{name}(id {check.linked_id})"
+
+
 def render(known: KnownChat, *, is_default: bool, gone: bool = False) -> tuple[str, list[list[Button]]]:
     """The report of a Known chat: text and button rows."""
     check = known.check
-    kind = "Channel" if check.kind == "channel" else "Group"
-    lines = [f'{kind} "{check.title}" (id {known.chat_id})']
+    lines = [_header(known)]
     if gone:
         lines.append("The bot is no longer in this chat.")
     elif check.status:
@@ -175,8 +200,7 @@ def render(known: KnownChat, *, is_default: bool, gone: bool = False) -> tuple[s
         lines.append("Bot: unknown (the chat could not be looked up)")
     lines += [f"  {label}: {_yes(on)}" for label, on in check.rights]
     if check.linked_id is not None:
-        name = f'"{check.linked_title}" ' if check.linked_title else ""
-        lines.append(f"Discussion group: {name}(id {check.linked_id})")
+        lines.append(f"Discussion group: {_linked_group(check)}")
         lines.append(f"Bot there: {check.linked_status or 'unknown'}")
         lines += [f"  {label}: {_yes(on)}" for label, on in check.linked_rights]
     elif check.kind == "channel":
@@ -205,7 +229,7 @@ def render(known: KnownChat, *, is_default: bool, gone: bool = False) -> tuple[s
     return "\n".join(lines), [row] if row else []
 
 
-def _use_phrase(users: Users) -> str:
+def _use_phrase(users: WatchesInChat) -> str:
     parts = ([f"Watches {', '.join(users.watches)}"] if users.watches else []) \
         + (["the default chat"] if users.default else [])
     return " and ".join(parts)
@@ -223,14 +247,12 @@ def refuse_in_use(ctx: AdminContext, known: KnownChat, action: str) -> bool:
     return True
 
 
-def render_entry(known: KnownChat, users: Users) -> tuple[str, list[list[Button]]]:
+def render_entry(known: KnownChat, users: WatchesInChat) -> tuple[str, list[list[Button]]]:
     """One chat of the `/chats` list: what it is, whether it is usable, what uses it, and the
     buttons [Set default] (usable chats that are not the default) and [Forget]."""
     check = known.check
-    gone = check.status in GONE
-    lines = [f'{"Channel" if check.kind == "channel" else "Group"} "{check.title}" '
-             f"(id {known.chat_id})"]
-    if gone:
+    lines = [_header(known)]
+    if known.gone:
         lines.append("Rights: the bot is no longer in this chat.")
     elif check.ok:
         lines.append("Rights: ready, the bot can post here.")
@@ -238,8 +260,7 @@ def render_entry(known: KnownChat, users: Users) -> tuple[str, list[list[Button]
         lines.append("Rights: Not usable yet. To fix:")
         lines += [f"- {p}" for p in check.problems]
     if check.linked_id is not None:
-        name = f'"{check.linked_title}" ' if check.linked_title else ""
-        lines.append(f"Discussion group: {name}(id {check.linked_id}), bot there: "
+        lines.append(f"Discussion group: {_linked_group(check)}, bot there: "
                      f"{check.linked_status or 'unknown'}")
     elif check.kind == "channel":
         lines.append("Discussion group: none linked")
@@ -254,12 +275,12 @@ def render_entry(known: KnownChat, users: Users) -> tuple[str, list[list[Button]
     return "\n".join(lines), [row]
 
 
-def _warning(known: KnownChat, users: Users, changed: ChatCheck | None = None) -> str:
+def _warning(known: KnownChat, users: WatchesInChat, changed: ChatCheck | None = None) -> str:
     """The warning for a chat in use that became unusable. `changed`: the discussion group
     whose change made the channel `known` unusable."""
     check = known.check
     if changed is None:
-        gone, where = check.status in GONE, check.title
+        gone, where = known.gone, check.title
     else:
         gone = changed.status in GONE
         where = f"{changed.title} (the discussion group of {check.title})"
@@ -288,30 +309,26 @@ class ChatReporter:
     def lookup(self) -> Lookup | None:
         return self._lookup
 
-    def report_pasted(self, store: WatchStore, admin: int, target: int | str) -> None:
+    def report_pasted(self, store: WatchStore, admin: int, chat_ref: int | str) -> None:
         """The `@username` or forwarded channel post an admin pasted: resolve it with getChat
         and show the report of 04 (checked now, the existing report edited in place). A chat
         that cannot be resolved or is not a channel or group is answered with why."""
-        name = target if isinstance(target, str) else "that chat"
-        try:
-            if self._lookup is None:
-                raise TelegramError("resolving chats is not available")
-            chat = self._lookup(target)
-        except TelegramError as exc:
-            detail = getattr(exc, "description", "") or str(exc)
-            self._tell(admin, f"I can't find {name}: {detail}. Check the spelling. A private "
-                       "channel has no @username: forward one of its posts here instead.")
+        name = chat_ref if isinstance(chat_ref, str) else "that chat"
+        found = resolve_chat(self._lookup, chat_ref)
+        if isinstance(found, NotFound):
+            self._tell(admin, f"I can't find {name}: {found.detail}. Check the spelling. A "
+                       "private channel has no @username: forward one of its posts here instead.")
             return
-        chat_id, kind = chat.get("id"), chat.get("type")
-        if kind not in REPORTED_KINDS or not isinstance(chat_id, int):
-            self._tell(admin, f"{name} is not a channel or group (it is a {kind}): only "
-                       "channels and groups can be posting targets.")
+        if isinstance(found, WrongKind):
+            self._tell(admin, f"{name} is not a channel or group (it is a {found.kind}): only "
+                       "channels and groups can be Known chats.")
             return
+        chat, chat_id = found.chat, found.chat_id
         if chat_id == admin:
             self._tell(admin, "That is this chat, the Admin chat. Name a channel or group.")
             return
         title = str(chat.get("title") or chat.get("username") or chat_id)
-        result = self._check(chat_id, str(kind), title)
+        result = self._check(chat_id, str(chat.get("type")), title)
         store.save_known_chat(chat_id, result)
         known = store.known_chat(chat_id)
         assert known is not None
@@ -332,7 +349,7 @@ class ChatReporter:
             log.debug("ignored a my_chat_member update from chat %s (%s)", chat_id, kind)
             return
         if chat_id == admin:
-            return  # the Admin chat is not a target; claiming it is its own business
+            return  # the Admin chat is not a Known chat; claiming it is its own business
         status = str((event.get("new_chat_member") or {}).get("status"))
         username = chat.get("username")
         previous = store.known_chat(chat_id)
@@ -364,7 +381,7 @@ class ChatReporter:
         for known in store.known_chats():
             if known.chat_id == admin or known.report_chat_id == admin:
                 continue
-            if known.check.status not in GONE:
+            if not known.gone:
                 store.save_known_chat(
                     known.chat_id, self._check(known.chat_id, known.check.kind, known.title))
                 known = store.known_chat(known.chat_id) or known
@@ -395,9 +412,8 @@ class ChatReporter:
     ) -> None:
         """Send the report, or edit it in place when it is already in the Admin chat.
         `gone`: the bot left the chat (default: the stored status says so)."""
-        default = numeric_chat_id(store.chat_settings().get("default_chat_id"))
-        text, rows = render(known, is_default=default == known.chat_id,
-                            gone=known.check.status in GONE if gone is None else gone)
+        text, rows = render(known, is_default=store.default_chat_id() == known.chat_id,
+                            gone=known.gone if gone is None else gone)
         send_or_edit(self._hub, store, admin, known, text, rows)
 
     def _warn(self, admin: int, text: str) -> None:
@@ -414,13 +430,13 @@ def send_or_edit(
     """Show the report in the Admin chat: edit its message in place (the stored one, or
     `message_id` when a button was pressed on it), else send it and remember where it is."""
     markup = keyboard(rows)
-    target = message_id
-    if target is None and known.report_chat_id == admin:
-        target = known.report_message_id
+    edit_id = message_id
+    if edit_id is None and known.report_chat_id == admin:
+        edit_id = known.report_message_id
     try:
-        if target is not None and hub.edit_message_text(admin, target, text, reply_markup=markup):
-            if (known.report_chat_id, known.report_message_id) != (admin, target):
-                store.set_report_message(known.chat_id, admin, target)
+        if edit_id is not None and hub.edit_message_text(admin, edit_id, text, reply_markup=markup):
+            if (known.report_chat_id, known.report_message_id) != (admin, edit_id):
+                store.set_report_message(known.chat_id, admin, edit_id)
             return
         sent = hub.send_message(admin, text, reply_markup=markup)
     except TelegramError as exc:
@@ -437,7 +453,7 @@ def apply_default(
     """Store `known` (usable) as the default chat: the Watches without a `chat_id` follow it
     from their next cycle. `show` redraws the chat that was pressed; then the report of the chat
     it replaced is refreshed."""
-    old = numeric_chat_id(ctx.store.chat_settings().get("default_chat_id"))
+    old = ctx.store.default_chat_id()
     ctx.store.set_chat_setting("default_chat_id", known.chat_id)
     ctx.store.set_remembered(known.chat_id)
     ctx.control.chats_changed()
@@ -446,7 +462,7 @@ def apply_default(
     show(refreshed)
     previous = ctx.store.known_chat(old) if old is not None and old != known.chat_id else None
     if previous is not None and previous.report_chat_id == ctx.chat_id:
-        text, rows = render(previous, is_default=False, gone=previous.check.status in GONE)
+        text, rows = render(previous, is_default=False, gone=previous.gone)
         send_or_edit(ctx.hub, ctx.store, ctx.chat_id, previous, text, rows)
 
 
@@ -472,9 +488,8 @@ def register_callbacks(d: Dispatcher) -> None:
     """The buttons of a chat report: chatdef, chatmem, chatign (asks), chatleave, chatno."""
 
     def show(ctx: AdminContext, known: KnownChat, message_id: int | None = None) -> None:
-        default = numeric_chat_id(ctx.store.chat_settings().get("default_chat_id"))
-        text, rows = render(known, is_default=default == known.chat_id,
-                            gone=known.check.status in GONE)
+        text, rows = render(known, is_default=ctx.store.default_chat_id() == known.chat_id,
+                            gone=known.gone)
         send_or_edit(ctx.hub, ctx.store, ctx.chat_id, known, text, rows, message_id)
 
     def find(ctx: AdminContext, args: Sequence[str]) -> KnownChat | None:
@@ -484,13 +499,19 @@ def register_callbacks(d: Dispatcher) -> None:
             ctx.say("I don't know that chat any more. Add the bot to it again to get a new report.")
         return known
 
+    def not_usable(ctx: AdminContext, known: KnownChat) -> bool:
+        """True, after saying so, when the chat cannot be the default chat or remembered yet."""
+        if known.usable:
+            return False
+        ctx.answer("Not usable yet: fix what the report lists first.")
+        return True
+
     @d.callback("chatdef")
     def _default(ctx: AdminContext, args: Sequence[str]) -> None:
         known = find(ctx, args)
         if known is None:
             return
-        if not known.usable:
-            ctx.answer("Not usable yet: fix what the report lists first.")
+        if not_usable(ctx, known):
             return
         apply_default(ctx, known, lambda fresh: show(ctx, fresh, ctx.message_id))
         ctx.answer("Default chat set.")
@@ -500,8 +521,7 @@ def register_callbacks(d: Dispatcher) -> None:
         known = find(ctx, args)
         if known is None:
             return
-        if not known.usable:
-            ctx.answer("Not usable yet: fix what the report lists first.")
+        if not_usable(ctx, known):
             return
         apply_default(ctx, known, lambda fresh: show_entry(ctx, fresh, ctx.message_id))
         ctx.answer("Default chat set.")
@@ -525,8 +545,7 @@ def register_callbacks(d: Dispatcher) -> None:
         known = find(ctx, args)
         if known is None:
             return
-        if not known.usable:
-            ctx.answer("Not usable yet: fix what the report lists first.")
+        if not_usable(ctx, known):
             return
         ctx.store.set_remembered(known.chat_id)
         refreshed = ctx.store.known_chat(known.chat_id)

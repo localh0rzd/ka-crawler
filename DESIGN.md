@@ -142,7 +142,7 @@ Limits: album ≤ 10 photos, caption ≤ 1024 chars, text message ≤ 4096 chars
   (anonymous), `message_reaction` in groups and private chats. The bot must be an **admin** to
   receive them, and no webhook may be set. Every `getUpdates` call (the drain at the start of a
   cycle with timeout 0, and the forward wait) sends the same full `allowed_updates` list
-  (`message`, `message_reaction`, `message_reaction_count`), because Telegram remembers the last
+  (`message`, `message_reaction`, `message_reaction_count`, `callback_query`, `my_chat_member`), because Telegram remembers the last
   one. Un-hearting the last hearted message unwatches the listing. The flag belongs to the
   listing and survives a delete for no longer matching. Dry run polls no reactions.
   A dedicated `admin-listener` thread (not the Source cycle) long-polls `getUpdates` (2 s, under the

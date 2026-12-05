@@ -14,14 +14,14 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from tgpost import TelegramError
+from tgpost import TelegramError, chat_name
 
 from .adminchat import AdminContext, Dispatcher
-from .chatreport import ChatReporter, numeric_chat_id, pasted_chat
+from .chatreport import ChatReporter, pasted_chat
 from .hub import TelegramHub
 from .setupcode import SetupCodes
 from .source import SourceControl
-from .watchstore import WatchStore
+from .watchstore import WatchStore, numeric_chat_id
 
 log = logging.getLogger(__name__)
 
@@ -29,12 +29,6 @@ log = logging.getLogger(__name__)
 CLAIMABLE_CHATS = frozenset({"private", "group", "supergroup"})  # not "channel"
 NEUTRAL_REPLY = ("If you run this bot, the setup code is in its log. "
                  "Send /claim <code> here.")
-
-
-def _chat_name(chat: Mapping[str, Any]) -> str:
-    """How a chat is called in the log and in the move notice: its title, else its name."""
-    person = " ".join(str(chat[k]) for k in ("first_name", "last_name") if chat.get(k))
-    return str(chat.get("title") or person or chat.get("username") or chat.get("id") or "?")
 
 
 class AdminListener:
@@ -161,11 +155,11 @@ class AdminListener:
         code = self._claim_code(message)
         if code is None:
             if chat.get("type") == "private" or str(message.get("text") or "").startswith("/"):
-                self._request_access(chat_id, _chat_name(chat))
+                self._request_access(chat_id, chat_name(chat))
             else:  # talk in a group the bot happens to be in
                 log.debug("ignored a message from group %s (not a command)", chat_id)
         elif self._codes.redeem(code, chat_id):
-            self._claimed(store, chat_id, _chat_name(chat))
+            self._claimed(store, chat_id, chat_name(chat))
         else:
             log.info("a /claim from chat %s was refused (wrong or expired code)", chat_id)
 

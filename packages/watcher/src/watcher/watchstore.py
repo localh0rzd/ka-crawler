@@ -12,6 +12,7 @@ which is also what an export writes and an import reads.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -53,6 +54,21 @@ CREATE TABLE IF NOT EXISTS known_chats (
 );
 """
 
+GONE = frozenset({"left", "kicked"})  # the statuses of a bot that is no longer in a chat
+
+
+def numeric_chat_id(value: int | str | None) -> int | None:
+    """The number of a chat id as Telegram reports it in updates: a number, or a string of
+    digits as a quoted YAML value gives (`"-100123"`). A `@name` has none."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and re.fullmatch(r"-?\d+", value.strip()):
+        return int(value.strip())
+    return None
+
+
 CHAT_KEYS = ("admin_chat_id", "default_chat_id")  # the keys of `chat_settings` (ADR 0003)
 
 
@@ -75,6 +91,11 @@ class KnownChat:
     @property
     def title(self) -> str:
         return self.check.title
+
+    @property
+    def gone(self) -> bool:
+        """The bot is no longer in the chat."""
+        return self.check.status in GONE
 
 
 def _known(row: tuple[Any, ...]) -> KnownChat:
@@ -193,6 +214,10 @@ class WatchStore:
         `@name`). Not validated here: `watcher.config` parses what it reads."""
         return _read_chats(self._db)
 
+    def default_chat_id(self) -> int | None:
+        """The default chat as a number (None: not set, or a `@name`)."""
+        return numeric_chat_id(self.chat_settings().get("default_chat_id"))
+
     def set_chat_setting(self, key: str, value: int | str | None) -> None:
         """Set one of `CHAT_KEYS`; None clears it."""
         if key not in CHAT_KEYS:
@@ -257,11 +282,10 @@ class WatchStore:
                 "UPDATE known_chats SET report_chat_id = ?, report_message_id = ? "
                 "WHERE chat_id = ?", (in_chat, message_id, chat_id))
 
-    def set_remembered(self, chat_id: int, remembered: bool = True) -> None:
+    def set_remembered(self, chat_id: int) -> None:
         with self._db:
             self._db.execute(
-                "UPDATE known_chats SET remembered = ? WHERE chat_id = ?",
-                (int(remembered), chat_id))
+                "UPDATE known_chats SET remembered = 1 WHERE chat_id = ?", (chat_id,))
 
     def forget_known_chat(self, chat_id: int) -> bool:
         with self._db:

@@ -7,7 +7,7 @@ and sends no message to any chat.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -216,7 +216,7 @@ def inspect_chat(
         kind = str(chat.get("type"))
         linked = chat.get("linked_chat_id")
         can_send = (chat.get("permissions") or {}).get("can_send_messages")
-        title = _title(chat)
+        title = chat_name(chat)
     except TelegramConfigError:
         raise
     except (TelegramError, AttributeError) as exc:
@@ -245,7 +245,8 @@ def inspect_chat(
     return replace(result, problems=tuple(problems))
 
 
-def _title(chat: dict[str, Any]) -> str:
+def chat_name(chat: Mapping[str, Any]) -> str:
+    """How a chat is called: its title, else the name of the person, else its username."""
     person = " ".join(str(chat[k]) for k in ("first_name", "last_name") if chat.get(k))
     return str(chat.get("title") or person or chat.get("username") or chat.get("id") or "?")
 
@@ -259,7 +260,7 @@ def _inspect_discussion(
         group = call("getChat", chat_id=group_id)
         kind = str(group.get("type"))
         can_send = (group.get("permissions") or {}).get("can_send_messages")
-        title = _title(group)
+        title = chat_name(group)
     except TelegramConfigError:
         raise
     except (TelegramError, AttributeError) as exc:

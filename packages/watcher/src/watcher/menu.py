@@ -647,7 +647,8 @@ def _save(ctx: AdminContext, view: WatchView, new: Mapping[str, Any], label: str
     note = (f"{', '.join(fetch)} changed; seeded again silently, nothing posted for what is "
             "online now." if fetch else f"{label} {'cleared' if cleared else 'changed'}.")
     if view.name in ctx.store.paused_names(view.source):
-        note += " It is paused: Resume it for this to take effect."
+        verb = "Start" if awaits_start(ctx, view.source, view.name) else "Resume"
+        note += f" It is paused: {verb} it for this to take effect."
     return note
 
 

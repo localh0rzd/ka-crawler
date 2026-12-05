@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
+from unittest.mock import patch
 from pathlib import Path
 from typing import Any
 
 import pytest
+import tgpost.poster as poster_module
 from tgpost import AdminWarner, PostKey
 import httpx
 from tgpost.testing import TOKEN, FakeTelegram, TgRequest
@@ -45,12 +48,25 @@ class Running:
             self.error = exc
 
     def __enter__(self) -> Running:
+        # The Poster paces channel sends by TELEGRAM_MIN_GAP_S with the Orchestrator's real wait
+        # (a custom `sleep` would also change how Sources idle), so the gap is 0 while it runs.
+        self._gap = patch.object(poster_module, "TELEGRAM_MIN_GAP_S", 0.0)
+        self._gap.start()
         self.thread.start()
+        # a test starts once the Sources run: a message sent while they start would meet no live Source
+        while not self.orchestrator.ready.is_set() and self.thread.is_alive():
+            self.orchestrator.ready.wait(0.005)
         return self
 
     def __exit__(self, *exc: object) -> None:
+        if exc[0] is None:  # let the Sources take a change that was just made (their next cycle)
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline and any(
+                    r.dirty for r in list(self.orchestrator._runners.values())):  # noqa: SLF001
+                time.sleep(0.002)
         self.stop.set()
         self.thread.join(timeout=10)
+        self._gap.stop()
         assert not self.thread.is_alive()
         if exc[0] is None:
             assert self.error is None, self.error

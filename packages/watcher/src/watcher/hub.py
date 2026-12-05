@@ -75,19 +75,21 @@ class TelegramHub:
         self, chat_id: int | str, text: str, *, parse_mode: str | None = None,
         reply_markup: dict[str, Any] | None = None,
     ) -> int | None:
-        """Send one message; the id of the sent message (None when Telegram gave none)."""
+        """Send one message of the Admin chat's conversation, unpaced: the 2 s gap is for channel
+        Posts. The id of the sent message (None when Telegram gave none)."""
         with self._exclusive():
             return self._poster.send_message(
-                chat_id, text, parse_mode=parse_mode, reply_markup=reply_markup)
+                chat_id, text, parse_mode=parse_mode, reply_markup=reply_markup, paced=False)
 
     def edit_message_text(
         self, chat_id: int | str, message_id: int, text: str, *,
         reply_markup: dict[str, Any] | None = None,
     ) -> bool:
-        """Edit a message in place; False when it no longer exists (see `Poster`)."""
+        """Edit a message in place, unpaced like `send_message`; False when it no longer exists
+        (see `Poster`)."""
         with self._exclusive():
             return self._poster.edit_message_text(
-                chat_id, message_id, text, reply_markup=reply_markup)
+                chat_id, message_id, text, reply_markup=reply_markup, paced=False)
 
     def delete_message(self, chat_id: int | str, message_id: int) -> bool:
         """Delete a message, best effort (see `Poster.delete_message`)."""
@@ -112,7 +114,7 @@ class TelegramHub:
         self, chat_id: int | str, filename: str, content: bytes, caption: str | None = None
     ) -> None:
         with self._exclusive():
-            self._poster.send_document(chat_id, filename, content, caption)
+            self._poster.send_document(chat_id, filename, content, caption, paced=False)
 
     def download_file(self, file_id: str) -> bytes:
         """A file a user sent to the bot (two quick requests, with the lock held)."""

@@ -215,6 +215,11 @@ class WatchStore:
         `@name`). Not validated here: `watcher.config` parses what it reads."""
         return _read_chats(self._db)
 
+    def first_run_pending(self, source: str, name: str) -> bool:
+        """True when the Watch has never been seeded (and no silent re-seed is waiting): its first
+        run is still to come. Reads the Source's own tables of the same state file."""
+        return SOURCES[source].first_run_pending(self._db, name)
+
     def default_chat_id(self) -> int | None:
         """The default chat as a number (None: not set, or a `@name`)."""
         return numeric_chat_id(self.chat_settings().get("default_chat_id"))

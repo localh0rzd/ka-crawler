@@ -15,7 +15,7 @@ from watcher.watchstore import WatchStore
 
 from .test_admin import by_method
 from .test_live import Sources
-from .test_menu import KA, MD, card, data_of, edits, labels
+from .test_menu import KA, MD, seed, card, data_of, edits, labels
 from .test_menu_prompts import CARD_ID, deleted, press_field, prompt_id, sent, stored
 from .test_orchestrator import ADMIN, Running
 
@@ -32,6 +32,8 @@ def db(tmp_path: Path) -> Path:
     path = tmp_path / "state.db"
     with WatchStore(path) as store:
         store.import_sections({"kleinanzeigen": KA, "mydealz": MD})
+    for watch in KA["searches"]:  # they have run before: a change to what is fetched reseeds them
+        seed(path, "kleinanzeigen", watch["name"])
     return path
 
 

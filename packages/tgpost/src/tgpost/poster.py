@@ -344,11 +344,12 @@ class Poster:
 
     def send_message(
         self, chat_id: int | str, text: str, *, parse_mode: str | None = None,
-        reply_markup: dict[str, Any] | None = None,
+        reply_markup: dict[str, Any] | None = None, paced: bool = True,
     ) -> int | None:
         """One message of at most MESSAGE_LIMIT characters, optionally formatted ("HTML") and
         with an inline keyboard (`{"inline_keyboard": [[{"text": ..., "callback_data": ...}]]}`).
-        Returns the id of the message sent (None when Telegram's answer has none)."""
+        Returns the id of the message sent (None when Telegram's answer has none). `paced=False`
+        (interactive chat traffic) neither waits for the send gap nor counts for it."""
         payload: dict[str, object] = {
             "chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True},
         }
@@ -356,7 +357,7 @@ class Poster:
             payload["parse_mode"] = parse_mode
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
-        resp = self._call("sendMessage", payload=payload)
+        resp = self._call("sendMessage", payload=payload, paced=paced)
         try:
             message_id = resp.json()["result"]["message_id"]
         except (ValueError, KeyError, TypeError):
@@ -365,18 +366,19 @@ class Poster:
 
     def edit_message_text(
         self, chat_id: int | str, message_id: int, text: str, *,
-        reply_markup: dict[str, Any] | None = None,
+        reply_markup: dict[str, Any] | None = None, paced: bool = True,
     ) -> bool:
         """Replace the text (and the inline keyboard: none given removes it) of a message the
         bot sent. "Message is not modified" counts as done; False when the message no longer
-        exists (the caller may send a new one). Other failures raise TelegramError."""
+        exists (the caller may send a new one). Other failures raise TelegramError. `paced` as in
+        `send_message`."""
         payload: dict[str, object] = {
             "chat_id": chat_id, "message_id": message_id, "text": text,
             "link_preview_options": {"is_disabled": True},
             "reply_markup": reply_markup if reply_markup is not None else {"inline_keyboard": []},
         }
         try:
-            self._call("editMessageText", payload=payload)
+            self._call("editMessageText", payload=payload, paced=paced)
         except TelegramError as exc:
             description = _description(exc)
             if exc.status_code == 400 and "message is not modified" in description:
@@ -416,13 +418,15 @@ class Poster:
         self._call("leaveChat", payload={"chat_id": chat_id}, paced=False)
 
     def send_document(
-        self, chat_id: int | str, filename: str, content: bytes, caption: str | None = None
+        self, chat_id: int | str, filename: str, content: bytes, caption: str | None = None,
+        *, paced: bool = True,
     ) -> None:
         data = {"chat_id": str(chat_id)}
         if caption is not None:
             data["caption"] = caption
         self._call(
-            "sendDocument", data=data, files={"document": (filename, content, "text/plain")}
+            "sendDocument", data=data, files={"document": (filename, content, "text/plain")},
+            paced=paced,
         )
 
     def download_file(self, file_id: str, *, max_bytes: int = MAX_FILE_BYTES) -> bytes:

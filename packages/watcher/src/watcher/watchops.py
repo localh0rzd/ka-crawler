@@ -13,7 +13,6 @@ from watchconfig import ConfigError
 from .adminchat import AdminContext
 from .source import PostCurrent, Rename, Reseed
 from .sources import SOURCES, source_title
-from .state import first_run_pending
 
 
 def get_path(watch: Mapping[str, Any], path: Sequence[str]) -> Any:
@@ -50,11 +49,15 @@ def save_watch(
     ctx: AdminContext, source: str, old: Mapping[str, Any], new: Mapping[str, Any]
 ) -> list[str]:
     """Check the changed Watch like `/edit` does, store it and tell the Source; a change to one of
-    the Source's fetch keys reseeds it. Returns those keys. Raises ConfigError, saving
+    the Source's fetch keys reseeds it (unless it has never been seeded: there is nothing to reseed,
+    and its first run must stay a first run). Returns the keys it reseeded for. Raises
+    ConfigError, saving
     nothing."""
     name = old["name"]
     ctx.control.check_watch(source, {SOURCES[source].watch_key: [dict(new)]}, name)
     fetch = [k for k in SOURCES[source].fetch_keys if old.get(k) != new.get(k)]
+    if fetch and ctx.store.first_run_pending(source, name):
+        fetch = []
     ctx.store.upsert_watch(source, new)
     if fetch:
         ctx.control.changed(source, Reseed(name))
@@ -147,7 +150,7 @@ def awaits_start(ctx: AdminContext, source: str, name: str) -> bool:
     """A paused Watch whose first run is still to come: it asks to be started (posting what is
     online or silently) instead of resumed."""
     return (name in ctx.store.paused_names(source)
-            and first_run_pending(ctx.store.path, source, name))
+            and ctx.store.first_run_pending(source, name))
 
 
 def start_watch(ctx: AdminContext, source: str, watch: Mapping[str, Any], backfill: bool) -> str:

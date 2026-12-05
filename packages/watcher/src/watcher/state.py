@@ -82,12 +82,3 @@ def rename_watch_state(db_path: Path, source: str, old: str, new: str) -> None:
     finally:
         db.close()
 
-
-def first_run_pending(db_path: Path, source: str, name: str) -> bool:
-    """True when the Watch has never been seeded (and no silent re-seed is waiting): its first
-    run is still to come."""
-    db = sqlite3.connect(str(db_path), timeout=30.0)
-    try:
-        return _spec(source).first_run_pending(db, name)
-    finally:
-        db.close()

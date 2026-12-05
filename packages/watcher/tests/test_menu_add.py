@@ -221,3 +221,25 @@ def test_the_start_screen_of_a_running_watch_is_refused_with_a_toast(tg: FakeTel
                  message_id=CARD_ID)
         wait_until(lambda: bool(by_method(tg, "answerCallbackQuery")))
     assert not edits(tg)
+
+
+def test_changing_a_fetch_key_of_a_watch_that_never_ran_keeps_start_and_reseeds_nothing(
+    tg: FakeTelegram, db: Path
+):
+    pause(db, "kleinanzeigen", "bare")  # added from the Menu, not started yet
+    src = FakeSource("kleinanzeigen")
+    with running(tg, db, src):
+        wait_until(lambda: src.polls >= 1)
+        card = paused_watch_card(tg, "kleinanzeigen", "bare")
+        tg.press(ADMIN, data_of(card, "Term"), query_id="f", message_id=CARD_ID)
+        wait_until(lambda: len(sent(tg)) == 1)
+        tg.message(ADMIN, "fixie", reply_to=prompt_id(sent(tg)[0]))
+        wait_until(lambda: len(sent(tg)) == 2)
+        wait_until(lambda: bool(src.applied))
+    fresh = sent(tg)[1]
+    assert stored(db, "kleinanzeigen", "bare")["term"] == "fixie"
+    assert "▶ Start" in labels(fresh) and "Resume" not in labels(fresh)
+    assert "seeded again" not in fresh.text and "Start it for this" in fresh.text
+    assert not any(isinstance(c, Reseed) for _, changes in src.applied for c in changes)
+    with closing(KaStore(db)) as ka:
+        assert ka._db.execute("SELECT count(*) FROM ka_quiet").fetchone()[0] == 0  # noqa: SLF001

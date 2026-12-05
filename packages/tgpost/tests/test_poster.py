@@ -345,3 +345,15 @@ def test_a_file_over_the_limit_is_refused_before_it_is_fetched(poster: Poster, t
 def test_a_file_telegram_does_not_know_is_a_telegram_error(poster: Poster, tg: FakeTelegram):
     with pytest.raises(TelegramError):
         poster.download_file("nope")
+
+
+def test_unpaced_messages_edits_and_documents_neither_wait_nor_delay_posts(
+    poster: Poster, tg: FakeTelegram, clock: FakeClock
+):
+    poster.send_message(CHAT, "paced")  # starts the gap
+    poster.send_message(CHAT, "menu", paced=False)
+    poster.edit_message_text(CHAT, 1, "menu", paced=False)
+    poster.send_document(CHAT, "e.yaml", b"a: 1\n", paced=False)
+    assert clock.sleeps == []  # no send waited behind the paced one
+    poster.send_message(CHAT, "paced again")
+    assert clock.sleeps == [pytest.approx(2.0)]  # the unpaced ones did not move the gap

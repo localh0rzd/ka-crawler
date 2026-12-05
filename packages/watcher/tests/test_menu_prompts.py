@@ -103,7 +103,7 @@ def test_the_match_screen_has_regex_and_prices_and_regex_saves_without_reseeding
         tg.press(ADMIN, data_of(edits(tg)[0], "Match ▸"), message_id=CARD_ID)
         wait_until(lambda: len(edits(tg)) == 2)
         screen = edits(tg)[1]
-        assert labels(screen) == ["Regex", "Price min", "Price max", "⬅ Back"]
+        assert {"Regex", "Price min", "Price max", "⬅ Back"} <= set(labels(screen))
         tg.press(ADMIN, data_of(screen, "Regex"), message_id=CARD_ID)
         wait_until(lambda: bool(sent(tg)))
         prompt = sent(tg)[0]

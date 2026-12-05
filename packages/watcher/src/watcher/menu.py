@@ -58,7 +58,16 @@ from .adminchat import (
     watch_token,
 )
 from .chatreport import chat_label, list_chats
-from .sources import SOURCES, CardField, MultiField, ToggleField, ValueField, source_title
+from .sources import (
+    SOURCES,
+    CardField,
+    MultiField,
+    TermField,
+    TermGroup,
+    ToggleField,
+    ValueField,
+    source_title,
+)
 from .watchops import get_path, post_current, rename_watch, save_watch, set_paused, with_value
 
 VERB = "m"  # every Menu button is `m:<screen>:<args...>`
@@ -76,6 +85,11 @@ TOGGLE = "tg"  # flip an on/off field, args: source, token, field code
 MULTI = "mf"  # a multi-select screen, args: source, token, field code
 MULTI_FLIP = "mt"  # flip one option of it, args: source, token, field code, option
 MULTI_DEFAULT = "md"  # [Default] on it: clear the key
+TERMS = "tl"  # a term-list screen, args: source, token, field code
+TERM_DEL = "td"  # [❌ term] on it, args: source, token, field code, index
+TERM_CLEAR = "tc"  # [Clear all], args: source, token, field code
+TERM_ADD = "ta"  # [Add]: ask for comma-separated terms, args: source, token, field code
+TERM_GROUP = "tp"  # a TermGroup screen (Groups ▸), args: source, token, group code
 NAME = "wn"  # ask for a new name, args: source, token
 
 STALE = "This Watch no longer exists."
@@ -507,6 +521,62 @@ def _multi_screen(view: WatchView, field: MultiField, note: str = "") -> Screen:
     return Screen((f"{note}\n\n" if note else "") + text, rows)
 
 
+# ---- term lists ---------------------------------------------------------------------------------
+LABEL_MAX = 40  # a long term is shortened on its button; the full text is on the screen
+
+
+def _term_field(source: str, code: str) -> TermField:
+    spec = SOURCES[source]
+    for field in (*spec.term_fields, *(f for g in spec.term_groups for f in g.fields)):
+        if field.code == code:
+            return field
+    raise Refused("This button is no longer valid.")
+
+
+def _term_group_of(source: str, code: str) -> TermGroup:
+    for group in SOURCES[source].term_groups:
+        if group.code == code:
+            return group
+    raise Refused("This button is no longer valid.")
+
+
+def _terms_of(watch: Mapping[str, Any], field: TermField) -> list[str]:
+    value = get_path(watch, field.path)
+    return [str(term) for term in value] if isinstance(value, list) else []
+
+
+def _terms_text(watch: Mapping[str, Any], field: TermField) -> str:
+    return ", ".join(_terms_of(watch, field)) or UNSET
+
+
+def _terms_screen(view: WatchView, field: TermField, note: str = "") -> Screen:
+    terms = _terms_of(view.watch, field)
+    rows: list[list[Button]] = [
+        [(f"❌ {term if len(term) <= LABEL_MAX else term[:LABEL_MAX - 1] + '…'}",
+          watch_button(TERM_DEL, view, field.code, str(index)))]
+        for index, term in enumerate(terms)]
+    rows.append([("Add", watch_button(TERM_ADD, view, field.code)),
+                 *([("Clear all", watch_button(TERM_CLEAR, view, field.code))] if terms else [])])
+    rows.append([back_button(MATCH, view.source, view.token) if field.group == "match"
+                 else back_button(TERM_GROUP, view.source, view.token, field.group)])
+    text = (f"{field.label} of {source_title(view.source)} Watch '{view.name}'\n"
+            + (f"\n{_terms_text(view.watch, field)}" if terms else "\nNo terms.")
+            + "\n\nPress ❌ to remove a term, Add to send more.")
+    return Screen((f"{note}\n\n" if note else "") + text, rows)
+
+
+def _save_terms(ctx: AdminContext, view: WatchView, field: TermField, terms: list[str],
+                lead: str, *, cleared: bool = False) -> str:
+    """Store the list (empty removes the key and its empty blocks); the note for the screen.
+    A ConfigError (e.g. a term both included and excluded) becomes a Refused: nothing saved."""
+    new = with_value(view.watch, field.path, terms or None)
+    try:
+        note = _save(ctx, view, new, field.label, cleared=cleared)
+    except ConfigError as exc:
+        raise Refused(str(exc)) from None
+    return f"{lead} {note}" if lead and not note.endswith("nothing changed.") else note
+
+
 def _save(ctx: AdminContext, view: WatchView, new: Mapping[str, Any], label: str,
           *, cleared: bool = False) -> str:
     """Validate and store the changed Watch; the sentence for the card's note."""
@@ -616,6 +686,65 @@ def register(d: Dispatcher) -> Menu:
                      cleared=True)
         return _multi_screen(_reread(ctx, view), field, note)
 
+    @menu.watch_screen(TERMS)
+    def _terms(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        return _terms_screen(view, _term_field(view.source, args[0] if args else ""))
+
+    @menu.watch_screen(TERM_DEL)
+    def _term_del(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        field = _term_field(view.source, args[0] if args else "")
+        terms = _terms_of(view.watch, field)
+        index = int(args[1]) if len(args) > 1 and args[1].isdigit() else len(terms)
+        if index >= len(terms):  # the list changed since the screen was drawn
+            return _terms_screen(view, field, "That term is already gone.")
+        note = _save_terms(ctx, view, field, terms[:index] + terms[index + 1:],
+                           f"Removed '{terms[index]}'.")
+        return _terms_screen(_reread(ctx, view), field, note)
+
+    @menu.watch_screen(TERM_CLEAR)
+    def _term_clear(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        field = _term_field(view.source, args[0] if args else "")
+        note = _save_terms(ctx, view, field, [], "", cleared=True)
+        return _terms_screen(_reread(ctx, view), field, note)
+
+    @menu.watch_prompt(TERM_ADD)
+    def _term_add(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Ask:
+        field = _term_field(view.source, args[0] if args else "")
+        terms = _terms_of(view.watch, field)
+        text = (f"Send the terms to add to {field.label.lower()} of '{view.name}', separated by "
+                f"commas.\nNow: {', '.join(terms) if terms else UNSET}")
+
+        def apply(ctx: AdminContext, view: WatchView, reply: str) -> Done:
+            current = _terms_of(view.watch, field)
+            known = {term.casefold() for term in current}
+            added: list[str] = []
+            for term in (part.strip() for part in reply.split(",")):
+                if term and term.casefold() not in known:
+                    known.add(term.casefold())
+                    added.append(term)
+            if not any(part.strip() for part in reply.split(",")):
+                raise Refused("Send at least one term.")
+            if not added:
+                return Done(f"{field.label}: nothing new, those terms are already in the list.")
+            return Done(_save_terms(ctx, view, field, current + added,
+                                    f"Added {', '.join(f'{t!r}' for t in added)}."))
+        return Ask(text, apply)
+
+    @menu.watch_screen(TERM_GROUP)
+    def _term_group(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        group = _term_group_of(view.source, args[0] if args else "")
+        lines = [f"{f.short}: {_terms_text(view.watch, f)}" for f in group.fields]
+        return Screen(
+            f"{group.label} of {source_title(view.source)} Watch '{view.name}'\n\n"
+            + "\n".join(lines),
+            [[(f"{f.short} ▸", watch_button(TERMS, view, f.code)) for f in group.fields],
+             [back_button(CARD, view.source, view.token)]])
+
+    @menu.screen_section(MATCH, order=5)
+    def _match_terms(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
+        return [[(f"{f.short} ▸", watch_button(TERMS, view, f.code))
+                 for f in SOURCES[view.source].term_fields]]
+
     @menu.card_section(order=10)
     def _search(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
         return _value_rows(view, "search")
@@ -625,8 +754,11 @@ def register(d: Dispatcher) -> Menu:
         spec = SOURCES[view.source]
         multi = [(f"{field.label} ▸", watch_button(MULTI, view, field.code))
                  for field in spec.multi_fields if field.group == "filters"]
+        groups = [(f"{group.label} ▸", watch_button(TERM_GROUP, view, group.code))
+                  for group in spec.term_groups]
         return [[("Match ▸", watch_button(MATCH, view))], *_value_rows(view, "filters"),
-                *([multi] if multi else []), *_toggle_rows(view, "filters")]
+                *([multi] if multi else []), *([groups] if groups else []),
+                *_toggle_rows(view, "filters")]
 
     @menu.watch_prompt(VALUE)
     def _value(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Ask:

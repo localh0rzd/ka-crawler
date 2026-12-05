@@ -83,12 +83,42 @@ class MultiField:
     group: str = "filters"
 
 
+@dataclass(frozen=True)
+class TermField:
+    """A Watch field holding a list of terms, shown on a screen of its own: each term a [❌] button,
+    [Add] (comma-separated, duplicates ignored) and [Clear all]. `label` names it in full
+    ("Match all"), `short` is its button ("All ▸"). `group` is where its button is: "match" (the
+    Match screen) or the `code` of the `TermGroup` that holds it. An empty list is removed."""
+
+    code: str
+    label: str
+    short: str
+    path: tuple[str, ...]
+    group: str
+
+
+@dataclass(frozen=True)
+class TermGroup:
+    """Several `TermField`s behind one `<label> ▸` button of the card (group "filters"), e.g.
+    mydealz Groups with an Include and an Exclude list."""
+
+    code: str
+    label: str
+    fields: tuple[TermField, ...]
+
+
 _BACKFILL = ToggleField("bf", "Backfill", ("backfill",), "delivery")
 
 _MATCH_VALUES = (
     ValueField("rx", "Regex", ("match", "regex"), "text", "match"),
     ValueField("pmin", "Price min", ("match", "price", "min"), "number", "match"),
     ValueField("pmax", "Price max", ("match", "price", "max"), "number", "match"),
+)
+
+_MATCH_TERMS = (
+    TermField("ma", "Match all", "All", ("match", "all"), "match"),
+    TermField("my", "Match any", "Any", ("match", "any"), "match"),
+    TermField("mn", "Match none", "None", ("match", "none"), "match"),
 )
 
 _MATCH_FIELDS = (
@@ -134,6 +164,8 @@ class SourceSpec:
     value_fields: tuple[ValueField, ...]  # the single values typed in reply to a prompt
     toggle_fields: tuple[ToggleField, ...]  # the on/off fields
     multi_fields: tuple[MultiField, ...]  # the multi-select fields
+    term_fields: tuple[TermField, ...]  # the term lists on the Match screen
+    term_groups: tuple[TermGroup, ...]  # the term lists behind a `<label> ▸` button of the card
     watch_key: str  # the key of the Source's section that holds its Watches
     # the keys of a Watch that decide what the Source reads from the site: a change re-seeds
     # the Watch
@@ -238,7 +270,7 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
                       *_MATCH_VALUES),
         toggle_fields=(ToggleField("po", "Private only", ("private_only",), "filters"),
                        _BACKFILL),
-        multi_fields=(),
+        multi_fields=(), term_fields=_MATCH_TERMS, term_groups=(),
         parse=_parse_kleinanzeigen, build=_build_kleinanzeigen,
         forget=_forget_kleinanzeigen, rename=_rename_kleinanzeigen,
         reseed=_reseed_kleinanzeigen,
@@ -254,6 +286,15 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         multi_fields=(MultiField("ty", "Types", ("types",),
                                  (("deal", "Deal"), ("voucher", "Voucher"),
                                   ("discussion", "Discussion")), ("deal", "voucher")),),
+        term_fields=_MATCH_TERMS,
+        term_groups=(
+            TermGroup("gr", "Groups", (
+                TermField("gi", "Groups include", "Include", ("groups", "include"), "gr"),
+                TermField("ge", "Groups exclude", "Exclude", ("groups", "exclude"), "gr"))),
+            TermGroup("me", "Merchants", (
+                TermField("mi", "Merchants include", "Include", ("merchants", "include"), "me"),
+                TermField("mx", "Merchants exclude", "Exclude", ("merchants", "exclude"), "me"))),
+        ),
         card_fields=_MYDEALZ_FIELDS, watch_key="watches", fetch_keys=(),
         parse=_parse_mydealz, build=_build_mydealz,
         forget=_forget_mydealz, rename=_rename_mydealz, reseed=_reseed_mydealz,

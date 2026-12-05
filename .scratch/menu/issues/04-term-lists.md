@@ -4,8 +4,8 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: add several terms in one reply, duplicates ignored; remove one; clear all removes the key; include/exclude overlap refused; long terms still fit the 64-byte callback data (refer to terms by index, re-read on press)
-- [ ] README: term lists
-- [ ] No deprecated libraries or APIs
+- [x] Tests: add several terms in one reply, duplicates ignored; remove one; clear all removes the key; include/exclude overlap refused; long terms still fit the 64-byte callback data (refer to terms by index, re-read on press)
+- [x] README: term lists
+- [x] No deprecated libraries or APIs

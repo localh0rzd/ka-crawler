@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from dataclasses import replace
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,8 @@ DAY = 86400.0
 ADMIN = 99
 EXPIRED = "❌ Abgelaufen"
 GONE = "❌ Gelöscht"
-REACTIVATED = "✅ Wieder aktiv"
+AVAILABLE_AGAIN = "✅ wieder verfügbar"
+GONE_NOTICE = "❌ Nicht mehr verfügbar"
 
 
 class Wall:
@@ -101,9 +103,10 @@ def test_a_changed_title_and_price_edit_the_caption_in_place(
     n = len(tg.sent)
     site.threads[0].update(title="Neuer Titel", price=9.99)
     report = recheck(site, store, poster, cfg, wall)
-    [edit] = after(tg, n)
+    edit, notice = after(tg, n)
     assert edit.method == "editMessageCaption"
     assert caption(edit).startswith("Neuer Titel\n9,99 €") and report.checked == 1
+    assert body(notice)["text"] == "Neuer Titel\n💶 19,99 € → 9,99 €"  # the price is told
     assert len(site.thread_requests) == 1
 
 
@@ -238,7 +241,7 @@ def test_make_rechecks_due_has_a_recently_checked_thread_rechecked_but_not_a_sto
     post_threads(site, store, poster, cfg, 1, 2)
     recheck(site, store, poster, cfg, wall)
     assert len(site.thread_requests) == 2
-    store.stop_rechecking("all", "2")
+    store.stop_rechecking("2")
     recheck(site, store, poster, cfg, wall)
     assert len(site.thread_requests) == 2  # not due yet
     store.make_rechecks_due()  # a service start
@@ -335,11 +338,12 @@ def test_an_expired_thread_gets_the_prefix_and_is_still_rechecked(
     n = len(tg.sent)
     site.threads[0]["isExpired"] = True
     recheck(site, store, poster, cfg, wall)
-    [edit] = after(tg, n)
+    edit, notice = after(tg, n)
     assert caption(edit).startswith(f"{EXPIRED}\nEin Deal\n")
+    assert body(notice)["text"] == f"Ein Deal\n{EXPIRED}"
     wall.advance(HOUR)
     recheck(site, store, poster, cfg, wall)
-    assert len(site.thread_requests) == 2 and len(after(tg, n)) == 1  # checked, nothing new
+    assert len(site.thread_requests) == 2 and len(after(tg, n)) == 2  # checked, nothing new
 
 
 def test_the_expired_prefix_goes_on_a_text_only_post_too(
@@ -350,7 +354,7 @@ def test_the_expired_prefix_goes_on_a_text_only_post_too(
     n = len(tg.sent)
     site.threads[0]["isExpired"] = True
     recheck(site, store, poster, cfg, wall)
-    [edit] = after(tg, n)
+    edit, _notice = after(tg, n)
     assert edit.method == "editMessageText" and body(edit)["text"].startswith(f"{EXPIRED}\n")
 
 
@@ -386,7 +390,7 @@ def test_a_reactivated_thread_loses_the_prefix_and_gets_a_reply_to_its_post(
     recheck(site, store, poster, cfg, wall)
     edit, reply = after(tg, n)
     assert edit.method == "editMessageCaption" and EXPIRED not in caption(edit)
-    assert reply.method == "sendMessage" and body(reply)["text"] == REACTIVATED
+    assert reply.method == "sendMessage" and body(reply)["text"] == f"Ein Deal\n{AVAILABLE_AGAIN}"
     first = poster.store.messages(post_key("all", "1"))[0]
     assert body(reply)["reply_parameters"] == {"message_id": first.message_id}
     wall.advance(HOUR)
@@ -422,7 +426,7 @@ def test_a_failed_reactivation_reply_is_retried_at_the_next_recheck(
     n = len(tg.sent)
     wall.advance(HOUR)
     recheck(site, store, poster, cfg, wall)
-    assert [body(r).get("text") for r in after(tg, n)] == [REACTIVATED]
+    assert [body(r).get("text") for r in after(tg, n)] == [f"Ein Deal\n{AVAILABLE_AGAIN}"]
 
 
 def test_a_thread_expired_for_the_watch_period_is_no_longer_rechecked_and_keeps_its_prefix(
@@ -441,7 +445,10 @@ def test_a_thread_expired_for_the_watch_period_is_no_longer_rechecked_and_keeps_
     wall.advance(10 * DAY)
     recheck(site, store, poster, cfg, wall)
     assert len(site.thread_requests) == requests + 1  # stopped
-    assert after(tg, n) == []  # the prefix stays, untouched
+    [notice] = after(tg, n)  # gone: told once, the prefix stays, untouched
+    assert body(notice)["text"] == f"Ein Deal\n{GONE_NOTICE}"
+    assert poster.store.messages(post_key("all", "1")) == []  # no longer tracked
+    assert store.due_rechecks(wall.now + 99 * DAY, HOUR, 10) == []  # following ended
 
 
 def test_expired_watch_days_come_from_the_config(
@@ -467,12 +474,13 @@ def test_a_deleted_thread_is_marked_and_no_longer_rechecked(
     n = len(tg.sent)
     site.deleted.add("1")
     recheck(site, store, poster, cfg, wall)
-    [edit] = after(tg, n)
+    notice, edit = after(tg, n)
+    assert body(notice)["text"] == f"Ein Deal\n{GONE_NOTICE}"
     assert edit.method == "editMessageCaption" and caption(edit).startswith(f"{GONE}\nEin Deal")
     assert poster.store.messages(post_key("all", "1")) == []  # no longer tracked
     wall.advance(HOUR)
     recheck(site, store, poster, cfg, wall)
-    assert len(site.thread_requests) == 1 and len(after(tg, n)) == 1
+    assert len(site.thread_requests) == 1 and len(after(tg, n)) == 2
 
 
 def test_the_real_answer_for_a_deleted_thread_marks_the_post(
@@ -485,7 +493,8 @@ def test_the_real_answer_for_a_deleted_thread_marks_the_post(
     n = len(tg.sent)
     site.thread_status, site.thread_body = 410, fixture_text("thread_deleted.html")
     report = recheck(site, store, poster, cfg, wall)
-    assert caption(after(tg, n)[0]).startswith(GONE) and report.errors == []
+    edit = next(r for r in after(tg, n) if r.method == "editMessageCaption")
+    assert caption(edit).startswith(GONE) and report.errors == []
 
 
 def test_a_deleted_thread_that_was_expired_swaps_the_marker(
@@ -499,7 +508,7 @@ def test_a_deleted_thread_that_was_expired_swaps_the_marker(
     site.deleted.add("1")
     wall.advance(HOUR)
     recheck(site, store, poster, cfg, wall)
-    [edit] = after(tg, n)
+    _notice, edit = after(tg, n)
     assert caption(edit).startswith(f"{GONE}\nEin Deal") and EXPIRED not in caption(edit)
 
 
@@ -632,11 +641,11 @@ def test_the_recheck_schedule_survives_a_restart(
     site: FakeMydealz, tmp_path: Path, poster: Poster, wall: Wall
 ):
     cfg = config()
-    first = Store(tmp_path / "s.db")
+    first = Store(tmp_path / "state.db")
     post_threads(site, first, poster, cfg, 1)
     recheck(site, first, poster, cfg, wall)
     first.close()
-    recheck(site, Store(tmp_path / "s.db"), poster, cfg, wall)
+    recheck(site, Store(tmp_path / "state.db"), poster, cfg, wall)
     assert len(site.thread_requests) == 1
 
 
@@ -675,17 +684,14 @@ def test_the_fake_site_answers_410_for_a_thread_page_without_a_slug(site: FakeMy
     assert site.client.get("https://www.mydealz.de/deals/-1").status_code == 410
 
 
-def test_the_hearted_threads_of_a_skipped_watch_are_neither_checked_nor_stopped(
+def test_the_hearted_threads_of_a_paused_watch_are_still_checked_and_edited(
     site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram, wall: Wall
 ):
-    """A paused Watch is not in the config; its Hearted Threads wait for the resume."""
+    """A paused Watch is not in the config; its Hearted Threads are followed all the same."""
     cfg = config()
     post_threads(site, store, poster, cfg, 1)
     n = len(tg.sent)
     site.threads[0].update(title="Neuer Titel")
-    paused = run_recheck(cfg, store, site.client, poster=poster, now=wall,
-                         sleep=FakeClock().sleep, skip={"all"})
-    assert paused.checked == 0 and site.thread_requests == [] and len(tg.sent) == n
-    assert store.due_rechecks(wall(), HOUR, 10, exclude=()) != []  # still hearted, not stopped
-    resumed = recheck(site, store, poster, cfg, wall)  # resumed: the next pass edits it
-    assert resumed.checked == 1 and after(tg, n)[0].method == "editMessageCaption"
+    paused = recheck(site, store, poster, replace(cfg, watches=()), wall)
+    assert paused.checked == 1 and len(site.thread_requests) == 1
+    assert after(tg, n)[0].method == "editMessageCaption"

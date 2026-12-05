@@ -6,11 +6,24 @@ from __future__ import annotations
 import logging
 import random
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 import httpx
-from tgpost import AdminWarner, PostCurrentProgress, PostSender, TelegramError
+from tgpost import (
+    AVAILABLE_AGAIN,
+    EXPIRED,
+    GONE,
+    AdminWarner,
+    HeartedCopies,
+    PostCurrentProgress,
+    PostKey,
+    PostSender,
+    TelegramError,
+    change_notice,
+    is_copy_watch,
+    price_change,
+)
 
 from .client import ALLES_URL, HOT_URL, FetchError, MdClient, alles_page_url
 from .config import Config, Watch
@@ -20,10 +33,12 @@ from .models import Thread, thread_page_url
 from .posting import (
     GONE_PREFIX,
     EXPIRED_MARKER,
-    REACTIVATED_TEXT,
+    NO_PRICE,
+    SOURCE,
     SURPLUS_TEXT,
     build_post,
     post_key,
+    price_text,
 )
 from .store import Store
 
@@ -500,48 +515,77 @@ def run_recheck(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     rng: random.Random | None = None,
-    skip: Collection[str] = (),
     should_stop: Callable[[], bool] = lambda: False,
+    hearted_chat: Callable[[], int | None] = lambda: None,
 ) -> RecheckReport:
     """Re-check the Hearted Threads that are due and bring their Posts up to date.
 
-    A Hearted Thread is read from its Thread page once per `config.recheck_interval` (`now` is
-    the wall clock; the schedule is in `store`), at most `RECHECK_LIMIT` per call, the longest
-    waiting first, each after a polite 2-5 s pause. Its Post is edited in place when title,
-    price, temperature, voucher code, image or description changed (what is unchanged costs no
-    Telegram call). It is never deleted for no longer matching its Watch.
+    Hearted belongs to the Thread, not to one Watch's Post: a Thread is read from its Thread
+    page once per `config.recheck_interval` however many Watches posted it (`now` is the wall
+    clock; the schedule is in `store`), at most `RECHECK_LIMIT` per call, the longest waiting
+    first, each after a polite 2-5 s pause, and then every Post of it is edited in place when
+    title, price, temperature, voucher code, image or description changed (what is unchanged
+    costs no Telegram call). A Post is never deleted for no longer matching its Watch.
 
-    - Expired: the caption starts with `EXPIRED_MARKER`; it is still re-checked, until it has
-      been Expired for `config.expired_watch_days`; then it is left alone (the marker stays).
-    - Active again: the marker goes and `REACTIVATED_TEXT` is sent as a reply to the Post.
-    - Deleted (HTTP 410): the caption starts with `GONE_PREFIX`, the Post is no longer tracked
-      and the Thread no longer re-checked.
+    - Expired: the caption starts with `EXPIRED_MARKER` and a Change notice tells it; it is
+      still re-checked, until it has been Expired for `config.expired_watch_days`: then it
+      counts as gone (the marker stays, a Change notice tells it, the Post is no longer tracked
+      and the Thread no longer re-checked).
+    - Active again: the marker goes and a Change notice tells it.
+    - Price changed (either direction): a Change notice tells it. Temperature, title, voucher
+      code, image and description changes are only edited in.
+    - Deleted (HTTP 410): the caption starts with `GONE_PREFIX`, a Change notice tells it, the
+      Post is no longer tracked and the Thread no longer re-checked.
+
+    One Change notice per re-check of a Thread lists every change that matters; it replies to
+    the first of the Thread's Posts. What the Posts last showed (price, Expired since) is kept
+    in the state file, so the first re-check after a restart tells nothing it told before.
 
     A block stops the pass, backs off (`report.retry_after`) and warns the admin chat like a
-    block on a list page; the Thread stays due. Threads of the Watches in `skip` (paused ones) are
-    left alone, neither checked nor stopped. Any other failure (fetch, Telegram, a Thread
+    block on a list page; the Thread stays due. A Hearted Thread is followed whatever happens to
+    its Watches: the Posts of a paused or removed Watch are edited too (in the chat of their
+    Message map). Any other failure (fetch, Telegram, a Thread
     page that does not read) is reported and the Thread waits for its next interval, so one
     broken Thread never starves the rest. `should_stop` is checked before each Thread. Never
-    raises for those."""
+    raises for those.
+
+    With a Hearted chat (`hearted_chat()`, read at the start of the pass) the Thread's Hearted
+    copy is sent (and brought up to date) there first: from then on only the copy is edited, the
+    Change notice replies to it (in the channel) and a Thread that is gone marks it. The Posts of
+    the Watches get no edit once a copy exists."""
     report = RecheckReport()
     if poster is None:
         return report
     state = state if state is not None else MdState()
     warner = AdminWarner(poster, config.admin_chat_id, clock, state.last_warning)
     client = MdClient(http, sleep, rng)
+    chat = hearted_chat()
+    copies = HeartedCopies(store.posts, poster, SOURCE) if chat is not None else None
+    if copies is not None and chat is not None:
+        copies.end_stopped(chat)  # following stopped (💔, un-hearted): the copies go
     start = now()
-    store.stop_long_expired(start - config.expired_watch_days * 86400.0)
-    _warn_overdue(store, state, clock(), start, config.recheck_interval, skip)
-    for watch_name, thread_id, expired_since in store.due_rechecks(
-        start, config.recheck_interval, RECHECK_LIMIT, exclude=skip
-    ):
+    for thread_id, _ in store.long_expired(start - config.expired_watch_days * 86400.0):
         if should_stop():
             break
-        watch = next((w for w in config.watches if w.name == watch_name), None)
-        if watch is None:  # the Watch left the config: its Posts have no chat to be edited in
-            store.stop_rechecking(watch_name, thread_id)
-            log.warning("watch %s is no longer configured; Thread %s is not re-checked",
-                        watch_name, thread_id)
+        posts = store.posts.posts_of_item(SOURCE, thread_id)
+        _recheck_gone(config, store, poster, posts, thread_id, report, now(), expired=True,
+                      copies=copies, hearted_chat=chat)
+    _warn_overdue(store, state, clock(), start, config.recheck_interval)
+    due = store.due_rechecks(start, config.recheck_interval, RECHECK_LIMIT)
+    if copies is not None and chat is not None:
+        # a Thread whose Hearted copy is still to be sent (the Hearted chat was set or changed
+        # while it was Hearted, or the copy was begun before a restart) is read now, whatever
+        # its schedule: the whole backlog in one pass, each Thread paced like any other
+        listed = {thread_id for thread_id, _ in due}
+        due += [(thread_id, since) for thread_id, since in store.followed_threads()
+                if thread_id not in listed and copies.pending(thread_id, chat)]
+    for thread_id, expired_since in due:
+        if should_stop():
+            break
+        posts = store.posts.posts_of_item(SOURCE, thread_id)
+        if not posts and not (  # nothing of it is in the Message map, and no copy to keep up
+                copies is not None and chat is not None and copies.exists(thread_id, chat)):
+            store.mark_checked(thread_id, now())
             continue
         slug = store.stored_slug(thread_id)
         url = thread_page_url(thread_id, slug)
@@ -549,7 +593,7 @@ def run_recheck(
             page = client.get_thread_page(thread_id, slug)
         except FetchError as exc:
             _report_error(report, str(exc))
-            store.mark_checked(watch_name, thread_id, now())
+            store.mark_checked(thread_id, now())
             continue
         check = classify_thread_page(page.status, page.text)
         if check.verdict is not Verdict.BLOCKED:
@@ -560,11 +604,13 @@ def run_recheck(
             break
         state.recheck_failures = 0
         if check.verdict is Verdict.GONE:
-            _recheck_gone(store, poster, watch_name, thread_id, report, now())
+            _recheck_gone(config, store, poster, posts, thread_id, report, now(),
+                          copies=copies, hearted_chat=chat)
             continue
         if check.verdict is Verdict.OK and check.thread is not None:
-            _recheck_update(watch.chat_id, store, poster, watch_name, check.thread,
-                            check.description, expired_since, report, now())
+            _recheck_update(_chats_of(config, store, posts), store, poster,
+                            posts, check.thread, check.description, expired_since, report, now(),
+                            copies=copies, hearted_chat=chat)
             continue
         if check.verdict is Verdict.OK or check.verdict is Verdict.LAYOUT:
             _report_error(report, f"layout change: Thread page without Thread data at {url}")
@@ -575,18 +621,17 @@ def run_recheck(
             )
         else:
             _report_error(report, f"{check.reason} from {url}")
-        store.mark_checked(watch_name, thread_id, now())
+        store.mark_checked(thread_id, now())
     log.info(report.line())
     return report
 
 
 def _warn_overdue(
     store: Store, state: MdState, clock_now: float, now: float, interval: float,
-    skip: Collection[str] = (),
 ) -> None:
     """Log (at most hourly) that Hearted Threads wait longer than one `interval` beyond their
     due time: more of them than `RECHECK_LIMIT` per cycle can serve."""
-    overdue = store.overdue_rechecks(now, interval, exclude=skip)
+    overdue = store.overdue_rechecks(now, interval)
     last = state.last_warning.get(OVERDUE_WARNING)
     if not overdue or (last is not None and clock_now - last < OVERDUE_WARNING_EVERY):
         return
@@ -596,37 +641,211 @@ def _warn_overdue(
                 "cycle can serve", overdue, interval, RECHECK_LIMIT)
 
 
-def _recheck_gone(
-    store: Store, poster: PostSender, watch_name: str, thread_id: str, report: RecheckReport,
-    now: float,
-) -> None:
+def _chats_of(config: Config, store: Store, posts: Sequence[PostKey]) -> dict[str, int | str]:
+    """The chat each Post is edited in: its Watch's configured chat, or (a paused or removed
+    Watch) the chat its messages were sent to, from the Message map."""
+    configured = {w.name: w.chat_id for w in config.watches}
+    chats: dict[str, int | str] = {}
+    for key in posts:
+        chat = configured.get(key.watch)
+        if chat is None:
+            chat = store.posts.chat_of(key)
+        if chat is not None:
+            chats[key.watch] = chat
+    return chats
+
+
+def _notify(
+    poster: PostSender, key: PostKey, chat: int | str, title: str, changes: Sequence[str],
+    report: RecheckReport, copies: HeartedCopies | None = None,
+) -> bool:
+    """Send a Change notice: a reply to the Post `key` in `chat` (the one place that decides
+    where notices go; a Hearted copy gets it in the channel itself, not in the comments). False when Telegram refused: the change is not recorded as told, so the
+    next re-check finds it again."""
     try:
-        poster.mark_gone(post_key(watch_name, thread_id), GONE_PREFIX, EXPIRED_MARKER + "\n")
+        poster.reply_to_post(
+            key, chat, change_notice(title, changes), in_channel=is_copy_watch(key.watch))
     except TelegramError as exc:
         report.errors.append(f"telegram: {exc}")
-        log.error("watch %s: marking %s as deleted failed: %s", watch_name, thread_id, exc)
-        store.mark_checked(watch_name, thread_id, now)
+        log.error("watch %s: sending the change notice of %s failed: %s",
+                  key.watch, key.item_id, exc)
+        if copies is not None and is_copy_watch(key.watch) and isinstance(chat, int):
+            copies.lost(key.item_id, chat, exc)  # deleted by hand: the next heart makes a new copy
+        return False
+    return True
+
+
+def _tell_gone(
+    store: Store, poster: PostSender, key: PostKey, chat: int | str, title: str, thread_id: str,
+    report: RecheckReport, copies: HeartedCopies | None = None,
+) -> bool:
+    """The Change notice that the Thread is gone, once: it is remembered in the state file as
+    soon as it is sent, so a marking that fails afterwards (or a crash) does not make it repeat.
+    False when Telegram refused it: the next re-check tries again."""
+    if store.gone_told(thread_id):
+        return True
+    if not _notify(poster, key, chat, title, [GONE], report, copies):
+        return False
+    store.set_gone_told(thread_id)
+    return True
+
+
+def _recheck_gone(
+    config: Config, store: Store, poster: PostSender, posts: Sequence[PostKey], thread_id: str,
+    report: RecheckReport, now: float, *, expired: bool = False,
+    copies: HeartedCopies | None = None, hearted_chat: int | None = None,
+) -> None:
+    """The Thread is gone (deleted, or `expired` for longer than `expired_watch_days`): a
+    Change notice (told once), every Post marked, and the Thread is no longer re-checked. If the
+    notice or a marking fails the Thread is retried at its next interval (the Posts already
+    marked have no messages mapped any more; the notice is not sent again once it went out)."""
+    title = store.stored_title(thread_id) or f"mydealz {thread_id}"
+    copy = copies.target(thread_id, hearted_chat) if copies and hearted_chat is not None else None
+    if copy is not None:
+        assert hearted_chat is not None
+        assert copies is not None
+        _recheck_gone_copy(store, poster, posts, copy, hearted_chat, title, thread_id, report,
+                           now, expired, copies)
         return
-    store.stop_rechecking(watch_name, thread_id)
-    log.info("watch %s: Thread %s was deleted; no longer re-checked", watch_name, thread_id)
+    chats = _chats_of(config, store, posts)
+    target = next((k for k in posts if k.watch in chats), None)
+    failed = False
+    if target is not None:
+        failed = not _tell_gone(store, poster, target, chats[target.watch], title, thread_id,
+                                report)
+    for key in posts:
+        if failed and key is target:
+            continue  # the notice replies to this Post: it stays until the notice is out
+        try:
+            if expired:
+                poster.mark_gone(key, EXPIRED_MARKER + "\n")
+            else:
+                poster.mark_gone(key, GONE_PREFIX, EXPIRED_MARKER + "\n")
+        except TelegramError as exc:
+            report.errors.append(f"telegram: {exc}")
+            log.error("watch %s: marking %s as gone failed: %s", key.watch, thread_id, exc)
+            failed = True
+    if not failed and copies is not None and hearted_chat is not None:
+        failed = not _end_leftover_copy(store, copies, hearted_chat, thread_id, report)
+    if failed:
+        store.mark_checked(thread_id, now)
+        return
+    store.stop_rechecking(thread_id)
+    log.info("Thread %s is gone (%s); no longer re-checked", thread_id,
+             "expired too long" if expired else "deleted")
+
+
+def _end_leftover_copy(
+    store: Store, copies: HeartedCopies, chat: int, thread_id: str, report: RecheckReport,
+) -> bool:
+    """A gone Thread may still have a copy record that is not a copy to tell and mark: one
+    begun but not sent in full (what was sent of it is deleted), or one marked just before a
+    crash (nothing left to do but forget it). False when Telegram refused the deletion: the
+    next re-check tries again."""
+    if store.posts.copy(SOURCE, thread_id, chat) is None:
+        return True
+    try:
+        copies.end(thread_id, chat)
+    except TelegramError as exc:
+        report.errors.append(f"telegram: {exc}")
+        log.error("ending the Hearted copy of %s failed: %s", thread_id, exc)
+        return False
+    return True
+
+
+def _recheck_gone_copy(
+    store: Store, poster: PostSender, posts: Sequence[PostKey], copy: PostKey, chat: int,
+    title: str, thread_id: str, report: RecheckReport, now: float, expired: bool,
+    copies: HeartedCopies,
+) -> None:
+    """A Thread with a Hearted copy is gone: the Change notice replies to the copy, which is
+    marked "Nicht mehr verfügbar" (a Thread deleted or Expired too long alike; it stays in the
+    Hearted chat); the Posts of the Watches are only dropped from the map, they are not edited
+    any more."""
+    try:
+        if not _tell_gone(store, poster, copy, chat, title, thread_id, report, copies):
+            store.mark_checked(thread_id, now)
+            return
+        poster.mark_gone(copy, GONE + "\n", EXPIRED_MARKER + "\n")
+    except TelegramError as exc:
+        report.errors.append(f"telegram: {exc}")
+        log.error("marking the Hearted copy of %s as gone failed: %s", thread_id, exc)
+        store.mark_checked(thread_id, now)
+        return
+    copies.finish(thread_id, chat)  # it stays in the chat, marked; following ends
+    for key in posts:
+        store.posts.delete_messages(key)
+    store.stop_rechecking(thread_id)
+    log.info("Thread %s is gone (%s); no longer re-checked", thread_id,
+             "expired too long" if expired else "deleted")
 
 
 def _recheck_update(
-    chat_id: int | str, store: Store, poster: PostSender, watch_name: str, thread: Thread,
-    description: str, expired_since: float | None, report: RecheckReport, now: float,
+    chats: Mapping[str, int | str], store: Store, poster: PostSender, posts: Sequence[PostKey],
+    thread: Thread, description: str, expired_since: float | None, report: RecheckReport,
+    now: float, *, copies: HeartedCopies | None = None, hearted_chat: int | None = None,
 ) -> None:
-    key = post_key(watch_name, thread.thread_id)
+    """Edit every Post of the Thread (`chats`: each Post's Watch's chat). A Post that fails is
+    retried at the next interval, the others are done. Then one Change notice for a price
+    change or the Thread becoming Expired or active again."""
     if thread.group_name is None:  # the page named no default group: keep the list page's
         name, url_name = store.stored_group(thread.thread_id)
         thread = replace(thread, group_name=name, group_url_name=url_name)
-    try:
-        poster.update_post(key, chat_id, build_post(thread, description), SURPLUS_TEXT)
-        if thread.is_expired and expired_since is None:
-            store.set_expired_since(watch_name, thread.thread_id, now)
-        elif not thread.is_expired and expired_since is not None:
-            poster.reply_to_post(key, chat_id, REACTIVATED_TEXT)
-            store.set_expired_since(watch_name, thread.thread_id, None)
-    except TelegramError as exc:
-        report.errors.append(f"telegram: {exc}")
-        log.error("watch %s: updating %s failed: %s", watch_name, thread.thread_id, exc)
-    store.mark_checked(watch_name, thread.thread_id, now)
+    post = build_post(thread, description)
+    copy: PostKey | None = None
+    if copies is not None and hearted_chat is not None:
+        try:
+            copy = copies.sync(thread.thread_id, hearted_chat, post, SURPLUS_TEXT)
+        except TelegramError as exc:  # sent or edited at the next re-check
+            report.errors.append(f"telegram: {exc}")
+            log.error("copying %s into the Hearted chat failed: %s", thread.thread_id, exc)
+        if copy is None and copies.exists(thread.thread_id, hearted_chat):
+            store.mark_checked(thread.thread_id, now)  # the copy comes first: try again later
+            return
+        if copy is not None:
+            posts = []  # the copy is the Post that is edited, the Watches' Posts are left alone
+    for key in posts:
+        chat = chats.get(key.watch)
+        if chat is None:  # no message of it is mapped any more: nothing to edit
+            continue
+        try:
+            poster.update_post(key, chat, post, SURPLUS_TEXT)
+        except TelegramError as exc:
+            report.errors.append(f"telegram: {exc}")
+            log.error("watch %s: updating %s failed: %s", key.watch, thread.thread_id, exc)
+    price = price_text(thread.price)
+    changes = _changes(store.notice_price(thread.thread_id), price, expired_since, thread)
+    target = next((k for k in posts if k.watch in chats), None)
+    notify_to: tuple[PostKey, int | str] | None = None
+    if copy is not None:
+        assert hearted_chat is not None
+        notify_to = (copy, hearted_chat)
+    elif target is not None:
+        notify_to = (target, chats[target.watch])
+    if changes and notify_to is not None and not _notify(
+        poster, notify_to[0], notify_to[1], thread.title, changes, report, copies
+    ):
+        store.mark_checked(thread.thread_id, now)  # told again at the next re-check
+        return
+    store.set_notice_price(thread.thread_id, price)
+    if thread.is_expired and expired_since is None:
+        store.set_expired_since(thread.thread_id, now)
+    elif not thread.is_expired and expired_since is not None:
+        store.set_expired_since(thread.thread_id, None)
+    store.mark_checked(thread.thread_id, now)
+
+
+def _changes(
+    shown_price: str | None, price: str, expired_since: float | None, thread: Thread
+) -> list[str]:
+    """The changes that matter since the Posts last showed `shown_price` and `expired_since`
+    (None: not recorded yet, so no price change is known): the price, either direction, and
+    Expired turning on or off. Temperature and the rest are only edited in."""
+    changes = []
+    if shown_price is not None and shown_price != price:
+        changes.append(price_change(shown_price or NO_PRICE, price or NO_PRICE))
+    if thread.is_expired and expired_since is None:
+        changes.append(EXPIRED)
+    elif not thread.is_expired and expired_since is not None:
+        changes.append(AVAILABLE_AGAIN)
+    return changes

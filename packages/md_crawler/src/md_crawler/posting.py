@@ -11,7 +11,7 @@ from .parser import image_url
 SOURCE = "mydealz"  # the Source name in the Post key; a Watch's name is its watch name
 EXPIRED_MARKER = "❌ Abgelaufen"  # on its own line in front of the caption of an Expired Thread
 GONE_PREFIX = "❌ Gelöscht\n"  # in front of the caption of a deleted Thread
-REACTIVATED_TEXT = "✅ Wieder aktiv"  # the reply to the Post of a Thread that is active again
+NO_PRICE = "kein Preis"  # a price that a Change notice names when the Thread has none
 SURPLUS_TEXT = "–"  # shown by a description chunk that cannot be deleted
 
 
@@ -23,13 +23,17 @@ def _euro(amount: float) -> str:
     return f"{amount:,.2f}".replace(",", " ").replace(".", ",").replace(" ", ".") + " €"
 
 
+def price_text(price: float | None) -> str:
+    """The price alone, as a Change notice shows it ("" for a Thread without one)."""
+    if price is None:
+        return ""
+    return "Gratis" if price == 0 else _euro(price)
+
+
 def price_line(thread: Thread) -> str | None:
     if thread.price is None:
         return None
-    if thread.price == 0:
-        line = "Gratis"
-    else:
-        line = _euro(thread.price)
+    line = price_text(thread.price)
     extras = []
     if thread.next_best_price is not None:
         extras.append(f"vorher {_euro(thread.next_best_price)}")

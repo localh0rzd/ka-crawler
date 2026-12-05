@@ -8,7 +8,10 @@ from typing import Any
 import httpx
 import pytest
 
-from tgpost import ChatLookupError, Post, PostKey, Poster, PostStore, SendProgress, TelegramError
+from tgpost import (
+    RESERVED, ChatLookupError, Post, PostKey, Poster, PostStore, SendProgress, TelegramError,
+    change_notice, price_change,
+)
 from tgpost.testing import FakeClock, FakeTelegram
 
 from .conftest import SOURCE
@@ -260,6 +263,24 @@ def test_reply_to_post_in_comments_mode_goes_into_the_comment_thread(
     assert body(last)["reply_parameters"] == {"message_id": tg.forwards[(CHANNEL, first.message_id)]}
 
 
+def test_reply_to_post_in_channel_replies_to_the_channel_post_in_comments_mode(
+    poster: Poster, tg: FakeTelegram, store: PostStore
+):
+    tg.add_channel(CHANNEL, GROUP)
+    poster.discover([CHANNEL])
+    poster.send_post(CHANNEL, KEY, post(2))
+    poster.reply_to_post(KEY, CHANNEL, "Hello", in_channel=True)
+    last = tg.sent[-1]
+    first = store.messages(KEY)[0]
+    assert str(last.chat_id) == str(CHANNEL) and body(last)["text"] == "Hello"
+    assert body(last)["reply_parameters"] == {"message_id": first.message_id}
+
+
+def test_change_notice_opens_with_the_title_and_lists_each_change():
+    assert change_notice("Fahrrad", [price_change("50 €", "40 €"), RESERVED]) == (
+        f"Fahrrad\n💶 50 € → 40 €\n{RESERVED}")
+
+
 def test_reply_to_an_untracked_post_does_nothing(poster: Poster, tg: FakeTelegram):
     poster.reply_to_post(KEY, CHAT, "Hello")
     assert tg.sent == []
@@ -357,3 +378,53 @@ def test_unpaced_messages_edits_and_documents_neither_wait_nor_delay_posts(
     assert clock.sleeps == []  # no send waited behind the paced one
     poster.send_message(CHAT, "paced again")
     assert clock.sleeps == [pytest.approx(2.0)]  # the unpaced ones did not move the gap
+
+
+def test_hearted_belongs_to_the_item_not_the_post(poster: Poster, tg: FakeTelegram, store: PostStore, hearted_log: list):
+    other = PostKey(SOURCE, "v", "1")  # the same item, posted by a second Watch
+    poster.send_post(CHAT, KEY, post(1, text=""))
+    poster.send_post(CHAT, other, post(1, text=""))
+    first, second = store.messages(KEY)[0], store.messages(other)[0]
+    assert store.posts_of_item(SOURCE, "1") == [other, KEY]  # by Watch name
+    assert store.posts_of_item(SOURCE, "2") == [] and not store.is_item_hearted(SOURCE, "1")
+    tg.heart(first.chat_id, first.message_id)
+    tg.heart(second.chat_id, second.message_id)
+    poster.poll_reactions()
+    assert store.is_item_hearted(SOURCE, "1")
+    tg.heart(first.chat_id, first.message_id, on=False)
+    poster.poll_reactions()
+    assert store.is_item_hearted(SOURCE, "1") and hearted_log[-1][1] is True  # one ❤ is left
+    assert not store.is_hearted(KEY) and store.is_hearted(other)
+    tg.heart(second.chat_id, second.message_id, on=False)
+    poster.poll_reactions()
+    assert not store.is_item_hearted(SOURCE, "1") and hearted_log[-1][1] is False
+
+
+def test_an_item_stays_hearted_while_any_user_hearts_any_post_of_it(store: PostStore):
+    from tgpost import SentMessage
+
+    other = PostKey(SOURCE, "v", "1")
+    store.save_progress(KEY, SendProgress(True, 1, (), (SentMessage(1, 10, "header", 0),)))
+    store.save_progress(other, SendProgress(True, 1, (), (SentMessage(1, 20, "header", 0),)))
+    assert store.set_user_heart(1, 10, 7, True) == (KEY, True)
+    assert store.set_user_heart(1, 20, 8, True) == (other, True)
+    assert store.set_user_heart(1, 10, 7, False) == (KEY, True)  # the other Post is still hearted
+    assert store.set_user_heart(1, 20, 8, False) == (other, False)
+    assert store.set_hearted(1, 99, True) is None
+
+
+def test_forgetting_a_watch_keeping_hearted_items_keeps_their_posts_and_hearts(store: PostStore):
+    from tgpost import SentMessage, forget_watch, removed_watch
+
+    hearted, plain = PostKey(SOURCE, "v", "1"), PostKey(SOURCE, "v", "2")
+    kept = PostKey(SOURCE, removed_watch("v"), "1")
+    for key, message_id in ((hearted, 10), (plain, 20)):
+        store.save_progress(key, SendProgress(True, 1, (), (SentMessage(1, message_id, "header", 0),)))
+    store.set_user_heart(1, 10, 7, True)
+    forget_watch(store._db, SOURCE, "v", keep_hearted=True)  # noqa: SLF001
+    assert store.posts_of_item(SOURCE, "1") == [kept] and store.is_item_hearted(SOURCE, "1")
+    assert store.messages(kept) != [] and store.messages(hearted) == [] and store.messages(plain) == []
+    assert store.chat_of(kept) == 1 and store.chat_of(plain) is None
+    assert store.progress(kept).chunks_sent == 1 and store.progress(hearted).chunks_sent == 0
+    forget_watch(store._db, SOURCE, removed_watch("v"))  # noqa: SLF001
+    assert store.posts_of_item(SOURCE, "1") == [] and not store.is_item_hearted(SOURCE, "1")

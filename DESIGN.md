@@ -62,6 +62,7 @@ searches:
     radius_km: 10                # must be one of 5/10/20/30/50/100/150/200
     chat_id: 123456789           # optional, defaults to telegram.default_chat_id
     private_only: false          # optional, skip commercial sellers
+    shipping: any                # optional: any (default) | shippable | pickup_only
     backfill: false              # optional, notify about existing matches on first run
     match:                       # all fields optional; case-insensitive; title + full description
       all: ["unbenutzt"]         # every term must appear
@@ -92,7 +93,10 @@ searches:
   whitelist an id missing from the tree passes. Per search, startup logs the include and exclude
   lists and one line naming the mode (whitelist, or blacklist with or without included exceptions).
 - TOP (sponsored) and commercial listings are kept by default and run through the normal
-  filter; dedup handles repeated TOP ads. `private_only` excludes commercial sellers.
+  filter; dedup handles repeated TOP ads. `private_only` excludes commercial sellers. `shipping` reads the listing page's
+  `.boxedarticle--details--shipping` span ("Versand möglich", "Nur Abholung", blank or absent;
+  the "Versand möglich" tags of recommended ads are ignored): `shippable` drops listings that say
+  "Nur Abholung", `pickup_only` keeps only those; blank or absent counts as no marker.
 
 ## Poll loop
 
@@ -109,7 +113,7 @@ Per search, every ~5 minutes (`interval`) with ±30% jitter:
    A listing whose URL category is not allowed (and that is not notified or partly sent) is
    not opened: it is saved as a known non-match with a teaser hash that names the category, so
    paging stops at it, later polls skip it without a request, and it is opened again as soon
-   as its URL shows an allowed category. A hearted (watched) listing is refreshed as usual
+   as its URL shows an allowed category. A hearted (watched) listing is refreshed by the Hearted pass (see Recheck)
    but `_refresh` calls `matches(..., check_category=False)`, so a category or config change never
    deletes it; the other rules still apply.
 2. For each listing ID not yet seen (or seen-but-changed, see state), fetch the listing page,
@@ -143,8 +147,12 @@ Limits: album ≤ 10 photos, caption ≤ 1024 chars, text message ≤ 4096 chars
   receive them, and no webhook may be set. Every `getUpdates` call (the drain at the start of a
   cycle with timeout 0, and the forward wait) sends the same full `allowed_updates` list
   (`message`, `message_reaction`, `message_reaction_count`, `callback_query`, `my_chat_member`), because Telegram remembers the last
-  one. Un-hearting the last hearted message unwatches the listing. The flag belongs to the
-  listing and survives a delete for no longer matching. Dry run polls no reactions.
+  one. **Hearts belong to the item, not to the Post.** *Hearted* is a property of (source,
+  item id): a listing that two searches posted has two Posts, and it is watched while a message of
+  *any* of them carries a heart (`PostStore.is_item_hearted`; `set_hearted` / `set_user_heart`
+  report that item-level answer, so one un-hearted Post does not stop the item while another is
+  still hearted). Un-hearting the last hearted message of the last Post unwatches the listing.
+  The flag survives a delete for no longer matching. Dry run polls no reactions.
   A dedicated `admin-listener` thread (not the Source cycle) long-polls `getUpdates` (2 s, under the
   hub lock) and also asks for `callback_query`; hearts/forwards are queued per Source, other
   `message`/`callback_query` updates go to the Admin chat dispatcher (`watcher.adminchat`,
@@ -156,8 +164,30 @@ Limits: album ≤ 10 photos, caption ≤ 1024 chars, text message ≤ 4096 chars
   (`message_reaction_count`; a heart count above 0 means hearted). The start-of-cycle drain
   repeats `getUpdates` (timeout 0) until a call returns nothing, and an update is confirmed
   (offset advanced) only after it was recorded; an unparseable update is skipped and confirmed.
-- **Recheck.** After the results page, every watched listing of the search that was not
-  fetched already is fetched from its stored URL. Non-watched listings are never re-fetched.
+- **Recheck.** Hearted listings are re-checked by a **Hearted pass** of their own, after the
+  searches of a cycle, on its own schedule: `kleinanzeigen.hearted_interval` seconds (jittered
+  like `interval`; not set means the value of `interval`; minimum 60). The schedule is not that
+  of any search, so a Hearted listing is re-checked on time even when its search is not due.
+  The pass takes every followed listing from the store (`Store.followed`), whichever search
+  posted it, and fetches it from its stored URL. A listing is fetched at most once per cycle
+  however it came up (the results page of a search that brought it along, several searches that
+  posted it, the pass): the runner remembers what it refreshed this cycle. That one fetch brings
+  every Post of it up to date: the update, the Gone marker and a delete for no longer matching
+  apply to each search that posted the listing (`Store.followers`). A search that only rejected
+  the listing is not a follower. A block backs the Hearted pass off like a search (the same
+  `backoff_max`). Non-hearted listings are never re-fetched. The start-of-run resync
+  (`resync_watched`) agrees with the Message map at item level.
+- **Following outlives the Watch.** A Hearted item stays followed whatever happens to its Watch.
+  An *unconfigured* Watch (paused or removed: not in the Source's config) is edit-only for its
+  Posts: they are re-checked and edited in the chat the Message map names (`PostStore.chat_of`),
+  but never judged for matching, never deleted for no longer matching and never re-posted. Removing a Watch
+  forgets its own rows (`forget_search` / `forget_mydealz_watch` with `keep_followed=True`,
+  `tgpost.forget_watch(keep_hearted=True)`) but keeps the listing records, `ka_hearted` /
+  `md_hearted` rows, Message map, hearts and forwards of its Hearted items; the confirmation
+  names their count ("3 Hearted items stay followed"). Renaming a Watch still moves everything.
+  A Source keeps running while it has Watches or followed items (`Orchestrator._has_work`);
+  Kleinanzeigen's Hearted pass and mydealz's recheck run with no Watch at all. A Thread with no
+  Post in the Message map is marked checked and not edited.
 - **What gets updated.** Title/price/location: `editMessageCaption` on album slot 0 (or
   `editMessageText` on the header). Description: re-split; changed chunks are edited, new ones
   sent in the same place, surplus ones deleted. Photos: a changed slot is replaced with
@@ -181,6 +211,84 @@ Limits: album ≤ 10 photos, caption ≤ 1024 chars, text message ≤ 4096 chars
   category page; the final page is checked for a captcha/challenge first, which means
   blocked, not gone), prefixes the caption/header with `❌ Nicht mehr verfügbar`, drops the map
   rows and stops watching. If marking fails the listing stays watched and is retried.
+- **Change notices.** An edit does not notify, so what matters on a Hearted item is also told
+  in a new message that replies to the item's Post: the title, then one line per change. Each
+  Source decides which changes count; everything else (title, description, photos, location,
+  Temperature) is only edited in. Kleinanzeigen: the price in either direction (`💶 120 € → 90 €`),
+  Reserviert turning on (`⏳ Reserviert`) or off (`✅ wieder verfügbar`), gone. mydealz: the price,
+  Expired turning on (`❌ Abgelaufen`) or off (`✅ wieder verfügbar`), gone (deleted, or Expired for
+  longer than `expired_watch_days`). Several changes found by one re-check give one notice. The
+  text is built in `tgpost.notice` (`change_notice`, `price_change` and the shared phrases); the
+  Source lists the changes. `Poster.reply_to_post(..., in_channel=False)` sends it; with
+  `in_channel=True` it replies to the channel message instead of the comment thread (what the
+  Hearted copy needs). The state file keeps what the Post last showed (Kleinanzeigen: `title`,
+  `price_text`, `reserved` on the listing; mydealz: `md_hearted.notice_price`, with
+  `expired_since` for Expired), so the first re-check after a restart tells only what changed
+  since the last notice; a NULL baseline (a state file from before Change notices) is only
+  recorded. The baseline moves on only after the notice was sent, so a failed send is retried at
+  the next re-check. A Hearted item whose Post was deleted for not matching is posted again in its
+  Watch's chat first, and the notice replies to that; that Post is then kept (saved `matched=0,
+  notified=1`: later passes edit it like a Post of a paused Watch and do not delete it for not
+  matching again). While the copy is begun but not sent in full the notice waits (baseline
+  kept) and goes to the copy. Gone: the notice goes out before the Posts are marked and the
+  Message map dropped, and ends following. It is told once: `ka_hearted.gone_told` /
+  `md_hearted.gone_told` is set as soon as it was sent, so a marking that fails afterwards (or
+  a crash) does not repeat it. An item with no Post in the Message map (Kleinanzeigen: deleted
+  for not matching, no Hearted chat) gets a plain message in the chat of its first configured
+  Watch (title, gone, link; a gone listing cannot be posted again in full, so this deviates from
+  spec decision 2); without a configured Watch it just ends. A copy record begun but not sent
+  in full, or marked just before a crash, is ended (`HeartedCopies.end`) when the item is gone.
+- **Hearted copy.** With a Hearted chat set (`SourceContext.hearted_chat`, read fresh from the
+  settings; `run_cycle` / `run_recheck` take it as `hearted_chat`), a Hearted item is reposted
+  in full there (`tgpost.copies.HeartedCopies`): the same Post layout, in Comments mode the
+  caption in the channel and the body in the discussion group, plus a line `🔎 <Source>:
+  <Watch>, <Watch>` naming every Watch the item came from. The copy is a Post of its own in the
+  Message map under the key `copy_key(source, item, chat)` (a reserved Watch name
+  `\x1fhearted:<chat id>`, so it never counts as a Watch and `posts_of_item` leaves it out): one per
+  (Source, item, Hearted chat), the chat stored with it, so a copy in a former Hearted chat is
+  left alone and a new chat gets its own. Once it exists it is the only Post of the item that is
+  edited (originals are not touched, not even when the item stops matching, and not
+  re-posted) and Change notices (and the gone notice) reply to it: `reply_to_post(...,
+  in_channel=True)`, in the channel itself, not the comments. The original gets one marker
+  `❤ → Merkliste <t.me link to the copy>` in front of its caption (`Poster.mark_post`; the link
+  only for `-100…` chat ids), best effort and once: a failure is logged and not retried.
+  Hearting a second Watch's Post of an item that has a copy makes no second copy: the Post is
+  marked with the link and its Watch is added to the copy's line (the list only grows; a
+  removed Watch's name stays). An item that stops matching keeps its copy and goes on being
+  updated; it stays followed through the copy (`resync_watched` / `resync_hearts` exempt items
+  with a copy message). An item whose original was deleted for not matching still gets a copy:
+  `HeartedCopies.sync` / `pending` take `followed_by`, the Watches that follow the item without
+  an original in the Message map (Kleinanzeigen passes them from its listing records), and name
+  them on the copy. Gone is told to the copy and marks it (`❌ Nicht mehr verfügbar`, also for a
+  mydealz Thread deleted or Expired too long; the originals keep `❌ Gelöscht` / `❌ Abgelaufen`).
+  A removed Watch's followed items stay under the reserved name `\x1fremoved:<name>`
+  (`removed_watch`, shown as `<name>` by `display_watch`), so renaming or adding a Watch of
+  that name neither wipes nor adopts them; a queued heart of such an item is not dropped. Crash safety: the table
+  `hearted_copies` (`source, item_id, chat_id, watches, marked, done`) stores the intent before
+  anything is sent; `send_post` keeps its progress and the Message map per request; `done` is set
+  once it returns. After a crash the same key resumes from the stored progress: no second copy,
+  nothing lost, and until `done` the originals are left alone and notices fall back to them.
+  Kleinanzeigen: the Hearted pass also runs while a copy is pending, whatever `hearted_interval`
+  says. mydealz: a heart makes the Thread due at once. Without a Hearted chat nothing changes.
+  **Stopping.** A 💔 on any message of the copy (channel count `message_reaction_count`, or a
+  user's `message_reaction` in a group; `PostStore.stop_copy`) clears every heart of the item and
+  marks the copy's row `stopped`; taking the last heart off the originals does the same
+  (`set_hearted` sets `stopped` when the item's hearted flag goes from set to cleared and a copy
+  exists). A ❤ on a copy message is ignored (`set_hearted` / `set_user_heart` return None for copy
+  rows), as is a no-change reaction on an item whose originals are gone. A 💔 on a copy in a
+  former Hearted chat is ignored (`Poster` gets the current chat through `hearted_chat`;
+  `stop_copy(current_chat=)`). After a 💔 the original's ❤ count does not restart following
+  until it has been 0 (`messages.heart_stale`, added in place; a user's heart in a group is a
+  new heart). The Source ends a
+  stopped copy at its next cycle (`HeartedCopies.end_stopped`: Kleinanzeigen's Hearted pass,
+  mydealz's `run_recheck`): `Poster.delete_post`; if Telegram refuses (400/403) the message is
+  edited to `✖ Nicht mehr verfolgt` and dropped from the map, other errors retry at the next
+  cycle; then `drop_copy` removes the row, so a stopped row is never resumed and a new heart
+  makes a new copy (the old marker's link on the original is replaced). A gone item's copy stays,
+  marked, and `finish` drops its row (following ends). A copy deleted by hand is noticed when an
+  edit of it or a Change notice reply fails with "message not found" (`lost`, or in `sync` the
+  head message changing across `update_post`), its row is dropped, and as long as the item is
+  Hearted the next sync makes a new copy. `hearted_copies.stopped` is added in place.
 - **No longer matching.** All its messages are deleted and removed from the map; it stays
   watched. When it matches again it is posted fresh through the normal path. This also applies
   to a partial send (some messages mapped, not yet notified). Deleting a channel post in
@@ -204,8 +312,15 @@ Limits: album ≤ 10 photos, caption ≤ 1024 chars, text message ≤ 4096 chars
 - Table of seen listings: `search_name`, `ad_id`, description hash, matched/notified flag,
   timestamps.
 - Table `messages`: the message map above; table `heart_users`: who hearted which message
-  (groups / private chats). `listings` also stores the URL and the watched flag;
-  existing databases are migrated in place.
+  (groups / private chats). `listings` also stores the URL; the watched flag is gone from it:
+  table `ka_hearted` (`ad_id`) holds one row per Hearted item, whichever searches posted it. A
+  search follows an item that is in `ka_hearted` and that it posted (matched or notified).
+  Existing databases are migrated in place when the state file is opened: a `watched` column
+  becomes one `ka_hearted` row per ad id (Hearted in any search) and is dropped. Mydealz does the
+  same with `md_hearted`, one row per Thread (its per-Watch rows are merged: Hearted if any row
+  was, stopped if any was, Expired since the earliest); a Thread is re-checked once and every Post
+  of it in the Message map is edited, whether its Watch is configured, paused or removed.
+- Table `hearted_copies` (tgpost): one row per Hearted copy, see Hearted copy. Created in place with `CREATE TABLE IF NOT EXISTS`; `rename_watch` renames the Watch in its lists.
 - Table `known_chats`: chats the bot was reported in (id, kind, title, linked group, usable flag, last check result as JSON, where its report message is, remembered flag). See ADR 0003.
 - Notify **once per listing per search**.
 - A listing that did not match is re-evaluated if its description hash changes; if it
@@ -215,7 +330,9 @@ Limits: album ≤ 10 photos, caption ≤ 1024 chars, text message ≤ 4096 chars
 
 ## Known chats
 
-`tgpost/check.py` holds one rights check, `inspect_chat`, returning a `ChatCheck` (status, rights, linked group, list of problems). The startup check and the Admin chat report both use it. The listener asks for `my_chat_member` in `allowed_updates` (one identical list for every getUpdates call) and hands those updates to `watcher/chatreport.py`, which checks the chat, stores it in `known_chats`, and sends or edits (`editMessageText`) the report in the Admin chat. Without an Admin chat the chat is only stored; `ChatReporter.report_unreported` reports every Known chat without a report in the new Admin chat right after a claim. Buttons: use as default (`default_chat_id` setting), remember, ignore (confirm, `leaveChat`, forget; refused while `users_of` is non-empty, at the first press and at Confirm, like Forget: `refuse_in_use`). If a chat in use by a Watch or as the default becomes unusable, the Admin chat gets a warning naming the Watches; nothing is paused.
+`tgpost/check.py` holds one rights check, `inspect_chat`, returning a `ChatCheck` (status, rights, linked group, list of problems). The startup check and the Admin chat report both use it. The listener asks for `my_chat_member` in `allowed_updates` (one identical list for every getUpdates call) and hands those updates to `watcher/chatreport.py`, which checks the chat, stores it in `known_chats`, and sends or edits (`editMessageText`) the report in the Admin chat. Without an Admin chat the chat is only stored; `ChatReporter.report_unreported` reports every Known chat without a report in the new Admin chat right after a claim. Buttons: use as default (`default_chat_id` setting), remember, ignore (confirm, `leaveChat`, forget; refused while `users_of` is non-empty, at the first press and at Confirm, like Forget: `refuse_in_use`). If a chat in use by a Watch, as the default or as the Hearted chat becomes unusable, the Admin chat gets a warning naming the Watches; nothing is paused.
+
+The Hearted chat (spec decision 3) is the chat setting `hearted_chat_id` (`HEARTED_CHAT_KEY`; not in `CHAT_KEYS`, which are the keys the config file may also hold, so it is never imported from or exported to a file). `inspect_chat` also fills `ChatCheck.hearted_problems`, kept apart from `problems` so a chat that fails them stays usable as a default chat: the bot has the delete right (a channel: `can_delete_messages` of its administrator rights; a group: the same right of an administrator; the creator has it) and ❤ and 💔 are allowed reactions (`available_reactions` of getChat; absent, python-telegram-bot's None, means all are allowed; a list must contain both; the variation selector is ignored; a check stored before this field existed reads as "check it again"). `KnownChat.hearted_usable` = `check.hearted_ok`. The report adds the reasons ("Can't be the Hearted chat yet. To fix:") and "This is the Hearted chat."; no report button chooses it. It is chosen on the Menu's Hearted chat screen (Settings › Hearted chat: `hc`, `hs` set, `hu` unset) or with `/hearted [id or title | off]`; both go through `chatreport.hearted_refusal` (why a chat cannot be it: gone, not usable, extra checks) and `apply_hearted` (store, `set_remembered`, `chats_changed()`, refresh of the reports of the old and new chat). `users_of` reports `WatchesInChat.hearted`, so Forget, Ignore and Leave refuse it (`refuse_in_use`) and `_update` warns when the Hearted chat stops being usable (`hearted_usable` false after it was true, also for a lost delete right that does not make the chat unusable for Watches). For the Source that posts there: `WatchStore.hearted_chat()` / `Orchestrator.hearted_chat()` return `HeartedChat(chat_id, linked_id)` (the discussion group of its Known chat, for Comments mode); the Orchestrator checks it at startup like a target chat and `chats_changed()` has the Poster `discover` it. Setting or changing it backfills: `apply_hearted` counts the Hearted items without a copy in the chat (`state.copy_backlog`: followed items minus non-stopped copy rows of that chat, per Source), says so in the Admin reply ("N Hearted items are being copied into it, one by one", plus a note that copies in a former Hearted chat stay untouched) and calls `SourceControl.copy_hearted()` (the `Backfill` Change), which wakes each Source: Kleinanzeigen's `due_at` is 0 until the cycle has run its Hearted pass, mydealz's `run_recheck` adds followed Threads with a pending copy to its due list (no limit). Copies go through `HeartedCopies.sync` and the Poster's pacing, intent stored first, so a restart resumes without duplicates. A copy in a former chat is never edited, deleted or replied to; unsetting the chat sends later notices as replies to the originals. The Orchestrator's `_has_work` keeps a Source running while it has followed items or stopped copies of the current Hearted chat to end, even with no Watch left. Items hearted only through a former chat's copy are not backfilled.
 
 `/addchat` replies with the guide (deep links built from the bot's username). A message in the Admin chat that is a bare `@username`, or a forwarded channel post (`forward_origin` of type `channel`; not the deprecated `forward_from_chat`), is resolved with `getChat` and goes through the same check, storage and report as a `my_chat_member` update (`ChatReporter.report_pasted`), so it works also when no update arrived.
 

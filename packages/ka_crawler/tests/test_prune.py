@@ -19,8 +19,10 @@ def add(db: sqlite3.Connection, ad_id: str, days: float, *, matched: int | None 
     seen = (NOW - timedelta(days=days)).isoformat(timespec="seconds")
     db.execute(
         "INSERT INTO listings (search_name, ad_id, teaser_hash, matched, notified, first_seen, "
-        "last_seen, watched) VALUES ('s', ?, 'h', ?, ?, ?, ?, ?)",
-        (ad_id, matched, notified, seen, seen, watched))
+        "last_seen) VALUES ('s', ?, 'h', ?, ?, ?, ?)",
+        (ad_id, matched, notified, seen, seen))
+    if watched:
+        db.execute("INSERT INTO ka_hearted (ad_id) VALUES (?)", (ad_id,))
     db.commit()
 
 

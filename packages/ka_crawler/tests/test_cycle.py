@@ -355,6 +355,28 @@ def test_private_only_excludes_commercial_seller():
     assert matched(name="private_vb", private_only=True)
 
 
+def test_shippable_drops_pickup_only_listings_but_keeps_blank_ones():
+    assert matched(name="commercial", shipping="shippable")  # Versand möglich
+    assert matched(name="top", shipping="shippable")  # blank marker
+    assert matched(name="free", shipping="shippable")  # no marker
+    assert not matched(name="private_vb", shipping="shippable")  # Nur Abholung
+    assert not matched(name="zu_verschenken", shipping="shippable")
+
+
+def test_pickup_only_keeps_only_listings_that_say_so():
+    assert matched(name="private_vb", shipping="pickup_only")
+    assert matched(name="zu_verschenken", shipping="pickup_only")
+    assert not matched(name="commercial", shipping="pickup_only")
+    assert not matched(name="top", shipping="pickup_only")
+    assert not matched(name="free", shipping="pickup_only")
+
+
+def test_shipping_any_keeps_everything():
+    for name in ("commercial", "private_vb", "top", "free"):
+        assert matched(name=name, shipping="any")
+        assert matched(name=name)
+
+
 def test_top_listing_is_matched_like_any_other():
     store = Store(":memory:")
     store.mark_seeded("rad")
@@ -1686,7 +1708,7 @@ def test_a_reseed_keeps_the_record_of_a_hearted_listing(store: Store, clock: Fak
     seeded(store)
     cycle(w, clock, store, cfg)
     ad = listing_id("no_photos")
-    store.set_watched("rad", ad, True)
+    store.set_watched(ad, True)
     store.reseed("rad")
     assert not store.is_seeded("rad") and store.get("rad", ad) is not None
     state = RuntimeState()

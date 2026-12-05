@@ -5,8 +5,12 @@ from .check import (
     BotInfo, Call, ChatCheck, ChatUse, TelegramConfigError, chat_name, check_telegram, inspect_chat,
     make_call, read_bot,
 )
+from .copies import MARKER as COPY_MARKER, STOPPED_TEXT, HeartedCopies, copy_post, message_link
 from .housekeeping import due, limit_wal, post_exists_sql, tables_exist, truncate_wal
-from .poster import ALLOWED_UPDATES, CommentTarget, PostSender, Poster
+from .notice import (
+    AVAILABLE_AGAIN, EXPIRED, GONE, RESERVED, change_notice, price_change,
+)
+from .poster import ALLOWED_UPDATES, CommentTarget, PostSender, Poster, is_missing_message
 from .progress import PostCurrentProgress
 from .post import (
     ALBUM_LIMIT,
@@ -19,7 +23,10 @@ from .post import (
     fit_caption,
     split_text,
 )
-from .store import PostStore, forget_watch, rename_watch
+from .store import (
+    COPY_WATCH_PREFIX, REMOVED_WATCH_PREFIX, CopyRecord, PostStore, copy_key, copy_message_sql,
+    display_watch, forget_watch, is_copy_watch, is_removed_watch, removed_watch, rename_watch,
+)
 from .telegram import (
     ChatLookupError,
     DiscussionAccessError,
@@ -28,6 +35,10 @@ from .telegram import (
 )
 
 __all__ = [
+    "COPY_MARKER", "STOPPED_TEXT", "is_missing_message", "COPY_WATCH_PREFIX", "CopyRecord", "HeartedCopies", "copy_key", "copy_message_sql", "copy_post",
+    "is_copy_watch", "message_link", "REMOVED_WATCH_PREFIX", "display_watch", "is_removed_watch",
+    "removed_watch",
+    "AVAILABLE_AGAIN", "EXPIRED", "GONE", "RESERVED", "change_notice", "price_change",
     "ALBUM_LIMIT", "ALLOWED_UPDATES", "CAPTION_LIMIT", "MESSAGE_LIMIT", "WARNING_INTERVAL",
     "AdminWarner",
     "BotInfo", "Call", "ChatCheck", "ChatLookupError", "ChatUse", "CommentTarget", "DiscussionAccessError", "ForwardNotFound",

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-import math
 import random
 import threading
 import time
@@ -23,7 +22,7 @@ from ka_crawler.store import Store
 from tgpost import ChatUse
 from watchconfig import ConfigError
 
-from .source import CategoryNode, Change, Forget, Heart, Place, PostCurrent, Reseed, Rename, SourceContext, SourceSession
+from .source import Backfill, CategoryNode, Change, Forget, Heart, Place, PostCurrent, Reseed, Rename, SourceContext, SourceSession
 from .progress import PostCurrentStatus
 
 log = logging.getLogger(__name__)
@@ -59,6 +58,7 @@ class KleinanzeigenSource:
         """The site blocked a request of the Source: back every search off."""
         self._state.record_blocked(
             [s.name for s in self._config.searches], self._clock(), self._config.backoff_max)
+        self._state.record_hearted_blocked(self._clock(), self._config.backoff_max)
 
     def _resolve(self, ka: KaClient, config: Config | None = None) -> Config:
         config = self._config if config is None else config
@@ -180,11 +180,15 @@ class _Session:
         self._source = source
         self._config, self._store, self._http, self._ka = config, store, http, ka
         self._state, self._rng, self._ctx = state, rng, ctx
+        self._backfill = False  # the Hearted chat changed: copy the Hearted items at once
 
     def due_at(self) -> float:
-        # no search at all (every Watch removed): nothing is due until a reload brings one
-        return min((self._state.for_search(s.name).next_due for s in self._config.searches),
-                   default=math.inf)
+        if self._backfill:
+            return 0.0
+        # the searches, and the re-check of the Hearted listings on its own schedule (it goes on
+        # with no search at all: a Hearted item is followed whatever happens to its Watch)
+        return min([self._state.for_search(s.name).next_due for s in self._config.searches]
+                   + [self._state.hearted.next_due])
 
     def apply_changes(self, section: Mapping[str, Any], changes: Sequence[Change]) -> None:
         self._config = self._source.reload(section)
@@ -199,6 +203,8 @@ class _Session:
                 self._move_state(change.watch, None)
             elif isinstance(change, Rename):
                 self._move_state(change.old, change.new)
+            elif isinstance(change, Backfill):
+                self._backfill = True
             else:
                 log.warning("kleinanzeigen: %r is not supported yet", change)
 
@@ -232,16 +238,21 @@ class _Session:
             self._store.on_hearted(heart.key, heart.hearted)
 
     def poll(self) -> None:
-        run_cycle(
-            self._config, self._store, self._http, clock=self._ctx.clock, sleep=self._ctx.sleep,
-            state=self._state, rng=self._rng, ka=self._ka, should_stop=self._ctx.should_stop,
-            stop_reason=self._ctx.stop_reason,
-            poster=self._ctx.telegram, poll_hearts=False, progress=self._source.status,
-        )
+        try:
+            run_cycle(
+                self._config, self._store, self._http, clock=self._ctx.clock, sleep=self._ctx.sleep,
+                state=self._state, rng=self._rng, ka=self._ka, should_stop=self._ctx.should_stop,
+                stop_reason=self._ctx.stop_reason,
+                poster=self._ctx.telegram, poll_hearts=False, progress=self._source.status,
+                hearted_chat=self._ctx.hearted_chat,
+            )
+        finally:
+            # a cycle cut short by a change goes on with the copies at the next turn; one that
+            # finished (or failed) leaves the rest to the normal schedule: no busy loop
+            self._backfill = self._backfill and self._ctx.should_stop()
 
     def recheck(self) -> None:
-        """Nothing to do: a cycle re-fetches the Hearted listings of every search it polls,
-        because their changes can come with the results page it just read."""
+        """Nothing to do: a cycle re-checks the Hearted listings itself, on `hearted_interval`."""
 
     def download(self, url: str) -> bytes:
         return self._ka.download(photo_download_url(url))

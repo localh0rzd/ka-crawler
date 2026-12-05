@@ -34,8 +34,10 @@ def tg() -> FakeTelegram:
 
 
 @pytest.fixture
-def db() -> Iterator[sqlite3.Connection]:
-    conn = sqlite3.connect(":memory:")
+def db(tmp_path: Path) -> Iterator[sqlite3.Connection]:
+    """The Telegram side of the state file `tmp_path / "state.db"`, which the `store` fixtures
+    of the tests open too (a recheck reads the Message map through the Source's own store)."""
+    conn = sqlite3.connect(tmp_path / "state.db")
     yield conn
     conn.close()
 

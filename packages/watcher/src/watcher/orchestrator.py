@@ -15,6 +15,7 @@ import httpx
 from tgpost import (
     WARNING_INTERVAL,
     ChatLookupError,
+    ChatUse,
     PostStore,
     TelegramConfigError,
     TelegramError,
@@ -29,11 +30,11 @@ from .hub import TelegramHub
 from .listener import AdminListener, register_commands
 from .setupcode import SetupCodes
 from .source import (
-    Change, CategoryNode, Forget, Place, Reseed, Rename, Source, SourceBuilder, SourceContext, SourceSession,
+    Backfill, Change, CategoryNode, Forget, Place, Reseed, Rename, Source, SourceBuilder, SourceContext, SourceSession,
 )
-from .state import StateError, forget_watch_state, rename_watch_state, reseed_watch_state
+from .state import StateError, followed_count, stopped_copies, forget_watch_state, rename_watch_state, reseed_watch_state
 from .sources import SOURCES
-from .watchstore import WatchStore, numeric_chat_id
+from .watchstore import HEARTED_CHAT_KEY, HeartedChat, WatchStore, numeric_chat_id
 
 log = logging.getLogger(__name__)
 
@@ -138,6 +139,9 @@ class Orchestrator:
         """Start up, run until `stop` is set, shut down. Startup errors (ConfigError,
         TelegramError) are raised before any thread runs."""
         chats = [use for s in self._sources for use in s.chat_uses()]
+        hearted = numeric_chat_id(WatchStore.peek_chats(self._db_path).get(HEARTED_CHAT_KEY))
+        if hearted is not None:  # the Hearted chat is checked and discovered like the others
+            chats.append(ChatUse(hearted, "the Hearted chat", True))
         check_telegram(self._token, chats, self._http, self._sleep)
         if self._before_prepare is not None:
             self._before_prepare()
@@ -151,6 +155,7 @@ class Orchestrator:
             hub = TelegramHub(
                 self._http, self._token, self._sleep, self._clock, PostStore(db),
                 [*SOURCES, *(s.name for s in self._sources)],  # hearts of a Source that is off wait
+                hearted_chat=self._hearted_chat_id,
             )
             hub.discover(u.chat_id for u in chats if u.target)
             self._hub = hub
@@ -262,11 +267,11 @@ class Orchestrator:
             if runner is None:  # nothing runs that could be inside a cycle: do it now
                 problems = self._apply_offline(source, changes)
                 section = self._section(source)
-                if section and section.get(SOURCES[source].watch_key):
+                if section and self._has_work(source, section):
                     self._start_switched_on(source, section)
             else:
                 section = self._section(source)
-                want = bool(section and section.get(SOURCES[source].watch_key))
+                want = bool(section and self._has_work(source, section))
                 with self._runners_lock:
                     with runner.lock:
                         mapped = _through_renames(runner.changes, changes)
@@ -280,24 +285,54 @@ class Orchestrator:
                     runner.wake.set()
         self._warn_all(problems)
 
+    def _has_work(self, source: str, section: Mapping[str, Any]) -> bool:
+        """A Source runs while it has a Watch to poll, Hearted items to follow (their copies are
+        sent and kept up to date: a Hearted item is re-checked and its Post edited whatever
+        happens to its Watch, paused or removed) or a stopped Hearted copy in the Hearted chat
+        to end."""
+        if section.get(SOURCES[source].watch_key) or followed_count(self._db_path, source) > 0:
+            return True
+        chat = self._hearted_chat_id()
+        return chat is not None and stopped_copies(self._db_path, source, chat) > 0
+
+    def hearted_chat(self) -> HeartedChat | None:
+        """The Hearted chat as it is stored now (None: not set): its id and, for Comments mode,
+        its linked discussion group. Read fresh, so a change from the Admin chat shows at once;
+        `chats_changed` has told the Poster about the channel's discussion group."""
+        with WatchStore(self._db_path) as store:
+            return store.hearted_chat()
+
+    def _hearted_chat_id(self) -> int | None:
+        chat = self.hearted_chat()
+        return None if chat is None else chat.chat_id
+
     def chats_changed(self) -> None:
-        """The Admin chat (a claim) or the default chat changed in the store: warnings go to the
+        """The Admin chat (a claim), the default chat or the Hearted chat changed in the store: warnings go to the
         new Admin chat, and every running Source reloads so that its Watches without a
         `chat_id` post to the new chats from their next cycle."""
         with WatchStore(self._db_path) as store:
             settings = store.chat_settings()
             stored = settings.get("admin_chat_id")
             default = settings.get("default_chat_id")
+            hearted = settings.get(HEARTED_CHAT_KEY)
         if stored is not None:
             self._admin = stored
-        if default is not None and self._hub is not None:
-            try:  # a channel with a linked group posts its descriptions as comments
-                self._hub.discover([default])
-            except ChatLookupError as exc:
-                log.warning("default chat %s: %s", default, exc)
+        for label, chat in (("default chat", default), ("Hearted chat", hearted)):
+            if chat is not None and self._hub is not None:
+                try:  # a channel with a linked group posts its descriptions as comments
+                    self._hub.discover([chat])
+                except ChatLookupError as exc:
+                    log.warning("%s %s: %s", label, chat, exc)
         for name in SOURCES:
             if self.is_running(name) and self._section(name) is not None:
                 self.changed(name)
+
+    def copy_hearted(self) -> None:
+        """The Hearted chat was set or changed: tell every Source to copy its Hearted items into
+        it now. A Source that does not run is started when it follows items (`changed`)."""
+        for name in SOURCES:
+            if self._section(name) is not None:
+                self.changed(name, Backfill())
 
     def _section(self, source: str) -> Mapping[str, Any] | None:
         with WatchStore(self._db_path) as store:
@@ -341,11 +376,10 @@ class Orchestrator:
                     else f"renaming '{change.old}' to '{change.new}'")
             problems.append(f"{source}: {what} did not work ({exc}). Nothing was changed.")
             return False
-        if self._hub is not None:  # hearts waiting for the Source still carry the old name
-            if isinstance(change, Forget):
-                self._hub.drop_hearts(source, change.watch)
-            else:
-                self._hub.rename_hearts(source, change.old, change.new)
+        if self._hub is not None and isinstance(change, Rename):
+            # hearts waiting for the Source still carry the old name (a removed Watch's hearts
+            # stay: Hearted belongs to the item, which stays followed)
+            self._hub.rename_hearts(source, change.old, change.new)
         return True
 
     def _start_switched_on(self, name: str, section: Mapping[str, Any]) -> None:
@@ -531,7 +565,7 @@ class Orchestrator:
 
         ctx = SourceContext(
             self._db_path, hub.view(source.name), self._clock, self._sleep, should_stop,
-            stop_reason,
+            stop_reason, self._hearted_chat_id,
         )
         session = source.open(ctx)
         try:
@@ -612,8 +646,8 @@ class Orchestrator:
                     self._warn_all(self._apply_offline(name, [change]))
             return
         session.apply_changes(section, changes)
-        if not section.get(SOURCES[name].watch_key):
-            runner.off.set()  # the last Watch left (removed or paused): nothing to run
+        if not self._has_work(name, section):
+            runner.off.set()  # no Watch left (removed or paused) and nothing Hearted to follow
 
     def _after_state_change(self, source: str, change: Forget | Rename) -> None:
         """Tell the Admin chat that a change made between two cycles is done."""
@@ -650,7 +684,7 @@ def _through(change: Change, renames: Sequence[Rename]) -> Change:
         if isinstance(change, Rename):
             if change.old == rename.old:
                 change = replace(change, old=rename.new)
-        elif change.watch == rename.old:
+        elif not isinstance(change, Backfill) and change.watch == rename.old:
             change = replace(change, watch=rename.new)
     return change
 

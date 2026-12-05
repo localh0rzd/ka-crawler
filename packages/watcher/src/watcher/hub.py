@@ -60,6 +60,7 @@ class TelegramHub:
         clock: Callable[[], float],
         store: PostStore,
         sources: Iterable[str],
+        hearted_chat: Callable[[], int | None] | None = None,
     ) -> None:
         self._cond = threading.Condition(threading.Lock())
         self._held = False  # the lock is taken (guarded by `_cond`)
@@ -77,6 +78,7 @@ class TelegramHub:
         self._poster = Poster(
             http, token, self._sleep, clock, store, download=self._download,
             on_hearted=self._on_hearted, on_update=self._updates.put,
+            hearted_chat=hearted_chat,
         )
 
     # ---- what the Orchestrator does --------------------------------------------------------
@@ -190,11 +192,6 @@ class TelegramHub:
                 for h in self._hearts.get(source, [])
             ]
 
-    def drop_hearts(self, source: str, watch: str) -> None:
-        """A Watch was removed: forget the hearts for it that were not handed over yet."""
-        with self._hearts_lock:
-            self._hearts[source] = [h for h in self._hearts.get(source, []) if h.key.watch != watch]
-
     def requeue_hearts(self, source: str, hearts: list[Heart]) -> None:
         """Hearts a Source could not apply: hand them over again next cycle."""
         with self._hearts_lock:
@@ -304,8 +301,14 @@ class SourceTelegram:
     def mark_gone(self, key: PostKey, marker: str, replaces: str = "") -> None:
         self._hub.call_as(self._source, lambda p: p.mark_gone(key, marker, replaces))
 
-    def reply_to_post(self, key: PostKey, chat_id: int | str, text: str) -> None:
-        self._hub.call_as(self._source, lambda p: p.reply_to_post(key, chat_id, text))
+    def mark_post(self, key: PostKey, marker: str) -> None:
+        self._hub.call_as(self._source, lambda p: p.mark_post(key, marker))
+
+    def reply_to_post(
+        self, key: PostKey, chat_id: int | str, text: str, *, in_channel: bool = False
+    ) -> None:
+        self._hub.call_as(
+            self._source, lambda p: p.reply_to_post(key, chat_id, text, in_channel=in_channel))
 
     def send_warning(self, chat_id: int | str, text: str) -> None:
         self._hub.call_as(self._source, lambda p: p.send_warning(chat_id, text))

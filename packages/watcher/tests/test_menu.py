@@ -129,7 +129,7 @@ def test_chats_opens_the_chats_report_add_lists_the_sources_and_settings_lists_t
     assert "No known chats" in texts(tg)[0]
     add, settings = edits(tg)
     assert labels(add) == ["Kleinanzeigen", "mydealz", "⬅ Back"]
-    assert labels(settings) == ["Kleinanzeigen", "mydealz", "⬅ Back"]
+    assert labels(settings) == ["Kleinanzeigen", "mydealz", "Hearted chat", "⬅ Back"]
 
 
 # ---- the Watches screen -------------------------------------------------------------------------
@@ -192,7 +192,7 @@ def test_the_card_lists_every_field_of_a_kleinanzeigen_watch_with_unset_and_defa
     for line in ["Term: rennrad", "Location: Leipzig", "Radius: 20 km",
                  "Categories include: 217", "Categories exclude: 1",
                  "Match all: —", "Match any: carbon, alu", "Match none: —", "Regex: —",
-                 "Price min: —", "Price max: 500 €", "Private only: yes",
+                 "Price min: —", "Price max: 500 €", "Private only: yes", "Shipping: any (default)",
                  "Backfill: no (default)"]:
         assert line in full.splitlines(), line
     for line in ["Term: gravel", "Location: —", "Radius: —", "Private only: no (default)"]:
@@ -337,9 +337,19 @@ def test_edit_with_yaml_still_saves_the_watch(tg: FakeTelegram, db: Path):
     assert texts(tg)[0].startswith("Changed 'tv'")
 
 
+def test_the_yaml_of_a_watch_round_trips_shipping(tg: FakeTelegram, db: Path):
+    with Running([], tg, db, source_builder=Sources()):
+        tg.message(ADMIN, "/edit Rennrad\nname: Rennrad\nterm: rennrad\nshipping: shippable\n")
+        wait_until(lambda: bool(texts(tg)))
+        tg.message(ADMIN, "/export")
+        wait_until(lambda: len(by_method(tg, "sendDocument")) == 1)
+    assert texts(tg)[0].startswith("Changed 'Rennrad'")
+    assert "shipping: shippable" in by_method(tg, "sendDocument")[0].files["document"].decode()
+
+
 # ---- Telegram's command list --------------------------------------------------------------------
-EXPECTED_ORDER = ["menu", "list", "add", "edit", "chats", "addchat", "settings", "import",
-                  "export", "cancel", "help"]
+EXPECTED_ORDER = ["menu", "list", "add", "edit", "chats", "addchat", "settings", "hearted",
+                  "import", "export", "cancel", "help"]
 
 
 def command_requests(tg: FakeTelegram, method: str) -> list[TgRequest]:

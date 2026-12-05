@@ -311,14 +311,14 @@ def test_title_and_price_change_edits_the_caption_of_slot_zero(scene: Scene):
     n = len(scene.w.sent)
     scene.set(title="Neuer Titel", price="99 €")
     scene.cycle()
-    (edit,) = scene.since(n)
+    edit, _notice = scene.since(n)  # the price change is told in a Change notice
     assert edit.method == "editMessageCaption"
     payload = json_of(edit)
     assert (payload["chat_id"], payload["message_id"]) == (CHAT, slot0.message_id)
     assert payload["caption"].startswith("Neuer Titel\n99 €\n")
     assert scene.rows("album")[0].text == payload["caption"]
     scene.cycle()
-    assert len(scene.w.sent) == n + 1  # confirmed: not edited again
+    assert len(scene.w.sent) == n + 2  # confirmed: not edited, not told again
 
 
 def test_reserved_listing_gets_the_prefix_and_loses_it_again(scene: Scene):
@@ -327,14 +327,14 @@ def test_reserved_listing_gets_the_prefix_and_loses_it_again(scene: Scene):
     n = len(scene.w.sent)
     scene.set(reserved=True)
     scene.cycle()
-    (edit,) = scene.since(n)
+    edit, _notice = scene.since(n)
     assert edit.method == "editMessageCaption"
     assert json_of(edit)["caption"] == RESERVED_PREFIX + original
     scene.cycle()
-    assert len(scene.w.sent) == n + 1
+    assert len(scene.w.sent) == n + 2
     scene.set(reserved=False)
     scene.cycle()
-    (_, back) = scene.since(n)
+    (_, _, back, _) = scene.since(n)
     assert json_of(back)["caption"] == original
 
 
@@ -635,7 +635,7 @@ def test_gone_listing_gets_its_caption_marked_and_tracking_stops(scene: Scene, h
     else:
         scene.w.listing_status[scene.ad] = int(how)  # type: ignore[call-overload]
     scene.cycle()
-    (edit,) = scene.since(n)
+    _notice, edit = scene.since(n)  # the Change notice replies to the Post, which is then marked
     assert edit.method == "editMessageCaption"
     assert json_of(edit)["message_id"] == slot0.message_id
     assert json_of(edit)["caption"] == GONE_PREFIX + (caption or "")
@@ -652,7 +652,7 @@ def test_gone_listing_is_found_even_when_it_left_the_results_page(scene: Scene):
     scene.w.listing_redirect.add(scene.ad)
     n = len(scene.w.sent)
     scene.cycle()
-    assert methods(scene.since(n)) == ["editMessageCaption"]
+    assert methods(scene.since(n)) == ["sendMessage", "editMessageCaption"]
 
 
 def test_gone_caption_is_trimmed_to_the_limit_keeping_the_link(store: Store, clock: FakeClock):
@@ -663,7 +663,7 @@ def test_gone_caption_is_trimmed_to_the_limit_keeping_the_link(store: Store, clo
     s.w.listing_redirect.add(s.ad)
     n = len(s.w.sent)
     s.cycle()
-    caption = json_of(s.since(n)[0])["caption"]
+    caption = json_of(s.since(n)[1])["caption"]
     assert caption.startswith(GONE_PREFIX) and len(caption) <= CAPTION_LIMIT
     assert caption.endswith(s.rec().url or "x")
 
@@ -675,7 +675,7 @@ def test_gone_text_only_post_marks_the_header(store: Store, clock: FakeClock):
     s.w.listing_status[s.ad] = 404
     n = len(s.w.sent)
     s.cycle()
-    (edit,) = s.since(n)
+    _notice, edit = s.since(n)
     assert edit.method == "editMessageText" and json_of(edit)["text"].startswith(GONE_PREFIX)
 
 
@@ -1431,7 +1431,7 @@ def test_old_separate_extras_are_not_merged_without_new_photos(scene: Scene):
 # ---- resync_watched ------------------------------------------------------------------------
 def _listing(store: Store, ad: str, watched: bool) -> None:
     store.save("rad", ad, teaser_hash="x", desc_hash="y", matched=True, notified=True)
-    store.set_watched("rad", ad, watched)
+    store.set_watched(ad, watched)
 
 
 def test_resync_watched_hearted_row_makes_listing_watched(store: Store) -> None:

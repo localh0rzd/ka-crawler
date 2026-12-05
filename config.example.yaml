@@ -24,6 +24,8 @@ kleinanzeigen:
   max_pages: 5                      # result pages (25 listings each) a normal poll reads while it
                                     # has not reached a known listing (default 5; integer >= 1)
   seed_pages: 3                     # result pages read on a search's first run (default 3; >= 1)
+  hearted_interval: 300             # seconds between re-checks of Hearted listings (default: the
+                                    # value of interval; minimum 60)
   backoff_max: 21600                # longest wait in seconds after repeated failures or blocks
                                     # (default 21600 = 6 h; minimum 300, the first step)
   searches:
@@ -39,6 +41,7 @@ kleinanzeigen:
                                     # not allowed without one
       # chat_id: 123456789          # optional, defaults to telegram.default_chat_id (may be a channel id)
       private_only: false           # skip commercial sellers
+      shipping: any                 # any | shippable (drop "Nur Abholung") | pickup_only (only those)
       backfill: false               # true: also notify about matches already online on first run
       # categories: optional. Ids: the number after the "c" in a Kleinanzeigen category page URL
       # (e.g. .../s-fahrraeder/c217), or see https://www.kleinanzeigen.de/s-kategorien.html.

@@ -11,7 +11,7 @@ from md_crawler.config import Config, Watch
 from md_crawler.testing import FakeMydealz, thread_json
 from md_crawler.cycle import backoff_delay
 from md_crawler.store import Store
-from tgpost import Post, PostKey
+from tgpost import Post, PostKey, SendProgress, SentMessage
 from tgpost.testing import FakeClock
 
 from watcher.mydealz import MydealzSource
@@ -28,6 +28,13 @@ class RecordingTelegram:
 
     def send_post(self, chat_id, key, post, on_progress=lambda p: None):  # type: ignore[no-untyped-def]
         self.posts.append((chat_id, key, post))
+
+
+def seed_post(db: Path, key: PostKey) -> None:
+    """Put a sent Post of `key` into the Message map, as the Source's earlier run left it."""
+    store = Store(db)
+    store.posts.save_progress(key, SendProgress(True, 1, (), (SentMessage(5, 1, "header", 0),)))
+    store.close()
 
 
 def make(tmp_path: Path, site: FakeMydealz, *, interval: float = 100.0):
@@ -151,6 +158,7 @@ def test_a_hearted_thread_is_rechecked_by_the_session_and_an_unhearted_one_is_no
     clock, tg = FakeClock(), EditingTelegram()
     source.prepare(tmp_path / "s.db", clock.sleep)
     ctx = SourceContext(tmp_path / "s.db", tg, clock, clock.sleep, lambda: False)  # type: ignore[arg-type]
+    seed_post(tmp_path / "s.db", PostKey("mydealz", "w", "1"))
     session = source.open(ctx)
     key = PostKey("mydealz", "w", "1")
     session.recheck()
@@ -173,7 +181,7 @@ def test_prepare_makes_a_recently_checked_hearted_thread_due_again(tmp_path: Pat
     db = tmp_path / "s.db"
     store = Store(db)
     store.on_hearted(PostKey("mydealz", "w", "1"), True)
-    store.mark_checked("w", "1", 1_000.0)
+    store.mark_checked("1", 1_000.0)
     assert store.due_rechecks(1_010.0, 3600.0, 10) == []
     store.close()
     site = FakeMydealz()
@@ -182,7 +190,7 @@ def test_prepare_makes_a_recently_checked_hearted_thread_due_again(tmp_path: Pat
     )
     source.prepare(db, FakeClock().sleep)
     store = Store(db)
-    assert store.due_rechecks(1_010.0, 3600.0, 10) == [("w", "1", None)]
+    assert store.due_rechecks(1_010.0, 3600.0, 10) == [("1", None)]
     store.close()
     source.close()
 
@@ -196,6 +204,7 @@ def test_no_recheck_runs_right_after_a_blocked_poll(tmp_path: Path):
     clock, tg = FakeClock(), EditingTelegram()
     source.prepare(tmp_path / "s.db", clock.sleep)
     ctx = SourceContext(tmp_path / "s.db", tg, clock, clock.sleep, lambda: False)  # type: ignore[arg-type]
+    seed_post(tmp_path / "s.db", PostKey("mydealz", "w", "1"))
     session = source.open(ctx)
     session.apply_hearts([Heart(PostKey("mydealz", "w", "1"), True)])
     site.status = 429

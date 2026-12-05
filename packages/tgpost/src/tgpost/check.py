@@ -46,6 +46,11 @@ CHANNEL_RIGHTS = (
     ("Delete messages", "can_delete_messages"),
 )
 Rights = tuple[tuple[str, bool], ...]  # (what the bot may do, whether it may), in report order
+HEARTED_REACTIONS = ("❤", "💔")  # the Hearted chat must allow both (start and stop following)
+STALE_HEARTED = (
+    "this chat was last checked before the Hearted chat existed; send its @username here "
+    "(or forward one of its posts) to check it again.",
+)
 
 
 @dataclass(frozen=True)
@@ -75,10 +80,18 @@ class ChatCheck:
     linked_status: str = ""
     linked_rights: Rights = ()
     problems: tuple[str, ...] = ()
+    # What the Hearted chat needs on top of `problems`: why this chat cannot be the Hearted chat
+    # (no delete right, ❤ or 💔 not an allowed reaction). Independent of `ok`.
+    hearted_problems: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
         return not self.problems
+
+    @property
+    def hearted_ok(self) -> bool:
+        """Usable as the Hearted chat: the bot can post there and the extra checks pass."""
+        return not self.problems and not self.hearted_problems
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -87,7 +100,7 @@ class ChatCheck:
             "linked_id": self.linked_id, "linked_title": self.linked_title,
             "linked_status": self.linked_status,
             "linked_rights": [list(r) for r in self.linked_rights],
-            "problems": list(self.problems),
+            "problems": list(self.problems), "hearted_problems": list(self.hearted_problems),
         }
 
     @staticmethod
@@ -98,6 +111,8 @@ class ChatCheck:
             data["linked_id"], data["linked_title"], data["linked_status"],
             tuple((str(a), bool(b)) for a, b in data["linked_rights"]),
             tuple(str(p) for p in data["problems"]),
+            tuple(str(p) for p in data["hearted_problems"]) if "hearted_problems" in data
+            else STALE_HEARTED,
         )
 
 
@@ -217,6 +232,7 @@ def inspect_chat(
         linked = chat.get("linked_chat_id")
         can_send = (chat.get("permissions") or {}).get("can_send_messages")
         title = chat_name(chat)
+        reactions = chat.get("available_reactions")
     except TelegramConfigError:
         raise
     except (TelegramError, AttributeError) as exc:
@@ -232,9 +248,12 @@ def inspect_chat(
                 f"the bot cannot write to this private chat ({_describe(exc)}); open the bot "
                 "in Telegram and press Start (or unblock it)",))
         return ChatCheck(chat_id, kind, title)
-    status, rights, problem = _inspect_member(call, chat_id, kind, bot_id, can_send)
+    status, rights, problem, can_delete = _inspect_member(call, chat_id, kind, bot_id, can_send)
     problems = [problem] if problem else []
-    result = ChatCheck(chat_id, kind, title, status, rights)
+    result = ChatCheck(
+        chat_id, kind, title, status, rights,
+        hearted_problems=_hearted_problems(can_delete, reactions),
+    )
     if kind == "channel" and is_target and isinstance(linked, int) and not isinstance(linked, bool):
         group = _inspect_discussion(call, chat_id, linked, bot_id, can_read_all)
         result = replace(
@@ -243,6 +262,35 @@ def inspect_chat(
         )
         problems += group.problems
     return replace(result, problems=tuple(problems))
+
+
+def _hearted_problems(can_delete: bool, available: object) -> tuple[str, ...]:
+    """Why the chat cannot be the Hearted chat: the bot needs the delete right (it deletes the
+    Hearted copy of an item that is no longer followed) and ❤ and 💔 must be allowed reactions
+    (❤ starts following, 💔 stops it). `available` is getChat's `available_reactions`: absent
+    (python-telegram-bot: None) means every reaction is allowed, a list names the allowed ones."""
+    problems: list[str] = []
+    if not can_delete:
+        problems.append(
+            "the bot may not delete messages here; allow it Delete messages (an administrator "
+            "right) so it can remove the copy of an item that is no longer followed.")
+    if isinstance(available, list):
+        allowed = {_emoji(item) for item in available}
+        missing = [e for e in HEARTED_REACTIONS if e not in allowed]
+        if missing:
+            names = " and ".join(missing)
+            problems.append(
+                f"{names} {'is' if len(missing) == 1 else 'are'} not allowed as a reaction here; "
+                "allow all reactions, or at least ❤ and 💔, in the chat's Reactions settings.")
+    return tuple(problems)
+
+
+def _emoji(reaction: object) -> str:
+    """The emoji of one `ReactionType` (without the variation selector some clients add); ""
+    for a custom or paid reaction."""
+    if isinstance(reaction, dict) and reaction.get("type") == "emoji":
+        return str(reaction.get("emoji", "")).replace("\ufe0f", "")
+    return ""
 
 
 def chat_name(chat: Mapping[str, Any]) -> str:
@@ -267,7 +315,7 @@ def _inspect_discussion(
         return ChatCheck(group_id, "?", "", problems=(
             f"cannot look up the {where} ({_describe(exc)}). "
             "Add the bot to the group as an administrator",))
-    status, rights, problem = _inspect_member(call, group_id, kind, bot_id, can_send, where)
+    status, rights, problem, _ = _inspect_member(call, group_id, kind, bot_id, can_send, where)
     problems: list[str] = []
     if problem:
         problems.append(f"{problem} Add the bot to the group as an administrator.")
@@ -283,16 +331,17 @@ def _inspect_discussion(
 def _inspect_member(
     call: Call, chat_id: int | str, kind: str, bot_id: int, group_can_send: object,
     where: str = "this chat",
-) -> tuple[str, Rights, str | None]:
-    """The bot's membership status in a channel or group, what it may do there, and what is
-    wrong (None: it can post)."""
+) -> tuple[str, Rights, str | None, bool]:
+    """The bot's membership status in a channel or group, what it may do there, what is
+    wrong (None: it can post) and whether it may delete messages there."""
     try:
         member = call("getChatMember", chat_id=chat_id, user_id=bot_id)
         status = str(member.get("status"))
     except TelegramConfigError:
         raise
     except (TelegramError, AttributeError) as exc:
-        return "", (), f"cannot read the bot's membership in {where} ({_describe(exc)})"
+        return "", (), f"cannot read the bot's membership in {where} ({_describe(exc)})", False
+    can_delete = status == "creator" or member.get("can_delete_messages") is True
     if kind == "channel":
         rights: Rights = tuple(
             (label, status == "creator" or member.get(key) is True)
@@ -301,35 +350,35 @@ def _inspect_member(
     else:
         rights = (("Send messages", _may_send(status, member, group_can_send)),)
     if status == "creator":
-        return status, rights, None
+        return status, rights, None, can_delete
     if kind == "channel":
         if status != "administrator" or member.get("can_post_messages") is not True:
             return status, rights, (
                 f"the bot is not an administrator of {where} with the Post messages right; "
                 "add it as an administrator and allow it to post messages."
-            )
-        return status, rights, None
+            ), can_delete
+        return status, rights, None, can_delete
     if kind not in GROUP_TYPES:
-        return status, rights, f"unsupported chat type {kind!r}"
+        return status, rights, f"unsupported chat type {kind!r}", can_delete
     if status == "administrator":
-        return status, rights, None
+        return status, rights, None, can_delete
     if status == "member":
         if group_can_send is False:
             return status, rights, (
                 f"members of {where} may not send messages; make the bot an administrator "
                 "or allow members to send messages."
-            )
+            ), can_delete
     elif status == "restricted":
         if member.get("is_member") is not True or member.get("can_send_messages") is not True:
             return status, rights, (
                 f"the bot is restricted in {where} and may not send messages; lift the "
                 "restriction or make the bot an administrator."
-            )
+            ), can_delete
     else:  # left, kicked, or something unknown
         return status, rights, (
             f"the bot is not a member of {where} (status: {status}); add it to the group."
-        )
-    return status, rights, None
+        ), can_delete
+    return status, rights, None, can_delete
 
 
 def _may_send(status: str, member: dict[str, Any], group_can_send: object) -> bool:

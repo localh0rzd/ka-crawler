@@ -280,12 +280,20 @@ def test_every_fetch_field_reseeds(tg: FakeTelegram, db: Path, change: str):
 @pytest.mark.parametrize("change", [
     "term: rennrad\nprivate_only: true\n", "term: rennrad\nmatch:\n  any: [carbon]\n",
     "term: rennrad\nbackfill: true\n", "term: rennrad\nchat_id: 5\n",
+    "term: rennrad\nshipping: pickup_only\n",
 ])
 def test_a_filter_change_never_reseeds(tg: FakeTelegram, db: Path, change: str):
     src = FakeSource("kleinanzeigen")
     ask(tg, db, f"/edit rad\nname: rad\n{change}", live=[src])
     wait_until(lambda: bool(src.applied))
     assert src.applied[0][1] == []
+
+
+def test_edit_saves_shipping_and_refuses_an_unknown_value(tg: FakeTelegram, db: Path):
+    before = stored(db)
+    [reply] = ask(tg, db, "/edit rad\nname: rad\nterm: rennrad\nshipping: sometimes\n")
+    assert "shipping" in reply and "any, shippable, pickup_only" in reply
+    assert stored(db) == before
 
 
 def test_edit_cannot_change_the_name(tg: FakeTelegram, db: Path):

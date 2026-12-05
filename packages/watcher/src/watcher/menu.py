@@ -24,7 +24,7 @@ Extending it (later tickets add field buttons, prompts, screens):
     @menu.prompt_action("clear")                # a button on such a prompt (e.g. [Clear])
     def _(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Done: ...
 
-Toggles and choices are declared per Source (`ToggleField`, `MultiField` in `sources.py`) and need no
+Toggles and choices are declared per Source (`ToggleField`, `ChoiceField`, `MultiField` in `sources.py`) and need no
 code here; a `watch_screen` or `watch_action` handler may raise `Refused`, or let a `ConfigError` of `save_watch` rise, to answer with a toast and leave the screen.
 
 Replies (spec 4, 6): `Ask.text` names the field and its current value; `Ask.apply(ctx, view,
@@ -60,13 +60,14 @@ from .adminchat import (
     find_watch,
     watch_token,
 )
-from .chatreport import chat_label, list_chats
+from .chatreport import apply_hearted, chat_label, find_known, hearted_refusal, list_chats
 from .source import CategoryNode, Place
 from .sources import (
     SOURCES,
     CardField,
     CategoryField,
     LocationField,
+    ChoiceField,
     MultiField,
     TermField,
     TermGroup,
@@ -102,6 +103,7 @@ MATCH = "wx"  # a Watch's Match screen, args: source, token
 VALUE = "vf"  # ask for a ValueField, args: source, token, field code
 VALUE_CLEAR = "vc"  # [Clear] on its prompt
 TOGGLE = "tg"  # flip an on/off field, args: source, token, field code
+CHOICE = "cy"  # move a choice field to its next option, args: source, token, field code
 MULTI = "mf"  # a multi-select screen, args: source, token, field code
 MULTI_FLIP = "mt"  # flip one option of it, args: source, token, field code, option
 MULTI_DEFAULT = "md"  # [Default] on it: clear the key
@@ -117,6 +119,9 @@ SETTINGS = "settings"  # the Settings screen: a button per Source that has setti
 SETTINGS_SOURCE = "ss"  # one Source's settings card, args: source
 SETTING = "sv"  # ask for one setting, args: source, field code
 SETTING_CLEAR = "sc"  # [Clear] on its prompt
+HEARTED = "hc"  # the Hearted chat screen (Settings): the current choice and a button per candidate
+HEARTED_SET = "hs"  # a candidate was chosen, args: chat id
+HEARTED_UNSET = "hu"  # [Unset]
 LOCATION = "lc"  # [Location]: ask for a city, args: source, token
 LOCATION_NATIONWIDE = "ln"  # [Nationwide] on that prompt
 LOCATION_PICK = "lp"  # a suggested place, args: source, token, offer key, index
@@ -605,10 +610,29 @@ def _is_on(watch: Mapping[str, Any], field: ToggleField) -> bool:
     return get_path(watch, field.path) is True
 
 
+def _choice_field(source: str, code: str) -> ChoiceField:
+    return _by_code(SOURCES[source].choice_fields, code)
+
+
+def _current_choice(watch: Mapping[str, Any], field: ChoiceField) -> str:
+    """The stored option; unset, or a value that is no option, reads as the default."""
+    value = get_path(watch, field.path)
+    return value if value in dict(field.options) else field.default
+
+
+def _next_choice(watch: Mapping[str, Any], field: ChoiceField) -> str:
+    values = [value for value, _ in field.options]
+    return values[(values.index(_current_choice(watch, field)) + 1) % len(values)]
+
+
 def _toggle_rows(view: WatchView, group: str) -> list[list[Button]]:
     buttons = [(f"{'✅' if _is_on(view.watch, field) else '⬜'} {field.label}",
                 watch_button(TOGGLE, view, field.code))
                for field in SOURCES[view.source].toggle_fields if field.group == group]
+    if group == "filters":  # a choice button sits beside the toggles
+        buttons += [(f"{field.label}: {dict(field.options)[_current_choice(view.watch, field)]}",
+                     watch_button(CHOICE, view, field.code))
+                    for field in SOURCES[view.source].choice_fields if field.group == group]
     return [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
 
 
@@ -803,8 +827,14 @@ def _num(value: float) -> str:
     return str(int(value)) if float(value).is_integer() else str(value)
 
 
-def _setting_now(field: SettingField, current: Any) -> str:
+def _setting_now(field: SettingField, current: Any, stored: Mapping[str, Any] | None = None) -> str:
+    """The value of the setting, or what an unset one means; `stored`: the Source's settings,
+    for a setting that defaults to another one (`SettingField.as_key`)."""
     if current is None:
+        if field.as_key is not None:
+            other = (stored or {}).get(field.as_key)
+            value = field.default() if other is None else other
+            return f"{UNSET} (default: as {field.as_key}, {_num(value)} {field.unit})"
         return f"{UNSET} (default {_num(field.default())} {field.unit})"
     return f"{_num(current)} {field.unit}"
 
@@ -816,13 +846,41 @@ def settings_screen() -> Screen:
     text = ("Settings of which Source? You change each setting by replying to a prompt; "
             "/settings <source> with a YAML block sets them all at once." if rows
             else "No Source has settings.")
-    return Screen(text, [*rows, [back_button(HOME)]])
+    text += "\nThe Hearted chat is for all Sources."
+    return Screen(text, [*rows, [("Hearted chat", menu_button(HEARTED))], [back_button(HOME)]])
+
+
+def hearted_screen(ctx: AdminContext, note: str = "") -> Screen:
+    """The Hearted chat: what it is now, and a button for each Known chat that can be it (its
+    check passed, and it has the delete right and allows ❤ and 💔). Known chats that cannot are
+    listed with why; unset returns to Change notices as replies to the original Posts."""
+    current = ctx.store.hearted_chat()
+    shown = ctx.store.known_chat(current.chat_id) if current is not None else None
+    lines = [f"Hearted chat: {chat_label(ctx.store, current.chat_id)}" if current is not None
+             else "Hearted chat: not set (Change notices reply to the original Posts)."]
+    lines.append("One chat for all Sources, where each Hearted item is copied and followed. "
+                 "Choose a Known chat; keep it unmuted and mute the Watch chats instead.")
+    rows: list[list[Button]] = []
+    for known in ctx.store.known_chats():
+        if not known.usable or known.gone:
+            continue
+        reason = hearted_refusal(known)
+        if reason is not None:
+            lines.append(f'"{known.title}" can\'t be it yet: {reason}')
+        elif current is None or current.chat_id != known.chat_id:
+            rows.append([(known.title, menu_button(HEARTED_SET, str(known.chat_id)))])
+    if shown is not None and not shown.hearted_usable:
+        lines.append("It does not pass the checks any more; see its report in /chats.")
+    if current is not None:
+        rows.append([("Unset", menu_button(HEARTED_UNSET))])
+    rows.append([back_button(SETTINGS)])
+    return Screen((f"{note}\n\n" if note else "") + "\n".join(lines), rows)
 
 
 def source_settings_screen(ctx: AdminContext, spec: SourceSpec, note: str = "") -> Screen:
     """One Source's settings: every setting with its value or default, each a button."""
     stored = source_settings(ctx, spec.name)
-    lines = [f"{field.label}: {_setting_now(field, stored.get(field.key))}"
+    lines = [f"{field.label}: {_setting_now(field, stored.get(field.key), stored)}"
              for field in spec.settings_fields]
     text = (f"{note}\n\n" if note else "") + f"{spec.title} settings:\n" + "\n".join(lines)
     rows: list[list[Button]] = [[(field.label, menu_button(SETTING, spec.name, field.code))]
@@ -1097,6 +1155,27 @@ def register(d: Dispatcher) -> Menu:
     def _settings(ctx: AdminContext, args: Sequence[str]) -> Screen:
         return settings_screen()
 
+    @menu.screen(HEARTED)
+    def _hearted(ctx: AdminContext, args: Sequence[str]) -> Screen:
+        return hearted_screen(ctx)
+
+    @menu.action(HEARTED_SET)
+    def _hearted_set(ctx: AdminContext, args: Sequence[str]) -> None:
+        known = find_known(ctx.store, _arg(args, 0))
+        if known is None:
+            raise Refused("That chat is not known (any more).")
+        reason = hearted_refusal(known)
+        if reason is not None:
+            ctx.say(f'"{known.title}" can\'t be the Hearted chat: {reason}')
+            raise Refused("Can't be the Hearted chat: see the message.")
+        copying = apply_hearted(ctx, known)
+        ctx.show(*_unpack(hearted_screen(ctx, f'Hearted chat set to "{known.title}". {copying}')))
+
+    @menu.action(HEARTED_UNSET)
+    def _hearted_unset(ctx: AdminContext, args: Sequence[str]) -> None:
+        text = apply_hearted(ctx, None)
+        ctx.show(*_unpack(hearted_screen(ctx, f"Hearted chat unset. {text}")))
+
     @menu.screen(SETTINGS_SOURCE)
     def _settings_source(ctx: AdminContext, args: Sequence[str]) -> Screen:
         return source_settings_screen(ctx, _settings_spec(_arg(args, 0)))
@@ -1105,9 +1184,9 @@ def register(d: Dispatcher) -> Menu:
     def _setting(ctx: AdminContext, args: Sequence[str]) -> None:
         spec = _settings_spec(_arg(args, 0))
         field = _setting_field(spec, _arg(args, 1))
-        current = source_settings(ctx, spec.name).get(field.key)
+        stored = source_settings(ctx, spec.name)
         text = (f"Send the new {field.label} for {spec.title}, a number"
-                f" ({field.unit_word}).\nNow: {_setting_now(field, current)}")
+                f" ({field.unit_word}).\nNow: {_setting_now(field, stored.get(field.key), stored)}")
         _ask_setting(ctx, spec, field, text, ctx.message_id)
 
     @menu.action(SETTING_CLEAR)
@@ -1168,6 +1247,14 @@ def register(d: Dispatcher) -> Menu:
         on = not _is_on(view.watch, field)
         new = with_value(view.watch, field.path, True if on else None)  # off: the key is removed
         return _save(ctx, view, new, field.label)
+
+    @menu.watch_action(CHOICE)
+    def _choice(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> str:
+        field = _choice_field(view.source, _arg(args, 0))
+        chosen = _next_choice(view.watch, field)
+        # the default is the absent key, like a toggle that is off
+        new = with_value(view.watch, field.path, None if chosen == field.default else chosen)
+        return _save(ctx, view, new, f"{field.label} ({dict(field.options)[chosen]})")
 
     @menu.watch_screen(MULTI)
     def _multi(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:

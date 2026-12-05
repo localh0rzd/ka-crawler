@@ -59,6 +59,19 @@ def test_full_config_loads(tmp_path: Path):
     assert second.location_id == 4233 and second.location is None
 
 
+def test_shipping_defaults_to_any_and_accepts_the_three_values(tmp_path: Path):
+    assert load_config(write(tmp_path, BASE), ENV).searches[0].shipping == "any"
+    for value in ("any", "shippable", "pickup_only"):
+        cfg = load_config(write(tmp_path, BASE + f"    shipping: {value}\n"), ENV)
+        assert cfg.searches[0].shipping == value
+
+
+@pytest.mark.parametrize("value", ["pickup", "true", "''", "1", "Shippable"])
+def test_invalid_shipping_names_the_allowed_values(tmp_path: Path, value: str):
+    msg = bad(tmp_path, BASE + f"    shipping: {value}\n")
+    assert "shipping" in msg and "any, shippable, pickup_only" in msg and "'x'" in msg
+
+
 def bad(tmp_path: Path, text: str, env=ENV) -> str:
     with pytest.raises(ConfigError) as exc:
         load_config(write(tmp_path, text), env)

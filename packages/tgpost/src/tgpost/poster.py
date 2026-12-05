@@ -45,6 +45,7 @@ ALLOWED_UPDATES = [
     "message", "message_reaction", "message_reaction_count", "callback_query", "my_chat_member",
 ]
 HEART = "❤"
+BROKEN_HEART = "💔"  # on a Hearted copy: stop following the item
 MAX_FILE_BYTES = 256 * 1024  # largest file `download_file` accepts by default
 
 
@@ -75,7 +76,11 @@ class PostSender(Protocol):
 
     def mark_gone(self, key: PostKey, marker: str, replaces: str = "") -> None: ...
 
-    def reply_to_post(self, key: PostKey, chat_id: int | str, text: str) -> None: ...
+    def mark_post(self, key: PostKey, marker: str) -> None: ...
+
+    def reply_to_post(
+        self, key: PostKey, chat_id: int | str, text: str, *, in_channel: bool = False
+    ) -> None: ...
 
     def send_warning(self, chat_id: int | str, text: str) -> None: ...
 
@@ -86,9 +91,10 @@ class Poster:
     """The one owner of the bot: sends Posts, reads reactions, edits and deletes Posts.
 
     `download` fetches the bytes of a Post photo URL. `on_hearted(key, hearted)` is called for
-    every reaction on a mapped message, with whether the Post is hearted now (any of its
-    messages is); it runs before the update is confirmed, so an error in it (e.g. a storage
-    error) leaves the update to be redelivered.
+    every reaction on a mapped message, with whether its item is Hearted now (a message of any
+    Post of the item carries a ❤: Hearted belongs to the item, not to one Post); it runs before
+    the update is confirmed, so an error in it (e.g. a storage error) leaves the update to be
+    redelivered.
     """
 
     def __init__(
@@ -101,6 +107,7 @@ class Poster:
         download: Callable[[str], bytes],
         on_hearted: Callable[[PostKey, bool], None] = lambda key, hearted: None,
         on_update: Callable[[dict[str, Any]], None] = lambda update: None,
+        hearted_chat: Callable[[], int | None] | None = None,
     ) -> None:
         self._http = http
         self._token = token
@@ -110,6 +117,7 @@ class Poster:
         self._download = download
         self._on_hearted = on_hearted
         self._on_update = on_update
+        self._hearted_chat = hearted_chat  # None: every chat's copies count (no Hearted chat known)
         self._last_send_end: float | None = None
         self._comments: dict[int | str, CommentTarget] = {}
         self._offset = 0  # getUpdates offset: every update below it is confirmed
@@ -211,6 +219,15 @@ class Poster:
                     chat_id,
                 )
 
+    def _comment_target(self, chat_id: int | str) -> CommentTarget | None:
+        """The comments mode of the chat: found by the id it was configured with, or by the
+        numeric id of the channel (the Message map holds that one, for a Post whose Watch is
+        paused or removed)."""
+        target = self._comments.get(chat_id)
+        if target is None and isinstance(chat_id, int):
+            target = next((t for t in self._comments.values() if t.channel_id == chat_id), None)
+        return target
+
     def _poll_updates(self, timeout: int = FORWARD_POLL_TIMEOUT_S) -> int:
         """One getUpdates call; records every automatic forward and every heart reaction seen.
         An update is confirmed (the offset moves past it) only once it was recorded; one that
@@ -278,15 +295,27 @@ class Poster:
             return
         count = update.get("message_reaction_count")
         if count:  # channels: anonymous totals per reaction
+            if any(_is_reaction(r.get("type"), BROKEN_HEART) and int(r.get("total_count", 0)) > 0
+                   for r in count.get("reactions", [])):
+                stopped = self._stop_copy(int(count["chat"]["id"]), int(count["message_id"]))
+                if stopped is not None:  # any message of a Hearted copy: stop following
+                    self._report(stopped)
+                    return
             hearted = any(
                 _is_heart(r.get("type")) and int(r.get("total_count", 0)) > 0
                 for r in count.get("reactions", [])
             )
             self._report(self._store.set_hearted(
-                int(count["chat"]["id"]), int(count["message_id"]), hearted))
+                int(count["chat"]["id"]), int(count["message_id"]), hearted, from_count=True))
             return
         change = update.get("message_reaction")
         if change:  # groups / private chats: one user's change
+            if (any(_is_reaction(r, BROKEN_HEART) for r in change.get("new_reaction", []))
+                    and not any(_is_reaction(r, BROKEN_HEART) for r in change.get("old_reaction", []))):
+                stopped = self._stop_copy(int(change["chat"]["id"]), int(change["message_id"]))
+                if stopped is not None:
+                    self._report(stopped)
+                    return
             now = any(_is_heart(r) for r in change.get("new_reaction", []))
             before = any(_is_heart(r) for r in change.get("old_reaction", []))
             if now or before:
@@ -294,6 +323,16 @@ class Poster:
                 self._report(self._store.set_user_heart(
                     int(change["chat"]["id"]), int(change["message_id"]), int(who.get("id", 0)), now
                 ))
+
+    def _stop_copy(self, chat_id: int, message_id: int) -> tuple[PostKey, bool] | None:
+        """A 💔 on a copy stops it only in the current Hearted chat (when the Poster knows it):
+        copies in a former chat, or with no Hearted chat set, are left alone."""
+        if self._hearted_chat is None:
+            return self._store.stop_copy(chat_id, message_id)
+        current = self._hearted_chat()
+        if current is None:
+            return None
+        return self._store.stop_copy(chat_id, message_id, current_chat=current)
 
     def _report(self, result: tuple[PostKey, bool] | None) -> None:
         if result is not None:
@@ -497,7 +536,7 @@ class Poster:
         (PostStore.save_progress) and `on_progress` is called. Raises TelegramError; whatever
         was confirmed before stays confirmed.
         """
-        target = self._comments.get(chat_id)
+        target = self._comment_target(chat_id)
         progress = self._store.progress(key)
 
         def confirmed(new: SendProgress) -> SendProgress:
@@ -712,13 +751,35 @@ class Poster:
                 self._edit_text(first, (marker + old)[:MESSAGE_LIMIT])
         self._store.delete_messages(key)
 
-    def reply_to_post(self, key: PostKey, chat_id: int | str, text: str) -> None:
+    def mark_post(self, key: PostKey, marker: str) -> None:
+        """Put `marker` on a line of its own in front of the Post's caption / header and keep
+        tracking it. Done once: a caption that starts with `marker` is left as it is. Does
+        nothing for a Post that is not tracked. Raises TelegramError."""
+        rows = self._store.messages(key)
+        first = next((r for r in rows if r.role == "album" and r.pos == 0), None)
+        first = first or next((r for r in rows if r.role == "header"), None)
+        if first is None or (first.text or "").startswith(marker):
+            return
+        old = first.text or ""
+        stem = marker.split(" https://")[0]
+        if old.startswith(stem + " https://") and "\n" in old:  # a marker of an earlier copy
+            old = old.split("\n", 1)[1]
+        if first.role == "album":
+            self._edit_caption(first, marked_caption(old, marker + "\n"))
+        else:
+            self._edit_text(first, (marker + "\n" + old)[:MESSAGE_LIMIT])
+
+    def reply_to_post(
+        self, key: PostKey, chat_id: int | str, text: str, *, in_channel: bool = False
+    ) -> None:
         """Send `text` as a reply to the Post: in its chat, or in the comment thread under its
-        channel post in comments mode. Does nothing for a Post that is not tracked."""
+        channel post in comments mode. `in_channel`: in comments mode reply to the channel
+        post itself, not in the comment thread (a Change notice that must be seen in the
+        channel). Does nothing for a Post that is not tracked."""
         rows = self._store.messages(key)
         if not rows:
             return
-        target = self._comments.get(chat_id)
+        target = None if in_channel else self._comment_target(chat_id)
         has_album = any(r.role == "album" for r in rows)
         kind = "album" if has_album else ("header_post" if target is not None else "text")
         dest, reply_to = self._destination(kind, target, rows, reply_in_chat=True)
@@ -759,7 +820,7 @@ class Poster:
         rows = store.messages(key)
         if not rows:
             return
-        target = self._comments.get(chat_id)
+        target = self._comment_target(chat_id)
         album = [r for r in rows if r.role == "album"]
         kind = "album" if album else ("header_post" if target is not None else "text")
         photos = post.photos
@@ -912,10 +973,21 @@ class Poster:
             ])
 
 
-def _is_heart(reaction: object) -> bool:
+def _is_reaction(reaction: object, emoji: str) -> bool:
     if not isinstance(reaction, dict) or reaction.get("type") != "emoji":
         return False
-    return str(reaction.get("emoji", "")).replace("\ufe0f", "") == HEART
+    return str(reaction.get("emoji", "")).replace("\ufe0f", "") == emoji
+
+
+def _is_heart(reaction: object) -> bool:
+    return _is_reaction(reaction, HEART)
+
+
+def is_missing_message(exc: TelegramError) -> bool:
+    """Telegram says a message it was asked to edit, delete or reply to does not exist (any
+    "message ... not found" 400, not "chat not found")."""
+    text = _description(exc)
+    return exc.status_code == 400 and "message" in text and "not found" in text
 
 
 def _description(exc: TelegramError) -> str:

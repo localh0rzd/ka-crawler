@@ -20,6 +20,10 @@ _SELLER_RE = re.compile(r'"ad_seller_type":"(\w+)"')
 _AD_ID_RE = re.compile(r"/(\d+)-\d+-\d+(?:[/?#]|$)")
 _URL_CATEGORY_RE = re.compile(r"/\d+-(\d+)-\d+(?:[/?#]|$)")
 _TRACKING_AD_ID_RE = re.compile(r'"adid":"(\d+)"')
+_SHIPPING_MARKERS: dict[str, Literal["shippable", "pickup_only"]] = {
+    "Versand möglich": "shippable",
+    "Nur Abholung": "pickup_only",
+}
 _RESERVED_RE = re.compile(r"showPausedVeil\s*:\s*true")
 _PRICE_RE = re.compile(r"(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?")
 
@@ -125,6 +129,8 @@ def parse_listing_page(page_html: str) -> Listing:
     amount, negotiable = parse_price(price_text)
     seller = _SELLER_RE.search(page_html)
     seller_type: Literal["private", "commercial"] = "commercial" if seller is not None and seller.group(1) == "Trade" else "private"
+    shipping_node = tree.css_first(".boxedarticle--details--shipping")
+    shipping = _SHIPPING_MARKERS.get(_clean(shipping_node.text())) if shipping_node else None
     loc_node = tree.css_first("#viewad-locality")
     photos: list[str] = []
     for img in tree.css(".galleryimage-element img"):
@@ -142,6 +148,7 @@ def parse_listing_page(page_html: str) -> Listing:
         seller_type=seller_type,
         location=_clean(loc_node.text()) if loc_node is not None else "",
         description=_text_with_newlines(desc_node),
+        shipping=shipping,
         reserved=_RESERVED_RE.search(page_html) is not None,
         photo_urls=photos,
     )

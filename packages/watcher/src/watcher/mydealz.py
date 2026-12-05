@@ -19,9 +19,8 @@ from md_crawler.store import Store
 from tgpost import ChatUse
 from watchconfig import ConfigError
 
-from .source import CategoryNode, Change, Forget, Heart, Place, PostCurrent, Reseed, Rename, SourceContext, SourceSession
+from .source import Backfill, CategoryNode, Change, Forget, Heart, Place, PostCurrent, Reseed, Rename, SourceContext, SourceSession
 from .progress import PostCurrentStatus
-from .watchstore import WatchStore
 
 log = logging.getLogger(__name__)
 
@@ -125,7 +124,6 @@ class _Session:
         self._config, self._store, self._http = config, store, http
         self._schedule, self._ctx = schedule, ctx
         self._blocked = False  # the last poll was blocked: no re-check this cycle
-        self._paused = self._read_paused()
         self._client = MdClient(http, ctx.sleep)
 
     def due_at(self) -> float:
@@ -135,15 +133,8 @@ class _Session:
         for heart in hearts:
             self._store.on_hearted(heart.key, heart.hearted)
 
-    def _read_paused(self) -> frozenset[str]:
-        """The paused Watches are not in the config, but their Hearted Threads must not be
-        stopped for that (resuming brings them back): they are skipped, not re-checked."""
-        with WatchStore(self._ctx.db_path) as store:
-            return frozenset(store.paused_names("mydealz"))
-
     def apply_changes(self, section: Mapping[str, Any], changes: Sequence[Change]) -> None:
         self._config = self._source.reload(section)  # e.g. a new interval: used by the next poll
-        self._paused = self._read_paused()
         for change in changes:
             if isinstance(change, Reseed):
                 self._store.reseed(change.watch)  # the next poll records the Threads silently
@@ -156,6 +147,8 @@ class _Session:
                 self._move_state(change.watch, None)
             elif isinstance(change, Rename):
                 self._move_state(change.old, change.new)
+            elif isinstance(change, Backfill):
+                self._wake()  # the re-check then copies the Hearted Threads into the new chat
             else:
                 log.warning("mydealz: %r is not supported yet", change)
 
@@ -205,7 +198,8 @@ class _Session:
         report = run_recheck(
             self._config, self._store, self._http, poster=self._ctx.telegram, now=time.time,
             state=self._schedule.state, clock=self._ctx.clock, sleep=self._ctx.sleep,
-            rng=self._schedule.rng, skip=self._paused, should_stop=self._ctx.should_stop,
+            rng=self._schedule.rng, should_stop=self._ctx.should_stop,
+            hearted_chat=self._ctx.hearted_chat,
         )
         if report.retry_after is not None:  # blocked: the list polls back off as well
             self._schedule.next_due = max(

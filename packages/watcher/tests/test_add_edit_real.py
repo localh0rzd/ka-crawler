@@ -206,7 +206,7 @@ def test_a_fetch_change_reseeds_without_posting_and_keeps_a_hearted_post(world: 
         ad = listing_id("no_photos")
         with Store(db) as s:  # as if its Post was hearted: the record is notified and watched
             s.save("rad", ad, teaser_hash="h", desc_hash="d", matched=True, notified=True)
-            s.set_watched("rad", ad, True)
+            s.set_watched(ad, True)
         world.set_search(item("no_photos"), item("commercial"))  # what is online after the edit
         world.add_listing("commercial")
         reply = r.say("/edit rad\nname: rad\nterm: gravel\nlocation_id: 4233\nradius_km: 10\n")

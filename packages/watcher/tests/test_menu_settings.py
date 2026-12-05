@@ -62,7 +62,7 @@ def test_settings_lists_the_sources_with_settings_and_the_card_shows_values_and_
 ):
     with Running([], tg, db, source_builder=Sources()):
         card = open_source_card(tg)
-    assert labels(edits(tg)[0]) == ["Kleinanzeigen", "mydealz", "⬅ Back"]
+    assert labels(edits(tg)[0]) == ["Kleinanzeigen", "mydealz", "Hearted chat", "⬅ Back"]
     assert "interval: 90 s" in card.text
     assert "recheck_interval: — (default 3600 s)" in card.text
     assert "expired_watch_days: — (default 30 days)" in card.text
@@ -82,6 +82,7 @@ def test_the_kleinanzeigen_card_shows_defaults_and_a_page_count_is_stored_as_an_
         assert "max_pages: — (default 5 pages)" in card.text
         assert "seed_pages: — (default 3 pages)" in card.text
         assert "backoff_max: — (default 21600 s)" in card.text
+        assert "hearted_interval: — (default: as interval, 300 s)" in card.text
         prompt = press_setting(tg, card, "max_pages")
         tg.message(ADMIN, "8", reply_to=prompt_id(prompt))
         wait_until(lambda: len(sent(tg)) == 2)
@@ -107,7 +108,7 @@ def test_the_settings_command_without_arguments_opens_the_screen(tg: FakeTelegra
     with Running([], tg, db, source_builder=Sources()):
         tg.message(ADMIN, "/settings")
         wait_until(lambda: bool(sent(tg)))
-    assert labels(sent(tg)[0]) == ["Kleinanzeigen", "mydealz", "⬅ Back"]
+    assert labels(sent(tg)[0]) == ["Kleinanzeigen", "mydealz", "Hearted chat", "⬅ Back"]
 
 
 @pytest.mark.parametrize(("label", "key", "reply", "value"), [
@@ -179,3 +180,35 @@ def test_a_source_that_is_not_running_applies_its_settings_when_it_starts(
     assert "they apply when it starts." in sent(tg)[1].text
     assert settings_of(db)["interval"] == 300
     assert not by_method(tg, "answerCallbackQuery")[-1].json.get("text")  # no error toast
+
+
+def test_hearted_interval_is_set_by_a_reply_cleared_by_its_button_and_defaults_to_interval(
+    tg: FakeTelegram, db: Path
+):
+    src = FakeSource("kleinanzeigen")
+    sources = Sources()
+    sources.made["kleinanzeigen"] = src
+    with Running([src], tg, db, source_builder=sources):  # type: ignore[list-item]
+        wait_until(lambda: src.polls >= 1)
+        prompt = press_setting(tg, open_source_card(tg, "kleinanzeigen"), "hearted_interval")
+        assert "new hearted_interval" in prompt.text and labels(prompt) == ["Clear", "Cancel"]
+        tg.message(ADMIN, "120", reply_to=prompt_id(prompt))
+        wait_until(lambda: len(sent(tg)) == 2)
+        assert settings_of(db, "kleinanzeigen")["hearted_interval"] == 120
+        fresh = sent(tg)[1]
+        assert "hearted_interval: 120 s" in fresh.text
+        tg.press(ADMIN, data_of(fresh, "hearted_interval"), query_id="d", message_id=9000)
+        wait_until(lambda: len(sent(tg)) == 3)
+        tg.press(ADMIN, data_of(sent(tg)[2], "Clear"), query_id="e", message_id=prompt_id(sent(tg)[2]))
+        wait_until(lambda: len(sent(tg)) == 4)
+    assert "hearted_interval" not in settings_of(db, "kleinanzeigen")
+    assert "hearted_interval: — (default: as interval, 300 s)" in sent(tg)[3].text
+
+
+def test_hearted_interval_below_the_minimum_is_refused(tg: FakeTelegram, db: Path):
+    with Running([], tg, db, source_builder=Sources()):
+        prompt = press_setting(tg, open_source_card(tg, "kleinanzeigen"), "hearted_interval")
+        tg.message(ADMIN, "10", reply_to=prompt_id(prompt))
+        wait_until(lambda: len(sent(tg)) == 2)
+    assert "hearted_interval" not in settings_of(db, "kleinanzeigen")
+    assert sent(tg)[1].text.startswith("Not changed:")

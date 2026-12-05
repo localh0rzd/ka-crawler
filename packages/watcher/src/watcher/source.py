@@ -12,7 +12,9 @@ from tgpost import ChatUse, PostKey, PostSender
 
 @dataclass(frozen=True)
 class Heart:
-    """A Post became hearted (`hearted`) or lost its last heart."""
+    """A reaction on a Post of an item. `hearted`: whether the item is Hearted now, i.e. a ❤ is
+    left on a message of any Post of it (Hearted belongs to the item within its Source). `key` is
+    the Post that was reacted on; a Source needs only its item id."""
 
     key: PostKey
     hearted: bool
@@ -30,7 +32,8 @@ class SourceContext:
     (a new section, a `Change`, a switch-off) waits for this Source: a cycle checks it at its
     checkpoints (between searches / items, never mid-send), stops there and leaves what is not
     done pending, so the change is applied before the next cycle starts. `stop_reason` says
-    which of the two it is, in words for the user.
+    which of the two it is, in words for the user. `hearted_chat` says where Hearted items are
+    copied to (the Hearted chat), read when a cycle starts.
     """
 
     db_path: Path
@@ -39,6 +42,9 @@ class SourceContext:
     sleep: Callable[[float], None]
     should_stop: Callable[[], bool]
     stop_reason: Callable[[], str] = lambda: "shutting down"
+    # the id of the Hearted chat as it is now (None: not set), read fresh: a Hearted item is
+    # copied there and the copy is the Post that is kept up to date
+    hearted_chat: Callable[[], int | None] = lambda: None
 
 
 @dataclass(frozen=True)
@@ -106,7 +112,14 @@ class CategoryNode:
     parent: int | None
 
 
-Change = Reseed | Forget | PostCurrent | Rename
+@dataclass(frozen=True)
+class Backfill:
+    """The Hearted chat was set or changed: copy every Hearted item of this Source into it, at
+    the next turn instead of at the schedule (the items already Hearted have no copy there yet).
+    Doing it twice is the same as doing it once."""
+
+
+Change = Reseed | Forget | PostCurrent | Rename | Backfill
 """A one-shot instruction to a running Source, on top of the new section it reloads. Add new
 kinds here and handle them in the sessions' `apply_changes`."""
 
@@ -126,6 +139,11 @@ class SourceControl(Protocol):
         """The Admin chat or the default chat changed in the store (write it first). Warnings
         go to the new Admin chat at once; running Sources reload, so Watches without a
         `chat_id` post to the new chats from their next cycle."""
+        ...
+
+    def copy_hearted(self) -> None:
+        """The Hearted chat was set or changed (write it first): every Source copies the Hearted
+        items it follows into it at its next turn, paced like any other send."""
         ...
 
     def is_running(self, source: str) -> bool: ...

@@ -193,3 +193,36 @@ def test_a_half_migrated_database_ends_in_the_clean_schema(old_db: Path, dropped
     assert not store._db.in_transaction
     store.close()
     Store(old_db).close()  # and a further open is a no-op
+
+
+def test_per_search_watched_flags_merge_into_one_hearted_entry_per_item(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.executescript(OLD_SCHEMA)
+    db.executescript(
+        """
+        INSERT INTO searches VALUES ('rad', 'x');
+        INSERT INTO searches VALUES ('bike', 'x');
+        -- 42 was hearted in both searches, 43 in one of them, 44 in none
+        INSERT INTO listings VALUES ('rad', '42', 'th', 'dh', 1, 1, 'a', 'b', 'c', 1, 1, '5', 'https://u/42', 1);
+        INSERT INTO listings VALUES ('bike', '42', 'th', 'dh', 1, 1, 'a', 'b', 'c', 1, 1, '6', 'https://u/42', 1);
+        INSERT INTO listings VALUES ('rad', '43', 'th', 'dh', 1, 1, 'a', 'b', 'c', 1, 1, '7', 'https://u/43', 1);
+        INSERT INTO listings VALUES ('bike', '43', 'th', 'dh', 1, 1, 'a', 'b', 'c', 1, 1, '8', 'https://u/43', 0);
+        INSERT INTO listings VALUES ('rad', '44', 'th', 'dh', 1, 1, 'a', 'b', 'c', 1, 1, '9', 'https://u/44', 0);
+        """
+    )
+    db.commit()
+    db.close()
+    store = Store(path)
+    rows = store._db.execute("SELECT ad_id FROM ka_hearted ORDER BY ad_id").fetchall()
+    assert [r[0] for r in rows] == ["42", "43"]  # one entry per item, nothing lost
+    columns = [r[1] for r in store._db.execute("PRAGMA table_info(listings)")]
+    assert "watched" not in columns
+    assert [r.ad_id for r in store.watched("rad")] == ["42", "43"]
+    assert [r.ad_id for r in store.watched("bike")] == ["42", "43"]  # both searches posted 43
+    assert [r.search_name for r in store.followers("43")] == ["bike", "rad"]
+    assert store.get("rad", "44") is not None and not store.is_watched("44")
+    store.close()
+    again = Store(path)  # opening it again changes nothing
+    assert again._db.execute("SELECT COUNT(*) FROM ka_hearted").fetchone()[0] == 2
+    again.close()

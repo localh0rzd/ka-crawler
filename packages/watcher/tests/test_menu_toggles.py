@@ -118,6 +118,71 @@ def test_a_toggle_is_not_a_fetch_key_so_nothing_is_reseeded(tg: FakeTelegram, db
     assert Reseed("bare") not in src.applied[-1][1]
 
 
+# ---- the Shipping cycle button ------------------------------------------------------------------
+def test_the_shipping_button_cycles_any_shippable_pickup_only_any(tg: FakeTelegram, db: Path):
+    with running(tg, db):
+        shown = open_card(tg, "kleinanzeigen", "Rennrad")
+        assert "Shipping: any" in labels(shown) and "✅ Private only" in labels(shown)
+        assert "Shipping: any (default)" in shown.text
+        shippable = press_button(tg, shown, "Shipping: any")
+        assert stored(db, "kleinanzeigen", "Rennrad")["shipping"] == "shippable"
+        pickup = press_button(tg, shippable, "Shipping: shippable")
+        assert stored(db, "kleinanzeigen", "Rennrad")["shipping"] == "pickup_only"
+        back = press_button(tg, pickup, "Shipping: pickup only")
+    assert "shipping" not in stored(db, "kleinanzeigen", "Rennrad")  # any: the key is removed
+    assert "Shipping: any" in labels(back)
+    assert "Shipping: shippable" in shippable.text and shippable.text.startswith("Shipping")
+    assert "Shipping: pickup_only" in pickup.text
+    assert "Shipping: any (default)" in back.text
+    assert not by_method(tg, "sendMessage")  # edited in place
+
+
+def test_shipping_sits_beside_private_only_in_the_filters_row(tg: FakeTelegram, db: Path):
+    with running(tg, db):
+        shown = open_card(tg, "kleinanzeigen", "bare")
+    assert shown.json is not None
+    rows = [[b["text"] for b in row] for row in shown.json["reply_markup"]["inline_keyboard"]]
+    assert ["⬜ Private only", "Shipping: any"] in rows
+
+
+def test_mydealz_has_no_shipping_button(tg: FakeTelegram, db: Path):
+    with running(tg, db):
+        shown = open_card(tg, "mydealz", "tv")
+    assert not any(label.startswith("Shipping") for label in labels(shown))
+
+
+def test_the_shipping_button_on_a_paused_watch_keeps_it_paused(tg: FakeTelegram, db: Path):
+    with WatchStore(db) as store:
+        store.set_paused("kleinanzeigen", "bare", True)
+    seed(db, "kleinanzeigen", "bare")
+    with running(tg, db):
+        shown = open_card(tg, "kleinanzeigen", "bare")
+        changed = press_button(tg, shown, "Shipping: any")
+    with WatchStore(db) as store:
+        assert "bare" in store.paused_names("kleinanzeigen")
+    assert "paused" in changed.text and "Resume" in labels(changed)
+
+
+def test_shipping_is_a_filter_so_nothing_is_reseeded(tg: FakeTelegram, db: Path):
+    src = FakeSource("kleinanzeigen")
+    with running(tg, db, src):
+        shown = open_card(tg, "kleinanzeigen", "bare")
+        press_button(tg, shown, "Shipping: any")
+        wait_until(lambda: bool(src.applied))
+    assert Reseed("bare") not in src.applied[-1][1]
+
+
+def test_the_shipping_button_of_a_removed_watch_says_it_no_longer_exists(
+    tg: FakeTelegram, db: Path
+):
+    with running(tg, db):
+        shown = open_card(tg, "kleinanzeigen", "bare")
+        with WatchStore(db) as store:
+            store.remove_watch("kleinanzeigen", "bare")
+        stale = press_button(tg, shown, "Shipping: any")
+    assert stale.text == "This Watch no longer exists."
+
+
 def types_screen(tg: FakeTelegram, name: str = "Kaffee") -> TgRequest:
     return press_button(tg, open_card(tg, "mydealz", name), "Types ▸")
 

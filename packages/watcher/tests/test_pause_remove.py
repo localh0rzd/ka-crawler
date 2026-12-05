@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from ka_crawler.store import Store as KaStore
 from md_crawler.store import Store as MdStore
-from tgpost import PostKey, PostStore, SendProgress, SentMessage
+from tgpost import PostKey, PostStore, SendProgress, SentMessage, removed_watch
 from tgpost.testing import FakeTelegram
 
 from watcher.adminchat import encode_callback, watch_token
@@ -48,17 +48,20 @@ def sections(db: Path) -> dict[str, Any]:
         return store.all_sections()
 
 
-def seed_mydealz(db: Path, name: str) -> None:
-    """State of a Watch that has run: seen Threads, a Post with its messages, a heart."""
+def seed_mydealz(db: Path, name: str, *, hearted: bool = True) -> None:
+    """State of a Watch that has run: seen Threads, a Post with its messages, a heart (without
+    `hearted`: the Post carries none, so nothing follows the Thread)."""
     with closing(MdStore(db)) as store:
         store.mark_seeded(name)
         store.record(name, "t1", matched=True, notified=True)
-        store.on_hearted(PostKey("mydealz", name, "t1"), True)
+        if hearted:
+            store.on_hearted(PostKey("mydealz", name, "t1"), True)
     con = sqlite3.connect(db)
     posts = PostStore(con)
     key = PostKey("mydealz", name, "t1")
     posts.save_progress(key, SendProgress(True, 1, (), (SentMessage(CHAT, 701, "header", 0),)))
-    posts.set_user_heart(CHAT, 701, 3, True)
+    if hearted:
+        posts.set_user_heart(CHAT, 701, 3, True)
     posts.save_forward(CHAT, 701, 88, 9001)
     other = PostKey("mydealz", "other", "t9")
     posts.save_progress(other, SendProgress(True, 1, (), (SentMessage(CHAT, 702, "header", 0),)))
@@ -75,12 +78,23 @@ def state_rows(db: Path, name: str) -> dict[str, int]:
             "md_watches": count("SELECT COUNT(*) FROM md_watches WHERE watch_name = ?", name),
             "md_thread_watch": count(
                 "SELECT COUNT(*) FROM md_thread_watch WHERE watch_name = ?", name),
-            "md_hearted": count("SELECT COUNT(*) FROM md_hearted WHERE watch_name = ?", name),
+            "md_hearted": count(
+                "SELECT COUNT(*) FROM md_hearted h WHERE EXISTS (SELECT 1 FROM md_thread_watch w "
+                "WHERE w.thread_id = h.thread_id AND w.watch_name = ?)", name),
             "posts": count("SELECT COUNT(*) FROM posts WHERE watch = ?", name),
             "messages": count("SELECT COUNT(*) FROM messages WHERE watch = ?", name),
             "heart_users": count("SELECT COUNT(*) FROM heart_users WHERE message_id = 701"),
             "forwards": count("SELECT COUNT(*) FROM forwards WHERE channel_msg_id = 701"),
         }
+    finally:
+        con.close()
+
+
+def followed_threads(db: Path) -> list[str]:
+    con = sqlite3.connect(db)
+    try:
+        return [r[0] for r in con.execute(
+            "SELECT thread_id FROM md_hearted WHERE hearted = 1 AND stopped = 0")]
     finally:
         con.close()
 
@@ -220,13 +234,51 @@ def test_confirmed_remove_deletes_the_watch_and_all_its_state_but_no_telegram_me
         press(tg, "rmyes", "mydealz", "tv")
         wait_until(lambda: bool(texts(tg)))
     assert "Removed 'tv'" in texts(tg)[0]
-    assert not any(state_rows(db, "tv").values())
+    rows = state_rows(db, "tv")
+    assert not any(rows[k] for k in ("watch_row", "md_watches", "md_thread_watch"))
+    # the Thread is Hearted: it stays followed, with its Message map, hearts and forwards
+    # (filed under a reserved name no Watch can have)
+    assert [rows[k] for k in ("posts", "messages")] == [0, 0]
+    kept = state_rows(db, removed_watch("tv"))
+    assert [kept[k] for k in ("posts", "messages", "heart_users", "forwards")] == [1, 1, 1, 1]
+    assert followed_threads(db) == ["t1"]
     assert [w["name"] for w in sections(db)["mydealz"]["watches"]] == ["tech"]
     # the other Watch's Post is untouched
     con = sqlite3.connect(db)
     assert con.execute("SELECT COUNT(*) FROM messages WHERE watch = 'other'").fetchone() == (1,)
     assert not [r for r in tg.sent if r.method not in (
         "sendMessage", "getUpdates", "answerCallbackQuery", "setMyCommands")]
+
+
+def test_removing_a_watch_without_hearted_items_deletes_everything_it_stored(
+    tg: FakeTelegram, db: Path
+):
+    seed_mydealz(db, "tv", hearted=False)
+    with Running([], tg, db, source_builder=Sources()):
+        press(tg, "rmyes", "mydealz", "tv")
+        wait_until(lambda: bool(texts(tg)))
+    assert not any(state_rows(db, "tv").values())
+    assert followed_threads(db) == []
+
+
+def test_the_removal_confirmation_names_how_many_hearted_items_stay_followed(
+    tg: FakeTelegram, db: Path
+):
+    seed_mydealz(db, "tv")
+    with Running([], tg, db, source_builder=Sources()):
+        press(tg, "remove", "mydealz", "tv")
+        wait_until(lambda: bool(texts(tg)))
+    assert "1 Hearted item stays followed" in texts(tg)[0]
+
+
+def test_the_removal_confirmation_of_a_watch_without_hearted_items_says_nothing_of_them(
+    tg: FakeTelegram, db: Path
+):
+    seed_mydealz(db, "tv", hearted=False)
+    with Running([], tg, db, source_builder=Sources()):
+        press(tg, "remove", "mydealz", "tv")
+        wait_until(lambda: bool(texts(tg)))
+    assert "Hearted" not in texts(tg)[0]
 
 
 def test_remove_while_the_source_runs_is_done_between_cycles_and_it_is_told(
@@ -249,7 +301,8 @@ def test_remove_while_the_source_runs_is_done_between_cycles_and_it_is_told(
         release.set()
     [(section, _)] = [a for a in src.applied if a[1] == [Forget("tv")]]
     assert [w["name"] for w in section["watches"]] == ["tech"]
-    assert not any(state_rows(db, "tv").values())
+    assert not any(state_rows(db, "tv")[k] for k in ("watch_row", "md_watches", "md_thread_watch"))
+    assert followed_threads(db) == ["t1"]
     assert texts(tg)[1] == "mydealz: removed 'tv' and its state."
     assert not src.applied_during_poll
 
@@ -269,6 +322,40 @@ def test_removing_the_last_watch_stops_the_source_and_deletes_its_state(
     assert con.execute("SELECT COUNT(*) FROM searches").fetchone() == (0,)
     assert con.execute("SELECT COUNT(*) FROM listings").fetchone() == (0,)
     assert sections(db)["kleinanzeigen"]["searches"] == []
+
+
+def seed_hearted_listing(db: Path) -> None:
+    with closing(KaStore(db)) as store:
+        store.mark_seeded("rad")
+        store.save("rad", "1", teaser_hash="x", desc_hash=None, matched=True, notified=True)
+        store.set_watched("1", True)
+
+
+def test_removing_the_last_watch_keeps_the_source_running_while_hearted_items_are_followed(
+    tg: FakeTelegram, db: Path
+):
+    seed_hearted_listing(db)
+    src = FakeSource("kleinanzeigen")
+    with Running([src], tg, db, source_builder=Sources()) as run:  # type: ignore[list-item]
+        wait_until(lambda: src.polls >= 1)
+        press(tg, "rmyes", "kleinanzeigen", "rad")
+        wait_until(lambda: sections(db)["kleinanzeigen"]["searches"] == [])
+        run.orchestrator.ready.wait(5)
+        assert run.orchestrator.is_running("kleinanzeigen")  # it still re-checks the item
+    con = sqlite3.connect(db)
+    assert con.execute("SELECT COUNT(*) FROM searches").fetchone() == (0,)
+    assert con.execute("SELECT COUNT(*) FROM ka_hearted").fetchone() == (1,)
+    assert con.execute("SELECT COUNT(*) FROM listings").fetchone() == (1,)
+
+
+def test_the_kleinanzeigen_removal_confirmation_names_the_hearted_items_that_stay(
+    tg: FakeTelegram, db: Path
+):
+    seed_hearted_listing(db)
+    with Running([], tg, db, source_builder=Sources()):
+        press(tg, "remove", "kleinanzeigen", "rad")
+        wait_until(lambda: bool(texts(tg)))
+    assert "1 Hearted item stays followed" in texts(tg)[0]
 
 
 def test_a_watch_added_again_after_a_remove_is_a_first_run(tg: FakeTelegram, db: Path):
@@ -292,3 +379,59 @@ def test_a_failed_removal_changes_nothing_and_warns(tg: FakeTelegram, db: Path, 
     assert len(texts(tg)) == 1  # the warning says it; no "Removed" on top
     assert "did not work" in texts(tg)[0] and "Nothing was changed" in texts(tg)[0]
     assert [w["name"] for w in sections(db)["mydealz"]["watches"]] == ["tech", "tv"]
+
+
+def seed_stopped_copy(db: Path, chat_id: int) -> None:
+    """A Hearted copy of an item that is no longer followed: it was stopped (💔) and is still to
+    be ended in `chat_id`."""
+    con = sqlite3.connect(db)
+    PostStore(con)  # creates the tables
+    con.execute(
+        "INSERT INTO hearted_copies (source, item_id, chat_id, watches, marked, done, stopped) "
+        "VALUES ('kleinanzeigen', '1', ?, '[\"rad\"]', '[]', 1, 1)", (chat_id,))
+    con.commit()
+    con.close()
+
+
+def set_hearted_chat(db: Path, chat_id: int) -> None:
+    with WatchStore(db) as store:
+        store.set_chat_setting("hearted_chat_id", chat_id)
+
+
+def test_a_source_with_no_watch_and_nothing_followed_has_no_work(tg: FakeTelegram, db: Path):
+    with Running([], tg, db, source_builder=Sources()) as run:
+        assert not run.orchestrator._has_work("kleinanzeigen", {"searches": []})  # noqa: SLF001
+
+
+def test_a_source_keeps_running_while_a_stopped_copy_in_the_hearted_chat_is_to_end(
+    tg: FakeTelegram, db: Path
+):
+    set_hearted_chat(db, -1003333333333)
+    seed_stopped_copy(db, -1003333333333)
+    with Running([], tg, db, source_builder=Sources()) as run:
+        assert run.orchestrator._has_work("kleinanzeigen", {"searches": []})  # noqa: SLF001
+        assert not run.orchestrator._has_work("mydealz", {"watches": []})  # noqa: SLF001
+
+
+def test_a_stopped_copy_in_a_former_hearted_chat_is_no_work(tg: FakeTelegram, db: Path):
+    set_hearted_chat(db, -1003333333333)
+    seed_stopped_copy(db, -1005555555555)  # nothing touches it any more
+    with Running([], tg, db, source_builder=Sources()) as run:
+        assert not run.orchestrator._has_work("kleinanzeigen", {"searches": []})  # noqa: SLF001
+
+
+def test_removing_the_last_watch_keeps_the_source_running_while_a_stopped_copy_is_to_end(
+    tg: FakeTelegram, db: Path
+):
+    with closing(KaStore(db)) as store:
+        store.mark_seeded("rad")
+        store.save("rad", "1", teaser_hash="x", desc_hash=None, matched=True, notified=True)
+    set_hearted_chat(db, -1003333333333)
+    seed_stopped_copy(db, -1003333333333)
+    src = FakeSource("kleinanzeigen")
+    with Running([src], tg, db, source_builder=Sources()) as run:  # type: ignore[list-item]
+        wait_until(lambda: src.polls >= 1)
+        press(tg, "rmyes", "kleinanzeigen", "rad")
+        wait_until(lambda: sections(db)["kleinanzeigen"]["searches"] == [])
+        run.orchestrator.ready.wait(5)
+        assert run.orchestrator.is_running("kleinanzeigen")  # it still has the copy to end

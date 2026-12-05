@@ -14,9 +14,14 @@ from tgpost import (
     AdminWarner,
     DiscussionAccessError,
     PostCurrentProgress,
+    GONE,
+    HeartedCopies,
+    PostKey,
     PostSender,
     Poster,
     TelegramError,
+    change_notice,
+    is_copy_watch,
 )
 
 from .client import Blocked, FetchError, KaClient, ListingGone, search_url
@@ -27,9 +32,11 @@ from .parser import ParseError, category_of_url, parse_listing_page, parse_searc
 from .posting import (
     FILTER_MISMATCH_TEXT,
     GONE_PREFIX,
+    SOURCE,
     SURPLUS_TEXT,
     build_post,
     make_poster,
+    notice_changes,
     post_key,
 )
 from .store import Record, Store
@@ -38,6 +45,7 @@ log = logging.getLogger(__name__)
 
 JITTER = 0.3  # each wait is the interval +-30 %
 BACKOFF_BASE = 300.0
+HEARTED = "hearted"  # the name of the report of a re-check of the Hearted listings
 
 
 @dataclass
@@ -51,6 +59,9 @@ class RuntimeState:
     """In-memory scheduling state, kept across cycles by the long-running loop."""
 
     searches: dict[str, SearchState] = field(default_factory=dict)
+    # the schedule of the Hearted listings, which is not that of any search: they are re-checked
+    # on `hearted_interval` whatever happens to the Watch that posted them
+    hearted: SearchState = field(default_factory=SearchState)
     last_warning: dict[str, float] = field(default_factory=dict)
     post_current: set[str] = field(default_factory=set)  # post the current matches that have no Post
     # The back-off is written by the Source thread (a cycle) and by Admin chat checks that hit a
@@ -72,6 +83,19 @@ class RuntimeState:
                 delay = max(delay, backoff_delay(st.failures, backoff_max))
         return delay
 
+    def record_hearted_blocked(self, now: float, backoff_max: float) -> float:
+        """The site blocked the re-check of the Hearted listings: back it off like a search."""
+        with self.lock:
+            self.hearted.failures += 1
+            delay = backoff_delay(self.hearted.failures, backoff_max)
+            self.hearted.next_due = now + delay
+        return delay
+
+    def record_hearted_checked(self, next_due: float) -> None:
+        with self.lock:
+            self.hearted.failures = 0
+            self.hearted.next_due = next_due
+
     def record_polled(self, name: str, next_due: float) -> None:
         with self.lock:
             st = self.for_search(name)
@@ -80,7 +104,8 @@ class RuntimeState:
 
     def backing_off(self) -> bool:
         with self.lock:
-            return any(st.failures for st in self.searches.values())
+            return self.hearted.failures > 0 or any(
+                st.failures for st in self.searches.values())
 
 
 @dataclass
@@ -136,6 +161,7 @@ def run_cycle(
     poster: PostSender | Poster | None = None,
     poll_hearts: bool = True,
     progress: PostCurrentProgress | None = None,
+    hearted_chat: Callable[[], int | None] = lambda: None,
 ) -> list[SearchReport]:
     """Run every search that is due once. Never raises for per-search problems.
 
@@ -148,6 +174,10 @@ def run_cycle(
     cut is not marked seeded, and a "Post current matches" pass stays pending: the next cycle
     continues, and what was posted already is not posted again.
     `progress` hears how a "Post current matches" request of a search goes (not in a dry run).
+    `hearted_chat` says the Hearted chat as it is now (None: not set): a Hearted item is copied
+    into it, and the copy is the Post that is kept up to date from then on. An item that has no
+    copy yet, or whose copy has to learn of a Watch or mark an original, is brought up to date
+    in this cycle whatever the `hearted_interval` says.
     """
     state = state if state is not None else RuntimeState()
     rng = rng or random.Random()
@@ -158,13 +188,14 @@ def run_cycle(
         poster = make_poster(client, config.bot_token or "", sleep, ka, clock, store)
     runner = _Runner(
         config, store, ka, poster, clock, state, dry_run, out, should_stop,
-        None if dry_run else progress, stop_reason,
+        None if dry_run else progress, stop_reason, None if dry_run else hearted_chat(),
     )
     read_hearts = poster.poll_reactions if poll_hearts and isinstance(poster, Poster) else None
     reports: list[SearchReport] = []
-    if read_hearts is not None and any(
+    runner.hearted_due = not dry_run and clock() >= state.hearted.next_due
+    if read_hearts is not None and (runner.hearted_due or any(
         clock() >= state.for_search(s.name).next_due for s in config.searches
-    ):
+    )):
         runner.poll_reactions(read_hearts)  # hearts set since the last cycle decide what is rechecked
     for search in config.searches:
         if should_stop():
@@ -194,6 +225,29 @@ def run_cycle(
                 st.next_due = _next_poll(clock, rng, config.interval)
         log.info(report.line())
         reports.append(report)
+    if (runner.hearted_due or runner.copies_pending()) and not should_stop():
+        report = SearchReport(HEARTED)
+        try:
+            if runner.run_hearted(report) and runner.hearted_due:
+                state.record_hearted_checked(_next_poll(clock, rng, config.hearted_every))
+        except Blocked as exc:
+            delay = state.record_hearted_blocked(clock(), config.backoff_max)
+            report.errors.append(f"blocked: {exc}")
+            log.warning("re-checking Hearted listings blocked (%s); backing off %.0fs", exc, delay)
+            runner.warn(
+                "blocked",
+                f"Kleinanzeigen: the site appears to block requests (re-check of Hearted "
+                f"listings): {exc}. Backing off.",
+            )
+        except Exception as exc:  # noqa: BLE001 - isolate failures per pass
+            log.exception("re-checking Hearted listings failed")
+            report.errors.append(f"{type(exc).__name__}: {exc}")
+            if runner.hearted_due:
+                with state.lock:
+                    state.hearted.next_due = _next_poll(clock, rng, config.hearted_every)
+        if report.opened or report.errors:
+            log.info(report.line())
+            reports.append(report)
     return reports
 
 
@@ -211,6 +265,7 @@ class _Runner:
         should_stop: Callable[[], bool],
         progress: PostCurrentProgress | None = None,
         stop_reason: Callable[[], str] = lambda: "shutting down",
+        hearted_chat: int | None = None,
     ) -> None:
         self.config = config
         self.store = store
@@ -223,8 +278,18 @@ class _Runner:
         self.should_stop = should_stop
         self.stop_reason = stop_reason
         self.stopped = False  # the search in hand was cut short by `should_stop`
+        # the Hearted listings are re-checked in this cycle (their `hearted_interval` has
+        # passed): a Hearted listing the results page brings along is re-fetched on the way
+        self.hearted_due = False
+        # Hearted items whose Posts were brought up to date (one fetch) in this cycle: an item
+        # several searches posted is fetched once, not once per search
+        self._refreshed: set[str] = set()
         self.progress = progress
         self._pass: tuple[str, _Pass] | None = None  # the "Post current matches" pass under way
+        # the Hearted chat and the copies in it (None: no Hearted chat, or a dry run)
+        self.hearted_chat = hearted_chat if poster is not None else None
+        self.copies = (HeartedCopies(store.posts, poster, SOURCE)
+                       if poster is not None and hearted_chat is not None else None)
         self._warner = AdminWarner(
             poster, config.admin_chat_id, clock, state.last_warning, dry_run=dry_run, out=out,
         )
@@ -260,29 +325,55 @@ class _Runner:
         return self.stopped
 
     def run_search(self, search: Search, report: SearchReport) -> bool:
-        """Scan and re-check one search. False when `should_stop` cut it short: it is not
-        polled yet, the caller leaves it due."""
+        """Scan one search. False when `should_stop` cut it short: it is not polled yet, the
+        caller leaves it due."""
         self.stopped = False
-        fetched: set[str] = set()  # listings fetched this cycle (not fetched twice)
-        if self._scan(search, report, fetched) and not self.dry_run:
-            self._recheck(search, report, fetched)
+        self._scan(search, report)
         return not self.stopped
 
-    def _recheck(self, search: Search, report: SearchReport, fetched: set[str]) -> None:
-        """Re-fetch every watched listing the results page did not already bring along."""
-        for rec in self.store.watched(search.name):
+    def copy_pending(self, ad_id: str) -> bool:
+        return (self.copies is not None and self.hearted_chat is not None
+                and self.copies.pending(ad_id, self.hearted_chat, self._followed_by(ad_id)))
+
+    def _followed_by(self, ad_id: str, followers: Sequence[Record] | None = None) -> list[str]:
+        """The Watches that follow the item without an original in the Message map (deleted for
+        no longer matching): the item is Hearted for them, so the copy is made and names them.
+        A Watch whose original is there counts through its heart (or has none yet)."""
+        records = self.store.followers(ad_id) if followers is None else followers
+        return [r.search_name for r in records
+                if not self.store.posts.messages(post_key(r.search_name, ad_id))]
+
+    def copies_pending(self) -> bool:
+        """Some followed item has a Hearted copy to send or to bring up to date with a heart
+        (from the state file alone)."""
+        if self.copies is None or self.hearted_chat is None:
+            return False
+        return self.copies.has_stopped(self.hearted_chat) or any(
+            self.copy_pending(ad_id) for ad_id, url in self.store.followed() if url is not None)
+
+    def run_hearted(self, report: SearchReport) -> bool:
+        """Re-fetch every followed Hearted listing of every Watch (configured, paused or
+        removed) that this cycle has not brought up to date yet (the results page of a search
+        did). Only the items whose Hearted copy is pending when `hearted_due` is false. False
+        when `should_stop` cut it short: the next cycle starts it again."""
+        self.stopped = False
+        if self.copies is not None and self.hearted_chat is not None:
+            self.copies.end_stopped(self.hearted_chat)  # following stopped: the copies go
+        for ad_id, url in self.store.followed():
             if self._stop_now():
-                return
-            if rec.ad_id in fetched or rec.url is None:
+                return False
+            if ad_id in self._refreshed or url is None:
                 continue
-            fetched.add(rec.ad_id)
+            if not self.hearted_due and not self.copy_pending(ad_id):
+                continue
             try:
-                self._refresh(search, rec, rec.url, rec.teaser_hash, report)
+                self._refresh_item(ad_id, url, None, "", report)
             except FetchError as exc:
                 report.errors.append(str(exc))
-                log.warning("search %s: %s", search.name, exc)
+                log.warning("hearted %s: %s", ad_id, exc)
+        return True
 
-    def _scan(self, search: Search, report: SearchReport, fetched: set[str]) -> bool:
+    def _scan(self, search: Search, report: SearchReport) -> bool:
         """Process the results page. False when the search must stop (layout, Telegram down)."""
         # "Post current matches": read what a seeding reads, judge every listing that has no
         # Post yet (whatever was decided before), through the normal send path
@@ -350,7 +441,7 @@ class _Runner:
                 break
             matches_before = report.matches
             try:
-                if not self._handle(search, stub, report, fetched, force=forced):
+                if not self._handle(search, stub, report, force=forced):
                     ok = False
                     break
             except FetchError as exc:
@@ -420,8 +511,7 @@ class _Runner:
             stubs.reverse()
 
     def _handle(
-        self, search: Search, stub: ListingStub, report: SearchReport,
-        fetched: set[str] | None = None, *, force: bool = False,
+        self, search: Search, stub: ListingStub, report: SearchReport, *, force: bool = False,
     ) -> bool:
         """Process one stub. Returns False when the search should stop (Telegram down).
         `force`: judge it again even if the teaser (or the description) is unchanged; what
@@ -429,9 +519,8 @@ class _Runner:
         teaser_hash = _hash(stub.title, stub.teaser)
         rec = self.store.get(search.name, stub.ad_id)
         if rec is not None and rec.watched and not self.dry_run:
-            if fetched is not None:
-                fetched.add(stub.ad_id)
-            self._refresh(search, rec, stub.url, teaser_hash, report)
+            if self.hearted_due and stub.ad_id not in self._refreshed:
+                self._refresh_item(stub.ad_id, stub.url, search, teaser_hash, report)
             return True
         category = category_of_url(stub.url)
         sent_or_partial = rec is not None and (rec.notified or rec.matched is True)
@@ -513,25 +602,179 @@ class _Runner:
             log.error("search %s: sending %s failed: %s", search.name, ad_id, exc)
             return False
         save(True, True)
+        self.store.set_notice_state(
+            ad_id, listing.title, listing.price_text, listing.reserved, search.name)
         return True
 
-    def _refresh(
-        self, search: Search, rec: Record, url: str, teaser_hash: str, report: SearchReport
+    def _refresh_item(
+        self, ad_id: str, url: str, origin: Search | None, teaser_hash: str, report: SearchReport
     ) -> None:
-        """Re-fetch a watched listing and bring its Telegram post in line with it.
+        """Re-fetch a Hearted listing once and bring the Post of every search that follows it up
+        to date. `origin` is the search whose results page brought the listing (its stub's `url`
+        and `teaser_hash` are used for its record); None for a re-check from the stored URLs.
+        A search that is not configured (paused, removed) has its Post edited only.
 
-        Gone -> caption marked, no longer tracked. No longer matching -> post deleted (stays
-        watched). Matching -> edited in place, or posted again if it had been deleted.
-        Telegram failures are logged and retried next cycle; they never stop the search.
+        Gone -> every Post marked, no longer tracked. Telegram failures are logged and retried
+        next cycle; they never stop the search.
         """
-        assert self.poster is not None
-        ad_id = rec.ad_id
+        self._refreshed.add(ad_id)
+        followers = self.store.followers(ad_id)
         try:
             listing = self._fetch(url)
         except ListingGone:
-            self._gone(search, rec)
+            self._gone(ad_id, followers, report)
             return
         report.opened += 1
+        self._sync_copy(ad_id, listing, url, report, self._followed_by(ad_id, followers))
+        for rec in followers:
+            search = next((s for s in self.config.searches if s.name == rec.search_name), None)
+            if search is None:  # paused or removed: edited only, never judged or deleted
+                self._edit_unconfigured(rec, listing, url, report)
+                continue
+            own = origin is not None and search.name == origin.name
+            self._apply(
+                search, rec, listing,
+                url if own or rec.url is None else rec.url,
+                teaser_hash if own else rec.teaser_hash, report,
+            )
+        self._notify(ad_id, followers, listing, url, report)
+
+    def _sync_copy(
+        self, ad_id: str, listing: Listing, url: str, report: SearchReport,
+        followed_by: Sequence[str] = (),
+    ) -> None:
+        """Send the Hearted copy of the item, or bring it up to date (it is the one Post that is
+        edited once it exists). A Telegram failure is retried at the next re-check."""
+        if self.copies is None or self.hearted_chat is None:
+            return
+        try:
+            self.copies.sync(
+                ad_id, self.hearted_chat, build_post(listing, url), SURPLUS_TEXT, followed_by)
+        except TelegramError as exc:
+            report.errors.append(f"telegram: {exc}")
+            log.error("copying %s into the Hearted chat failed: %s", ad_id, exc)
+
+    def _copy_target(self, ad_id: str) -> tuple[PostKey, int] | None:
+        """The Hearted copy a Change notice replies to, and the Hearted chat: sent in full and
+        still tracked."""
+        if self.copies is None or self.hearted_chat is None:
+            return None
+        key = self.copies.target(ad_id, self.hearted_chat)
+        return None if key is None else (key, self.hearted_chat)
+
+    def _has_copy(self, ad_id: str) -> bool:
+        """The item has a Hearted copy: the original is not edited any more."""
+        return (self.copies is not None and self.hearted_chat is not None
+                and self.copies.exists(ad_id, self.hearted_chat))
+
+    def _configured(self, name: str) -> Search | None:
+        return next((s for s in self.config.searches if s.name == name), None)
+
+    def _send_notice(
+        self, key: PostKey, chat: int | str, text: str, report: SearchReport,
+    ) -> bool:
+        """Send a Change notice as a reply to the Post `key` in `chat`: the one place that
+        decides where notices go. A Hearted copy gets it in the channel itself, not in the
+        comments. False when Telegram refused: the change is not recorded as told, so the next
+        re-check finds it again."""
+        assert self.poster is not None
+        try:
+            self.poster.reply_to_post(key, chat, text, in_channel=is_copy_watch(key.watch))
+        except TelegramError as exc:
+            report.errors.append(f"telegram: {exc}")
+            log.error("search %s: sending the change notice of %s failed: %s",
+                      key.watch, key.item_id, exc)
+            if (is_copy_watch(key.watch) and self.copies is not None
+                    and isinstance(chat, int)):  # a copy deleted by hand: the next heart makes a new one
+                self.copies.lost(key.item_id, chat, exc)
+            return False
+        return True
+
+    def _notify(
+        self, ad_id: str, followers: Sequence[Record], listing: Listing, url: str,
+        report: SearchReport,
+    ) -> None:
+        """After a re-check: one Change notice if price or reserved changed since the Post
+        last showed it (the baseline kept in the state file, so a restart sends none for what
+        was already told). Without a baseline the first re-check only records it."""
+        base = next((r for r in followers if r.price_text is not None), None)
+        if base is not None:
+            changes = notice_changes(
+                base.price_text or "", bool(base.reserved), listing)
+            if changes:
+                if (self._copy_target(ad_id) is None and self.copies is not None
+                        and self.hearted_chat is not None
+                        and self.copies.exists(ad_id, self.hearted_chat)):
+                    return  # the copy comes first (still being sent): told to it next time
+                target = self._notice_target(ad_id, followers, listing, url, report)
+                if target is None:
+                    return
+                key, chat = target
+                if not self._send_notice(key, chat, change_notice(listing.title, changes), report):
+                    return
+        self.store.set_notice_state(ad_id, listing.title, listing.price_text, listing.reserved)
+
+    def _notice_target(
+        self, ad_id: str, followers: Sequence[Record], listing: Listing, url: str, report: SearchReport
+    ) -> tuple[PostKey, int | str] | None:
+        """The Post a Change notice replies to and its chat: the first follower's Post that is
+        in the Message map. If none is (it was deleted for no longer matching), the item is
+        posted again in the chat of its first configured Watch first. None: nowhere to post.
+        An item with a Hearted copy: the copy (and the Hearted chat), whatever became of the
+        originals."""
+        copy = self._copy_target(ad_id)
+        if copy is not None:
+            return copy
+        for rec in followers:
+            key = post_key(rec.search_name, rec.ad_id)
+            chat = self.store.posts.chat_of(key)
+            if chat is not None:
+                return key, chat
+        for rec in followers:
+            search = self._configured(rec.search_name)
+            if search is None:
+                continue
+            desc_hash = _hash(listing.title, listing.description, listing.price_text)
+            reset = self.store.get(rec.search_name, rec.ad_id) or rec
+            if self._post(
+                search, rec.ad_id, rec.url or url, reset.teaser_hash, desc_hash, listing, reset,
+                report,
+            ):
+                # kept though it does not match: later passes edit it, they do not delete it
+                self._save(search, rec.ad_id, reset.teaser_hash, desc_hash, False, True,
+                           rec.url or url)
+                return post_key(search.name, rec.ad_id), search.chat_id
+            return None
+        return None
+
+    def _edit_unconfigured(
+        self, rec: Record, listing: Listing, url: str, report: SearchReport
+    ) -> None:
+        """Bring the Post of a Watch that is paused or removed up to date: edited in the chat
+        its messages were sent to. Whether it still matches is not judged (the Watch's rules
+        are not in the configuration), so the Post is never deleted for that."""
+        assert self.poster is not None
+        if self._has_copy(rec.ad_id):  # the copy is the Post that is edited
+            return
+        key = post_key(rec.search_name, rec.ad_id)
+        chat = self.store.posts.chat_of(key)
+        if chat is None:  # nothing of it is in the Message map: nothing to edit
+            return
+        try:
+            self.poster.update_post(key, chat, build_post(listing, url), SURPLUS_TEXT)
+        except TelegramError as exc:
+            report.errors.append(f"telegram: {exc}")
+            log.error("search %s: updating %s failed: %s", rec.search_name, rec.ad_id, exc)
+
+    def _apply(
+        self, search: Search, rec: Record, listing: Listing, url: str, teaser_hash: str,
+        report: SearchReport,
+    ) -> None:
+        """Bring the search's Post of a re-fetched Hearted listing in line with it. No longer
+        matching -> post deleted (the item stays Hearted). Matching -> edited in place, or posted
+        again if it had been deleted."""
+        assert self.poster is not None
+        ad_id = rec.ad_id
         desc_hash = _hash(listing.title, listing.description, listing.price_text)
         is_match = matches(search, listing, check_category=False)  # hearted: the category rule is waived
         key = post_key(search.name, ad_id)
@@ -544,8 +787,14 @@ class _Runner:
             assert reset is not None
             rec = reset
         posted = rec.notified and bool(mapped)
+        kept = posted and rec.matched is False  # reposted for a Change notice: not judged again
+        copied = self._has_copy(ad_id)  # then the copy is edited, never the original
         try:
-            if mapped and not is_match:  # a full post or a partial send: nothing may stay behind
+            if kept:
+                if not copied:
+                    self.poster.update_post(
+                        key, search.chat_id, build_post(listing, url), SURPLUS_TEXT)
+            elif mapped and not is_match:  # a full post or a partial send: nothing may stay behind
                 self.poster.delete_post(key, FILTER_MISMATCH_TEXT)
                 self.store.clear_post(search.name, ad_id)
                 log.info("search %s: %s no longer matches; post deleted", search.name, ad_id)
@@ -554,9 +803,10 @@ class _Runner:
                 self.store.clear_post(search.name, ad_id)
                 log.info("search %s: %s no longer matches; post deleted", search.name, ad_id)
             elif posted:
-                self.poster.update_post(
-                    key, search.chat_id, build_post(listing, url), SURPLUS_TEXT)
-            elif is_match:
+                if not copied:
+                    self.poster.update_post(
+                        key, search.chat_id, build_post(listing, url), SURPLUS_TEXT)
+            elif is_match and not copied:
                 report.matches += 1
                 self._post(search, ad_id, url, teaser_hash, desc_hash, listing, rec, report)
                 return
@@ -566,20 +816,128 @@ class _Runner:
             return
         if posted and is_match:
             self._save(search, ad_id, teaser_hash, desc_hash, True, True, url=url)
+        elif kept:
+            self._save(search, ad_id, teaser_hash, desc_hash, False, True, url=url)
         else:
             self._save(search, ad_id, teaser_hash, desc_hash, False, False, url=url)
 
-    def _gone(self, search: Search, rec: Record) -> None:
+    def _tell_gone(
+        self, ad_id: str, key: PostKey, chat: int | str, followers: Sequence[Record],
+        report: SearchReport,
+    ) -> bool:
+        """The Change notice that the listing is gone, once: it is remembered in the state file
+        as soon as it is sent, so a marking that fails afterwards (or a crash) does not make it
+        repeat. False when Telegram refused it: the next re-check tries again."""
+        if self.store.gone_told(ad_id):
+            return True
+        title = next((r.title for r in followers if r.title), None) or f"Kleinanzeigen {ad_id}"
+        if not self._send_notice(key, chat, change_notice(title, [GONE]), report):
+            return False
+        self.store.set_gone_told(ad_id)
+        return True
+
+    def _tell_gone_plainly(
+        self, ad_id: str, followers: Sequence[Record], report: SearchReport
+    ) -> bool:
+        """No Post of the item is in the Message map (it was deleted for no longer matching, or
+        by hand), so there is nothing to reply to and a gone listing cannot be posted again in
+        full: a plain message, in the chat of the first Watch that is still configured. Without
+        such a Watch the item just stops being followed. False when Telegram refused it."""
         assert self.poster is not None
+        if self.store.gone_told(ad_id):
+            return True
+        search = next((s for r in followers if (s := self._configured(r.search_name))), None)
+        if search is None:
+            return True
+        title = next((r.title for r in followers if r.title), None) or f"Kleinanzeigen {ad_id}"
+        url = next((r.url for r in followers if r.url), None)
+        text = change_notice(title, [GONE, *([url] if url else [])])
         try:
-            if rec.notified:
-                self.poster.mark_gone(post_key(search.name, rec.ad_id), GONE_PREFIX)
+            self.poster.send_warning(search.chat_id, text)
         except TelegramError as exc:
-            log.error("search %s: marking %s as gone failed: %s", search.name, rec.ad_id, exc)
-            return  # still watched: retried next cycle
-        self.store.posts.delete_messages(post_key(search.name, rec.ad_id))
-        self.store.set_watched(search.name, rec.ad_id, False)
-        log.info("search %s: %s is gone; no longer tracked", search.name, rec.ad_id)
+            report.errors.append(f"telegram: {exc}")
+            log.error("search %s: telling that %s is gone failed: %s", search.name, ad_id, exc)
+            return False
+        self.store.set_gone_told(ad_id)
+        return True
+
+    def _gone(self, ad_id: str, followers: Sequence[Record], report: SearchReport) -> None:
+        """The listing is gone: a Change notice (a reply to the first Post that is in the
+        Message map, told once), every following search's Post marked and dropped from the map,
+        and the item is no longer Hearted. If the notice or a marking fails the item stays
+        Hearted and is retried next cycle (the notice is not sent again once it went out). An
+        item with a Hearted copy: the notice replies to the copy, which is marked (it stays in
+        the Hearted chat); the originals are no longer edited, only dropped from the map."""
+        assert self.poster is not None
+        copy = self._copy_target(ad_id)
+        if copy is not None:
+            self._gone_copied(ad_id, followers, copy, report)
+            return
+        target = next((r for r in followers
+                       if self.store.posts.chat_of(post_key(r.search_name, ad_id)) is not None), None)
+        failed = False
+        if target is not None:
+            key = post_key(target.search_name, ad_id)
+            chat = self.store.posts.chat_of(key)
+            assert chat is not None
+            failed = not self._tell_gone(ad_id, key, chat, followers, report)
+        else:
+            failed = not self._tell_gone_plainly(ad_id, followers, report)
+        for rec in followers:
+            if failed and rec is target:
+                continue  # the notice replies to this Post: it stays until the notice is out
+            key = post_key(rec.search_name, ad_id)
+            try:
+                if rec.notified:
+                    self.poster.mark_gone(key, GONE_PREFIX)
+            except TelegramError as exc:
+                report.errors.append(f"telegram: {exc}")
+                log.error("search %s: marking %s as gone failed: %s", rec.search_name, ad_id, exc)
+                failed = True
+                continue
+            self.store.posts.delete_messages(key)
+        if failed or not self._end_leftover_copy(ad_id, report):
+            return
+        self.store.set_watched(ad_id, False)
+        log.info("%s is gone; no longer tracked", ad_id)
+
+    def _end_leftover_copy(self, ad_id: str, report: SearchReport) -> bool:
+        """A gone item may still have a copy record that is not a copy to tell and mark: one
+        that was begun but not sent in full (what was sent of it is deleted), or one that was
+        marked just before a crash (nothing left to do but forget it). False when Telegram
+        refused the deletion: the next re-check tries again."""
+        if self.copies is None or self.hearted_chat is None:
+            return True
+        if self.store.posts.copy(SOURCE, ad_id, self.hearted_chat) is None:
+            return True
+        try:
+            self.copies.end(ad_id, self.hearted_chat)
+        except TelegramError as exc:
+            report.errors.append(f"telegram: {exc}")
+            log.error("ending the Hearted copy of %s failed: %s", ad_id, exc)
+            return False
+        return True
+
+    def _gone_copied(
+        self, ad_id: str, followers: Sequence[Record], copy: tuple[PostKey, int],
+        report: SearchReport,
+    ) -> None:
+        assert self.poster is not None
+        key, chat = copy
+        try:
+            if not self._tell_gone(ad_id, key, chat, followers, report):
+                return
+            self.poster.mark_gone(key, GONE_PREFIX)
+        except TelegramError as exc:
+            report.errors.append(f"telegram: {exc}")
+            log.error("marking the Hearted copy of %s as gone failed: %s", ad_id, exc)
+            return
+        assert self.copies is not None
+        self.copies.finish(ad_id, chat)  # it stays in the chat, marked; following ends
+        for rec in followers:
+            self.store.posts.delete_messages(post_key(rec.search_name, ad_id))
+        self.store.set_watched(ad_id, False)
+        log.info("%s is gone; no longer tracked", ad_id)
 
     def _print_match(self, search: Search, stub: ListingStub, listing: Listing) -> None:
         self.out(f"[{search.name}] MATCH {listing.title}")

@@ -4,8 +4,12 @@ its rights there change (`my_chat_member` updates; ADR 0003, spec decisions 9, 1
 The report says what the bot is in the chat and what to fix until the checks of `tgpost.check`
 pass; then it offers [Use as default chat] and [Remember]. [Ignore] asks Confirm / Cancel, then
 the bot leaves the chat and forgets it. Later updates for the same chat edit the report in
-place. A chat in use (by a Watch or as the default chat) that becomes unusable is announced to
-the Admin chat at once, naming the Watches; nothing is paused.
+place. A chat in use (by a Watch, as the default chat or as the Hearted chat) that becomes
+unusable is announced to the Admin chat at once, naming the Watches; nothing is paused.
+
+The Hearted chat (spec decision 3) is chosen among the Known chats whose check passed and whose
+extra Hearted checks pass too (`ChatCheck.hearted_problems`: delete right, ❤ and 💔 allowed); the
+report says why a chat fails them. It is set from the Menu (Settings) or `/hearted`.
 """
 
 from __future__ import annotations
@@ -22,7 +26,8 @@ from tgpost import ChatCheck, TelegramError, inspect_chat, make_call, read_bot
 from .adminchat import AdminContext, Button, Dispatcher, encode_callback, keyboard
 from .hub import TelegramHub
 from .sources import SOURCES
-from .watchstore import GONE, KnownChat, WatchStore, numeric_chat_id
+from .state import copy_backlog
+from .watchstore import GONE, HEARTED_CHAT_KEY, KnownChat, WatchStore, numeric_chat_id
 
 log = logging.getLogger(__name__)
 
@@ -139,20 +144,21 @@ def resolve_username(ctx: AdminContext, watch: dict[str, Any], refusal: str) -> 
 
 @dataclass(frozen=True)
 class WatchesInChat:
-    """What posts into a chat: the Watches that name it, or follow the default chat when it is
-    the default."""
+    """What uses a chat: the Watches that name it, or follow the default chat when it is the
+    default, and whether it is the default chat or the Hearted chat."""
 
     watches: tuple[str, ...] = ()
     default: bool = False
+    hearted: bool = False  # it is the Hearted chat
 
     def __bool__(self) -> bool:
-        return bool(self.watches) or self.default
+        return bool(self.watches) or self.default or self.hearted
 
 
 def users_of(store: WatchStore, chat_id: int, username: str | None = None) -> WatchesInChat:
     """The Watches that post to `chat_id` (a Watch without `chat_id` follows the default chat,
     else the Admin chat), of every Source, switched off or not, paused Watches too, and whether
-    it is the default chat."""
+    it is the default chat or the Hearted chat."""
     default = store.default_chat_id()
     admin = numeric_chat_id(store.chat_settings().get("admin_chat_id"))
     follows = default if default is not None else admin
@@ -169,7 +175,9 @@ def users_of(store: WatchStore, chat_id: int, username: str | None = None) -> Wa
                     and str(ref).lower() == f"@{username}".lower())
             if hit and str(watch["name"]) not in names:
                 names.append(str(watch["name"]))
-    return WatchesInChat(tuple(names), default == chat_id)
+    hearted = store.hearted_chat()
+    return WatchesInChat(
+        tuple(names), default == chat_id, hearted is not None and hearted.chat_id == chat_id)
 
 
 # ---- the report text -------------------------------------------------------------------------
@@ -188,7 +196,9 @@ def _linked_group(check: ChatCheck) -> str:
     return f"{name}(id {check.linked_id})"
 
 
-def render(known: KnownChat, *, is_default: bool, gone: bool = False) -> tuple[str, list[list[Button]]]:
+def render(
+    known: KnownChat, *, is_default: bool, gone: bool = False, is_hearted: bool = False
+) -> tuple[str, list[list[Button]]]:
     """The report of a Known chat: text and button rows."""
     check = known.check
     lines = [_header(known)]
@@ -218,6 +228,7 @@ def render(known: KnownChat, *, is_default: bool, gone: bool = False) -> tuple[s
             lines.append("This is the default chat.")
         elif known.remembered:
             lines.append("Remembered.")
+        lines += _hearted_lines(known, is_hearted)
     row: list[Button] = []
     if check.ok:
         if not is_default:
@@ -229,20 +240,34 @@ def render(known: KnownChat, *, is_default: bool, gone: bool = False) -> tuple[s
     return "\n".join(lines), [row] if row else []
 
 
+def _hearted_lines(known: KnownChat, is_hearted: bool) -> list[str]:
+    """What the report says about the Hearted chat: that this is it, or why it cannot be."""
+    if is_hearted:
+        lines = ["This is the Hearted chat."]
+    else:
+        lines = []
+    if known.check.hearted_problems:
+        lines.append("Can't be the Hearted chat yet. To fix:" if not is_hearted
+                     else "The Hearted chat needs more. To fix:")
+        lines += [f"- {p}" for p in known.check.hearted_problems]
+    return lines
+
+
 def _use_phrase(users: WatchesInChat) -> str:
     parts = ([f"Watches {', '.join(users.watches)}"] if users.watches else []) \
-        + (["the default chat"] if users.default else [])
+        + (["the default chat"] if users.default else []) \
+        + (["the Hearted chat"] if users.hearted else [])
     return " and ".join(parts)
 
 
 def refuse_in_use(ctx: AdminContext, known: KnownChat, action: str) -> bool:
-    """True, after saying so, when a Watch or the default chat uses the chat: it can be neither
-    forgotten nor ignored (the bot would leave) until they point elsewhere."""
+    """True, after saying so, when a Watch, the default chat or the Hearted chat uses the chat:
+    it can be neither forgotten nor ignored (the bot would leave) until they point elsewhere."""
     users = users_of(ctx.store, known.chat_id)
     if not users:
         return False
     ctx.say(f'Can\'t {action} "{known.title}": {_use_phrase(users)} use it. Point them at '
-            "another chat (or set another default chat) first.")
+            "another chat (or set another default chat or Hearted chat, or unset the Hearted chat) first.")
     ctx.answer("In use.")
     return True
 
@@ -268,6 +293,8 @@ def render_entry(known: KnownChat, users: WatchesInChat) -> tuple[str, list[list
         lines.append(f"Used by: {', '.join(users.watches)}")
     if users.default:
         lines.append("This is the default chat.")
+    if users.hearted:
+        lines.append("This is the Hearted chat.")
     row: list[Button] = []
     if known.usable and not users.default:
         row.append(("Set default", encode_callback("chatset", str(known.chat_id))))
@@ -289,10 +316,13 @@ def _warning(known: KnownChat, users: WatchesInChat, changed: ChatCheck | None =
         subjects.append(f"Watch{'es' if len(users.watches) > 1 else ''} {', '.join(users.watches)}")
     if users.default:
         subjects.append("the default chat")
+    if users.hearted:
+        subjects.append("the Hearted chat")
     head = "Removed from" if gone else "Lost rights in"
     text = f"{head} {where}: {' and '.join(subjects)} can't post."
-    if check.problems:
-        text += "\nTo fix:\n" + "\n".join(f"- {p}" for p in check.problems)
+    fixes = [*check.problems, *(check.hearted_problems if users.hearted else ())]
+    if fixes:
+        text += "\nTo fix:\n" + "\n".join(f"- {p}" for p in fixes)
     return text
 
 
@@ -403,9 +433,14 @@ class ChatReporter:
         if admin is None:
             return
         users = users_of(store, chat_id, username)
-        if users and not result.ok and (previous is None or previous.usable):
+        lost = not result.ok and (previous is None or previous.usable)
+        hearted_lost = users.hearted and not result.hearted_ok and (
+            previous is None or previous.hearted_usable)
+        affected = WatchesInChat(
+            users.watches if lost else (), users.default and lost, hearted_lost)
+        if affected:
             shown = known or KnownChat(chat_id, result)
-            self._warn(admin, _warning(shown, users, changed))
+            self._warn(admin, _warning(shown, affected, changed))
 
     def _publish(
         self, store: WatchStore, admin: int, known: KnownChat, *, gone: bool | None = None
@@ -413,7 +448,8 @@ class ChatReporter:
         """Send the report, or edit it in place when it is already in the Admin chat.
         `gone`: the bot left the chat (default: the stored status says so)."""
         text, rows = render(known, is_default=store.default_chat_id() == known.chat_id,
-                            gone=known.gone if gone is None else gone)
+                            gone=known.gone if gone is None else gone,
+                            is_hearted=is_hearted_chat(store, known.chat_id))
         send_or_edit(self._hub, store, admin, known, text, rows)
 
     def _warn(self, admin: int, text: str) -> None:
@@ -462,8 +498,66 @@ def apply_default(
     show(refreshed)
     previous = ctx.store.known_chat(old) if old is not None and old != known.chat_id else None
     if previous is not None and previous.report_chat_id == ctx.chat_id:
-        text, rows = render(previous, is_default=False, gone=previous.gone)
+        text, rows = render(previous, is_default=False, gone=previous.gone,
+                            is_hearted=is_hearted_chat(ctx.store, previous.chat_id))
         send_or_edit(ctx.hub, ctx.store, ctx.chat_id, previous, text, rows)
+
+
+def is_hearted_chat(store: WatchStore, chat_id: int) -> bool:
+    hearted = store.hearted_chat()
+    return hearted is not None and hearted.chat_id == chat_id
+
+
+def hearted_refusal(known: KnownChat) -> str | None:
+    """Why the chat cannot be the Hearted chat (None: it can): the check of the chat itself
+    first, then the extra Hearted checks."""
+    if known.gone:
+        return "the bot is no longer in this chat."
+    if not known.usable:
+        return "it is not usable yet: " + " ".join(known.check.problems)
+    if known.check.hearted_problems:
+        return " ".join(known.check.hearted_problems)
+    return None
+
+
+def apply_hearted(ctx: AdminContext, known: KnownChat | None) -> str:
+    """Store `known` (it passed `hearted_refusal`) as the Hearted chat, or unset it (None). The
+    reports of the chat that was the Hearted chat and of the new one are refreshed. The Sources
+    copy the Hearted items into a new Hearted chat from their next turn (paced like any other
+    send); nothing is posted to it here. Returns what the Admin chat's answer adds: how many
+    items will be copied, or that Change notices reply to the originals again."""
+    old = ctx.store.hearted_chat()
+    ctx.store.set_chat_setting(HEARTED_CHAT_KEY, known.chat_id if known is not None else None)
+    if known is not None:
+        ctx.store.set_remembered(known.chat_id)
+    backlog = copy_backlog(ctx.store.path, known.chat_id) if known is not None else 0
+    ctx.control.chats_changed()
+    if known is not None:
+        ctx.control.copy_hearted()
+    changed = [old.chat_id if old else None, known.chat_id if known else None]
+    for chat_id in dict.fromkeys(c for c in changed if c is not None):  # the old one first
+        shown = ctx.store.known_chat(chat_id)
+        if shown is not None and shown.report_chat_id == ctx.chat_id:
+            text, rows = render(
+                shown, is_default=ctx.store.default_chat_id() == chat_id, gone=shown.gone,
+                is_hearted=is_hearted_chat(ctx.store, chat_id))
+            send_or_edit(ctx.hub, ctx.store, ctx.chat_id, shown, text, rows)
+    if known is None:
+        return "Change notices reply to the original Posts again; the copies in the former Hearted chat stay untouched."
+    if backlog == 0:
+        return "No Hearted items to copy yet; a Hearted item is copied as soon as it is Hearted."
+    return (f"{backlog} Hearted item{' is' if backlog == 1 else 's are'} being copied into it, "
+            "one by one." + (" The copies in the former Hearted chat stay as they are, "
+                             "untouched." if old is not None and old.chat_id != known.chat_id else ""))
+
+
+def find_known(store: WatchStore, ref: str) -> KnownChat | None:
+    """A Known chat by its id, else by its title (exactly one, ignoring case)."""
+    ref = ref.strip()
+    if re.fullmatch(r"-?\d+", ref):
+        return store.known_chat(int(ref))
+    named = [k for k in store.known_chats() if k.title.casefold() == ref.casefold()]
+    return named[0] if len(named) == 1 else None
 
 
 def show_entry(ctx: AdminContext, known: KnownChat, message_id: int | None) -> None:
@@ -489,7 +583,7 @@ def register_callbacks(d: Dispatcher) -> None:
 
     def show(ctx: AdminContext, known: KnownChat, message_id: int | None = None) -> None:
         text, rows = render(known, is_default=ctx.store.default_chat_id() == known.chat_id,
-                            gone=known.gone)
+                            gone=known.gone, is_hearted=is_hearted_chat(ctx.store, known.chat_id))
         send_or_edit(ctx.hub, ctx.store, ctx.chat_id, known, text, rows, message_id)
 
     def find(ctx: AdminContext, args: Sequence[str]) -> KnownChat | None:

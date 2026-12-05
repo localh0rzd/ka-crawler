@@ -9,17 +9,16 @@ import json
 import logging
 import sqlite3
 import time
-from collections.abc import Collection
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from tgpost import (
-    PostKey, due, forget_watch, limit_wal, post_exists_sql, rename_watch, tables_exist, truncate_wal,
+    COPY_WATCH_PREFIX, PostKey, copy_message_sql, PostStore, due, forget_watch, limit_wal, post_exists_sql, rename_watch, tables_exist, truncate_wal,
 )
 
 from .models import Thread
-from .posting import SOURCE
+from .posting import SOURCE, price_text
 
 log = logging.getLogger(__name__)
 
@@ -67,19 +66,82 @@ class Store:
                 PRIMARY KEY (watch_name, thread_id)
             );
             CREATE TABLE IF NOT EXISTS md_hearted (
-                watch_name TEXT NOT NULL,
-                thread_id TEXT NOT NULL,
+                thread_id TEXT PRIMARY KEY,
                 hearted INTEGER NOT NULL,
                 last_check REAL,
                 expired_since REAL,
                 stopped INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (watch_name, thread_id)
+                notice_price TEXT,
+                gone_told INTEGER NOT NULL DEFAULT 0
             );
             """
         )
         self._db.commit()
+        self._migrate_hearted()
+        self._add_notice_price()
+        self._add_gone_told()
+        self.posts = PostStore(self._db)
         self._next_prune_check = 0.0
         self.prune_if_due()  # at most once a day, however often the Store is opened
+
+    def _migrate_hearted(self) -> None:
+        """Hearted belongs to the Thread, not to one Watch's Post: a state file with one
+        `md_hearted` row per (Watch, Thread) gets one row per Thread. Hearted if any row was,
+        stopped if any was, re-checked when the earliest was due, Expired since the earliest.
+        One transaction (another opener may be migrating: wait, then look again)."""
+        def old_layout() -> bool:
+            return any(r[1] == "watch_name" for r in self._db.execute("PRAGMA table_info(md_hearted)"))
+        if not old_layout():
+            return
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            if old_layout():
+                self._db.execute("ALTER TABLE md_hearted RENAME TO md_hearted_legacy")
+                self._db.execute(
+                    "CREATE TABLE md_hearted (thread_id TEXT PRIMARY KEY, hearted INTEGER NOT NULL, "
+                    "last_check REAL, expired_since REAL, stopped INTEGER NOT NULL DEFAULT 0)")
+                self._db.execute(
+                    "INSERT INTO md_hearted SELECT thread_id, MAX(hearted), "
+                    "CASE WHEN COUNT(last_check) < COUNT(*) THEN NULL ELSE MIN(last_check) END, "
+                    "MIN(expired_since), MAX(stopped) FROM md_hearted_legacy GROUP BY thread_id")
+                self._db.execute("DROP TABLE md_hearted_legacy")
+            self._db.commit()
+        except BaseException:
+            self._db.rollback()
+            raise
+
+    def _add_notice_price(self) -> None:
+        """State files from before Change notices lack `md_hearted.notice_price`, the price the
+        Post last showed (NULL: not recorded yet)."""
+        if any(r[1] == "notice_price" for r in self._db.execute("PRAGMA table_info(md_hearted)")):
+            return
+        try:
+            self._db.execute("ALTER TABLE md_hearted ADD COLUMN notice_price TEXT")
+            self._db.commit()
+        except sqlite3.OperationalError:  # another opener added it first
+            self._db.rollback()
+
+    def _add_gone_told(self) -> None:
+        """State files from before the gone notice was remembered lack `md_hearted.gone_told`."""
+        if any(r[1] == "gone_told" for r in self._db.execute("PRAGMA table_info(md_hearted)")):
+            return
+        try:
+            self._db.execute(
+                "ALTER TABLE md_hearted ADD COLUMN gone_told INTEGER NOT NULL DEFAULT 0")
+            self._db.commit()
+        except sqlite3.OperationalError:  # another opener added it first
+            self._db.rollback()
+
+    def gone_told(self, thread_id: str) -> bool:
+        """The Change notice that the Thread is gone was sent (marking the Posts may still be to
+        retry): it is not sent a second time."""
+        return self._db.execute(
+            "SELECT 1 FROM md_hearted WHERE thread_id = ? AND gone_told = 1", (thread_id,)
+        ).fetchone() is not None
+
+    def set_gone_told(self, thread_id: str) -> None:
+        self._db.execute("UPDATE md_hearted SET gone_told = 1 WHERE thread_id = ?", (thread_id,))
+        self._db.commit()
 
     def prune_if_due(self, now: datetime | None = None) -> int:
         """Forget old Threads, at most once per PRUNE_PERIOD_S (kept in the state file). Returns
@@ -248,60 +310,72 @@ class Store:
     # ---- Hearted Threads ---------------------------------------------------------------------
     # All times are wall-clock seconds (epoch), so the schedule survives a restart.
     def on_hearted(self, key: PostKey, hearted: bool) -> None:
-        """A reaction on one of the Post's messages: the Thread is re-checked while any message
-        of its Post is hearted. A Thread that is no longer re-checked (deleted, expired too long)
-        stays that way."""
+        """A reaction on one of a Post's messages. `hearted`: whether the Thread is Hearted now
+        (a message of any Post of it carries a heart); the Watch of `key` does not matter. A
+        Thread that is no longer re-checked (deleted, expired too long) stays that way."""
         self._db.execute(
-            "INSERT INTO md_hearted (watch_name, thread_id, hearted) VALUES (?, ?, ?) "
-            "ON CONFLICT (watch_name, thread_id) DO UPDATE SET hearted = excluded.hearted",
-            (key.watch, key.item_id, int(hearted)),
-        )
+            "INSERT INTO md_hearted (thread_id, hearted) VALUES (?, ?) "
+            "ON CONFLICT (thread_id) DO UPDATE SET hearted = excluded.hearted, "
+            "last_check = CASE WHEN excluded.hearted = 1 THEN NULL ELSE last_check END",
+            (key.item_id, int(hearted)),
+        )  # a heart makes the Thread due at once: its Hearted copy is sent or learns of the Watch
+        if hearted:  # the price the Post shows, to compare the first re-check with
+            row = self._db.execute(
+                "SELECT json_extract(data, '$.price') FROM md_threads WHERE thread_id = ?",
+                (key.item_id,)).fetchone()
+            if row is not None:
+                self._db.execute(
+                    "UPDATE md_hearted SET notice_price = ? WHERE thread_id = ? "
+                    "AND notice_price IS NULL", (price_text(row[0]), key.item_id))
         self._db.commit()
 
     def resync_hearts(self) -> None:
-        """Make the hearted flags agree with the hearts in the Message map. Hearts given while
-        the Source was not running are only there. Without the Telegram tables there is nothing
-        to read."""
-        if self._db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'"
-        ).fetchone() is None:
+        """Make the Hearted Threads agree with the hearts in the Message map, at Thread level:
+        a Thread is Hearted while a message of any of its Posts carries a heart. Hearts given
+        while the Source was not running are only there. Without the Telegram tables there is
+        nothing to read."""
+        if not tables_exist(self._db, "messages"):
             return
-        self._db.execute("UPDATE md_hearted SET hearted = 0 WHERE hearted = 1 AND NOT EXISTS ("
-                         "SELECT 1 FROM messages m WHERE m.source = ? AND m.watch = md_hearted.watch_name "
-                         "AND m.item_id = md_hearted.thread_id AND m.hearted = 1)", (SOURCE,))
+        self._db.execute(  # a Hearted copy keeps the Thread followed, whatever the originals show
+            "UPDATE md_hearted SET hearted = 0 WHERE hearted = 1 AND NOT EXISTS ("
+            "SELECT 1 FROM messages m WHERE m.source = ? "
+            "AND m.item_id = md_hearted.thread_id AND m.hearted = 1) AND NOT EXISTS ("
+            f"SELECT 1 FROM messages c WHERE {copy_message_sql('c')} "
+            "AND c.item_id = md_hearted.thread_id)", (SOURCE, SOURCE, COPY_WATCH_PREFIX))
         self._db.execute(
-            "INSERT INTO md_hearted (watch_name, thread_id, hearted) "
-            "SELECT DISTINCT watch, item_id, 1 FROM messages WHERE source = ? AND hearted = 1 "
-            "ON CONFLICT (watch_name, thread_id) DO UPDATE SET hearted = 1",
+            "INSERT INTO md_hearted (thread_id, hearted) "
+            "SELECT DISTINCT item_id, 1 FROM messages WHERE source = ? AND hearted = 1 "
+            "ON CONFLICT (thread_id) DO UPDATE SET hearted = 1",
             (SOURCE,),
         )
         self._db.commit()
 
     def due_rechecks(
-        self, now: float, interval: float, limit: int, *, exclude: Collection[str] = ()
-    ) -> list[tuple[str, str, float | None]]:
-        """(watch, thread id, expired since) of up to `limit` Hearted Threads whose last check is
-        `interval` seconds ago or never, longest waiting first. Not those of the Watches in
-        `exclude` (paused ones)."""
+        self, now: float, interval: float, limit: int
+    ) -> list[tuple[str, float | None]]:
+        """(thread id, expired since) of up to `limit` Hearted Threads whose last check is
+        `interval` seconds ago or never, longest waiting first. A Hearted Thread is followed
+        whatever happens to its Watches (paused, removed)."""
         rows = self._db.execute(
-            "SELECT watch_name, thread_id, expired_since FROM md_hearted "
+            "SELECT thread_id, expired_since FROM md_hearted "
             "WHERE hearted = 1 AND stopped = 0 AND (last_check IS NULL OR last_check <= ?) "
-            f"AND watch_name NOT IN ({','.join('?' * len(exclude))}) "
-            "ORDER BY COALESCE(last_check, 0), watch_name, thread_id LIMIT ?",
-            (now - interval, *exclude, limit),
+            "ORDER BY COALESCE(last_check, 0), thread_id LIMIT ?",
+            (now - interval, limit),
         ).fetchall()
-        return [(r[0], r[1], r[2]) for r in rows]
+        return [(r[0], r[1]) for r in rows]
 
-    def overdue_rechecks(
-        self, now: float, interval: float, *, exclude: Collection[str] = ()
-    ) -> int:
-        """How many Hearted Threads were last checked more than `interval` before they were due
-        (never-checked ones have no schedule yet and do not count)."""
+    def followed_threads(self) -> list[tuple[str, float | None]]:
+        """(thread id, expired since) of every followed Hearted Thread, by id."""
+        return [(r[0], r[1]) for r in self._db.execute(
+            "SELECT thread_id, expired_since FROM md_hearted WHERE hearted = 1 AND stopped = 0 "
+            "ORDER BY thread_id")]
+
+    def overdue_rechecks(self, now: float, interval: float) -> int:
+        """How many Hearted Threads were last checked more than twice `interval` ago."""
         return int(self._db.execute(
             "SELECT COUNT(*) FROM md_hearted WHERE hearted = 1 AND stopped = 0 "
-            "AND last_check IS NOT NULL AND last_check <= ? "
-            f"AND watch_name NOT IN ({','.join('?' * len(exclude))})",
-            (now - 2 * interval, *exclude),
+            "AND last_check IS NOT NULL AND last_check <= ?",
+            (now - 2 * interval,),
         ).fetchone()[0])
 
     def make_rechecks_due(self) -> None:
@@ -312,37 +386,51 @@ class Store:
             "UPDATE md_hearted SET last_check = NULL WHERE hearted = 1 AND stopped = 0")
         self._db.commit()
 
-    def stop_long_expired(self, expired_before: float) -> None:
-        """No longer re-check Threads that have been Expired since `expired_before` or earlier."""
+    def long_expired(self, expired_before: float) -> list[tuple[str, float]]:
+        """(thread id, expired since) of the followed Threads that have been Expired since
+        `expired_before` or earlier: for mydealz they are gone."""
+        rows = self._db.execute(
+            "SELECT thread_id, expired_since FROM md_hearted WHERE hearted = 1 AND stopped = 0 "
+            "AND expired_since IS NOT NULL AND expired_since <= ? ORDER BY thread_id",
+            (expired_before,),
+        ).fetchall()
+        return [(r[0], r[1]) for r in rows]
+
+    def notice_price(self, thread_id: str) -> str | None:
+        """The price the Hearted Thread's Posts last showed (`price_text`; "" for none), None
+        when it was not recorded. The baseline of a Change notice, kept across restarts."""
+        row = self._db.execute(
+            "SELECT notice_price FROM md_hearted WHERE thread_id = ?", (thread_id,)).fetchone()
+        return row[0] if row else None
+
+    def set_notice_price(self, thread_id: str, price: str) -> None:
         self._db.execute(
-            "UPDATE md_hearted SET stopped = 1 WHERE stopped = 0 AND expired_since IS NOT NULL "
-            "AND expired_since <= ?", (expired_before,),
-        )
+            "UPDATE md_hearted SET notice_price = ? WHERE thread_id = ?", (price, thread_id))
         self._db.commit()
 
-    def mark_checked(self, watch_name: str, thread_id: str, now: float) -> None:
+    def stored_title(self, thread_id: str) -> str | None:
+        """The Thread's title as last read, None if unknown."""
+        row = self._db.execute(
+            "SELECT json_extract(data, '$.title') FROM md_threads WHERE thread_id = ?",
+            (thread_id,)).fetchone()
+        return (row[0] or None) if row else None
+
+    def mark_checked(self, thread_id: str, now: float) -> None:
         self._db.execute(
-            "UPDATE md_hearted SET last_check = ? WHERE watch_name = ? AND thread_id = ?",
-            (now, watch_name, thread_id),
-        )
+            "UPDATE md_hearted SET last_check = ? WHERE thread_id = ?", (now, thread_id))
         self._db.commit()
 
-    def set_expired_since(self, watch_name: str, thread_id: str, since: float | None) -> None:
+    def set_expired_since(self, thread_id: str, since: float | None) -> None:
         self._db.execute(
-            "UPDATE md_hearted SET expired_since = ? WHERE watch_name = ? AND thread_id = ?",
-            (since, watch_name, thread_id),
-        )
+            "UPDATE md_hearted SET expired_since = ? WHERE thread_id = ?", (since, thread_id))
         self._db.commit()
 
-    def stop_rechecking(self, watch_name: str, thread_id: str) -> None:
-        self._db.execute(
-            "UPDATE md_hearted SET stopped = 1 WHERE watch_name = ? AND thread_id = ?",
-            (watch_name, thread_id),
-        )
+    def stop_rechecking(self, thread_id: str) -> None:
+        self._db.execute("UPDATE md_hearted SET stopped = 1 WHERE thread_id = ?", (thread_id,))
         self._db.commit()
 
 
-_WATCH_TABLES = ("md_watches", "md_thread_watch", "md_hearted", "md_quiet")
+_WATCH_TABLES = ("md_watches", "md_thread_watch", "md_quiet")
 
 
 def _table_exists(db: sqlite3.Connection, table: str) -> bool:
@@ -351,14 +439,43 @@ def _table_exists(db: sqlite3.Connection, table: str) -> bool:
     ).fetchone() is not None
 
 
-def forget_mydealz_watch(db: sqlite3.Connection, name: str) -> None:
+def followed_count(db: sqlite3.Connection, name: str | None = None) -> int:
+    """How many Hearted Threads are followed: those the Watch `name` posted, or (`name` None)
+    all of them. Reads a raw connection and tolerates a state file without the tables."""
+    if not _table_exists(db, "md_hearted"):
+        return 0
+    if name is None:
+        return int(db.execute(
+            "SELECT COUNT(*) FROM md_hearted WHERE hearted = 1 AND stopped = 0").fetchone()[0])
+    if not _table_exists(db, "md_thread_watch"):
+        return 0
+    return int(db.execute(
+        "SELECT COUNT(*) FROM md_hearted h WHERE h.hearted = 1 AND h.stopped = 0 AND EXISTS "
+        "(SELECT 1 FROM md_thread_watch w WHERE w.thread_id = h.thread_id AND w.watch_name = ? "
+        "AND w.notified = 1)", (name,)).fetchone()[0])
+
+
+def forget_mydealz_watch(
+    db: sqlite3.Connection, name: str, *, keep_followed: bool = False
+) -> None:
     """Delete everything stored for the Watch, Posts included (their Telegram messages stay).
-    The Threads themselves are shared by all Watches and stay. Part of a larger transaction:
-    does not commit."""
+    The Threads themselves are shared by all Watches and stay. `keep_followed`: the Hearted
+    Threads the Watch posted stay followed (their Hearted flag and Message map stay, under the
+    removed Watch's reserved name, see `tgpost.removed_watch`). Part of a larger transaction: does not commit."""
+    hearted = _table_exists(db, "md_hearted")
+    posted: list[str] = []
+    if hearted and not keep_followed and _table_exists(db, "md_thread_watch"):
+        posted = [r[0] for r in db.execute(
+            "SELECT thread_id FROM md_thread_watch WHERE watch_name = ? AND notified = 1", (name,))]
     for table in _WATCH_TABLES:
         if _table_exists(db, table):
             db.execute(f"DELETE FROM {table} WHERE watch_name = ?", (name,))
-    forget_watch(db, SOURCE, name)
+    for thread_id in posted:  # Threads no Watch posted any more are not followed (those another
+        db.execute(           # Watch posted, and those kept from a removed Watch, stay)
+            "DELETE FROM md_hearted WHERE thread_id = ? AND NOT EXISTS (SELECT 1 FROM "
+            "md_thread_watch w WHERE w.thread_id = md_hearted.thread_id AND w.notified = 1)",
+            (thread_id,))
+    forget_watch(db, SOURCE, name, keep_hearted=keep_followed)
 
 
 def rename_mydealz_watch(db: sqlite3.Connection, old: str, new: str) -> None:

@@ -10,6 +10,7 @@ inside a cycle. Telegram is not touched: Posts stay in their chats.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 from .sources import SOURCES, SourceSpec
@@ -48,12 +49,67 @@ def _transaction(db_path: Path) -> sqlite3.Connection:
     return db
 
 
+def followed_count(db_path: Path, source: str, name: str | None = None) -> int:
+    """How many Hearted items are followed: those the Watch `name` posted, or (`name` None) all
+    of the Source. 0 when the state file does not exist yet."""
+    if not db_path.exists():
+        return 0
+    db = sqlite3.connect(str(db_path), timeout=30.0)
+    try:
+        return _spec(source).followed(db, name)
+    except sqlite3.Error:
+        return 0
+    finally:
+        db.close()
+
+
+def _read(db_path: Path, query: Callable[[sqlite3.Connection], int]) -> int:
+    if not db_path.exists():
+        return 0
+    db = sqlite3.connect(str(db_path), timeout=30.0)
+    try:
+        return query(db)
+    except sqlite3.Error:
+        return 0
+    finally:
+        db.close()
+
+
+def _copy_rows(db: sqlite3.Connection, source: str, chat_id: int, stopped: int) -> int:
+    has = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hearted_copies'")
+    if has.fetchone() is None:
+        return 0
+    return int(db.execute(
+        "SELECT COUNT(*) FROM hearted_copies WHERE source = ? AND chat_id = ? AND stopped = ?",
+        (source, chat_id, stopped)).fetchone()[0])
+
+
+def stopped_copies(db_path: Path, source: str, chat_id: int) -> int:
+    """How many Hearted copies of the Source in the Hearted chat `chat_id` were stopped and still
+    have to be ended. Copies in a former Hearted chat are not counted: nothing touches them."""
+    return _read(db_path, lambda db: _copy_rows(db, source, chat_id, 1))
+
+
+def copy_backlog(db_path: Path, chat_id: int) -> int:
+    """How many Hearted items still have to be copied into the Hearted chat `chat_id`: the
+    followed items of every Source that have no copy there yet (one that is begun counts as
+    copied: it is finished from its stored progress)."""
+    total = 0
+    for source in SOURCES:
+        followed = followed_count(db_path, source)
+        have = _read(db_path, lambda db: _copy_rows(db, source, chat_id, 0))
+        total += max(0, followed - have)
+    return total
+
+
 def forget_watch_state(db_path: Path, source: str, name: str) -> None:
-    """Remove the Watch from the list and delete all its state."""
+    """Remove the Watch from the list and delete its state, except what a Hearted item needs: a
+    Hearted item is followed whatever happens to its Watch, so its record and Message map stay
+    (under the removed Watch's name) and it is re-checked and its Post edited as before."""
     db = _transaction(db_path)
     try:
         remove_watch_row(db, source, name)
-        _spec(source).forget(db, name)
+        _spec(source).forget(db, name, True)
         db.execute("COMMIT")
     except BaseException:
         db.execute("ROLLBACK")
@@ -71,7 +127,7 @@ def rename_watch_state(db_path: Path, source: str, old: str, new: str) -> None:
         if db.execute("SELECT 1 FROM watches WHERE source = ? AND name = ?",
                       (source, new)).fetchone():
             raise StateError(f"there is already a Watch '{new}'")
-        _spec(source).forget(db, new)
+        _spec(source).forget(db, new, False)
         if not rename_watch_row(db, source, old, new):
             raise StateError(f"there is no Watch '{old}' any more")
         _spec(source).rename(db, old, new)

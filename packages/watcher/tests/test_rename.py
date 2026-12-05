@@ -240,6 +240,7 @@ def test_real_source_a_heart_on_an_old_post_reaches_the_renamed_watch_without_re
         world.heart(CHAT, 501)  # a heart on the Post of the old name
         wait_until(lambda: _hearted(db))  # the listener has recorded it
         r.source._state.for_search("gravel").next_due = 0.0  # the schedule moved with the name
+        r.source._state.hearted.next_due = 0.0  # Hearted listings are re-checked on their own
         r.running.orchestrator.changed("kleinanzeigen")  # next cycle now
         wait_until(lambda: any(q.method in ("editMessageText", "editMessageCaption")
                                and (q.json or {}).get("message_id") == 501 for q in world.sent))
@@ -250,4 +251,5 @@ def test_real_source_a_heart_on_an_old_post_reaches_the_renamed_watch_without_re
             assert s.get("rad", ad) is None
         time.sleep(0.2)
     sends = [q for q in posts(world)[sent_before:] if q.method.startswith("send")]
-    assert sends == []  # nothing is posted again
+    # nothing is posted again (the listing is gone: only its Change notice is a send)
+    assert [q for q in sends if "reply_parameters" not in (q.json or {})] == []

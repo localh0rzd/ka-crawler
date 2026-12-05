@@ -1,6 +1,6 @@
 # Spec: never miss an update on a Hearted item
 
-Status: needs-triage
+Status: ready-for-agent
 
 Design agreed with the user on 2026-12-05. Vocabulary: `packages/tgpost/CONTEXT.md` (**Hearted**, **Hearted chat**, **Hearted copy**, **Change notice**), `CONTEXT-MAP.md` (**Source**, **Watch**, **Known chat**, **Admin chat**). Architecture decision: `docs/adr/0004-hearted-items-are-copied-and-followed-by-item.md`.
 

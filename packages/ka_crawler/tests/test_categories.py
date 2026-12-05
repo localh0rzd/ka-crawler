@@ -418,8 +418,12 @@ def test_a_watched_listing_in_an_excluded_category_is_deleted_when_another_rule_
     s.watch()
     exclude_bikes(s)
     n = len(s.w.sent)
-    s.set(desc="jetzt defekt", price="500 €")
+    # the price stays as it was where it is not what fails: a price change would be told
+    s.set(desc="jetzt defekt", price="500 €" if "price" in match else "50 €")
     s.cycle()
+    if "price" in match:  # the change of price is told: the Post comes back for its notice
+        assert methods(s.since(n))[0] == "deleteMessage"
+        return
     assert set(methods(s.since(n))) == {"deleteMessage"}
     rec = s.rec()
     assert rec.watched and not rec.notified and rec.matched is False and s.rows() == []

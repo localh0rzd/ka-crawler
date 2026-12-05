@@ -70,6 +70,17 @@ def numeric_chat_id(value: int | str | None) -> int | None:
 
 
 CHAT_KEYS = ("admin_chat_id", "default_chat_id")  # the keys of `chat_settings` (ADR 0003)
+HEARTED_CHAT_KEY = "hearted_chat_id"  # set from the Admin chat only, never from the config file
+SETTING_KEYS = (*CHAT_KEYS, HEARTED_CHAT_KEY)
+
+
+@dataclass(frozen=True)
+class HeartedChat:
+    """The Hearted chat as the Source that posts there needs it: its id and, for a channel with
+    a linked discussion group (Comments mode), that group's id."""
+
+    chat_id: int
+    linked_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -87,6 +98,11 @@ class KnownChat:
     @property
     def usable(self) -> bool:
         return self.check.ok
+
+    @property
+    def hearted_usable(self) -> bool:
+        """It can be the Hearted chat (`ChatCheck.hearted_ok`)."""
+        return self.check.hearted_ok
 
     @property
     def title(self) -> str:
@@ -152,7 +168,7 @@ def _read_sections(
 
 def _read_chats(db: sqlite3.Connection) -> dict[str, Any]:
     return {key: json.loads(value) for key, value in db.execute(
-        "SELECT key, value FROM chat_settings ORDER BY key") if key in CHAT_KEYS}
+        "SELECT key, value FROM chat_settings ORDER BY key") if key in SETTING_KEYS}
 
 
 class WatchStore:
@@ -225,9 +241,17 @@ class WatchStore:
         """The default chat as a number (None: not set, or a `@name`)."""
         return numeric_chat_id(self.chat_settings().get("default_chat_id"))
 
+    def hearted_chat(self) -> HeartedChat | None:
+        """The Hearted chat (None: not set), with the discussion group its Known chat has now."""
+        chat_id = numeric_chat_id(self.chat_settings().get(HEARTED_CHAT_KEY))
+        if chat_id is None:
+            return None
+        known = self.known_chat(chat_id)
+        return HeartedChat(chat_id, known.check.linked_id if known is not None else None)
+
     def set_chat_setting(self, key: str, value: int | str | None) -> None:
-        """Set one of `CHAT_KEYS`; None clears it."""
-        if key not in CHAT_KEYS:
+        """Set one of the chat settings (`SETTING_KEYS`); None clears it."""
+        if key not in SETTING_KEYS:
             raise ValueError(f"unknown chat setting {key!r}")
         with self._db:
             if value is None:

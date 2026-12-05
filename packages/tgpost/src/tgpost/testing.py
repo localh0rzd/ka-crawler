@@ -186,9 +186,9 @@ class FakeTelegram:
             "old_reaction": [] if on else heart, "new_reaction": heart if on else [],
         }})
 
-    def heart_count(self, chat: int, message_id: int, count: int) -> None:
-        """Channel (anonymous) reaction totals: message_reaction_count."""
-        reactions = [{"type": {"type": "emoji", "emoji": "❤"}, "total_count": count}] if count else []
+    def heart_count(self, chat: int, message_id: int, count: int, emoji: str = "❤") -> None:
+        """Channel (anonymous) reaction totals of one emoji: message_reaction_count."""
+        reactions = [{"type": {"type": "emoji", "emoji": emoji}, "total_count": count}] if count else []
         self.queue_update({"message_reaction_count": {
             "chat": {"id": chat}, "message_id": message_id, "reactions": reactions,
         }})

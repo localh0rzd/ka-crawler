@@ -71,6 +71,21 @@ class ToggleField:
 
 
 @dataclass(frozen=True)
+class ChoiceField:
+    """A Watch field with one of a few `options` ((stored value, label) in cycling order), shown
+    as a card button `<label>: <current option>` whose press moves to the next option (after the
+    last, the first) and saves it. Unset means `default`, which must be an option's stored
+    value; choosing it again removes the key. `group` places it on the card, among the toggles."""
+
+    code: str
+    label: str
+    path: tuple[str, ...]
+    options: tuple[tuple[str, str], ...]
+    default: str
+    group: Literal["filters"] = "filters"
+
+
+@dataclass(frozen=True)
 class MultiField:
     """A Watch field holding a subset of `options` ((stored value, label) in display order),
     picked on a screen of its own (`<label> ▸` on the card, group "filters"). Unset means
@@ -113,13 +128,16 @@ class SettingField:
     """A Source-level setting typed in reply to a prompt on the Settings screen (see `menu.py`).
     `key` is where it is stored in the Source's section (and what the Menu calls it); `default`
     reads the value an unset key means (lazily, from the crawler package); `unit` is appended to
-    values ("s", "days") and `unit_word` names it in a prompt ("seconds", "days")."""
+    values ("s", "days") and `unit_word` names it in a prompt ("seconds", "days"). `as_key`: an
+    unset setting means the value of the setting with that key (`hearted_interval` is as
+    `interval`), so the Menu shows that one's value as the default."""
 
     code: str
     key: str
     default: Callable[[], float]
     unit: str
     unit_word: str
+    as_key: str | None = None
 
     @property
     def label(self) -> str:
@@ -202,6 +220,7 @@ _KLEINANZEIGEN_FIELDS = (
     CardField("Categories exclude", ("categories", "exclude")),
     *_MATCH_FIELDS,
     CardField("Private only", ("private_only",), default="no"),
+    CardField("Shipping", ("shipping",), default="any"),
     CardField("Backfill", ("backfill",), default="no"),
 )
 
@@ -228,6 +247,7 @@ class SourceSpec:
     value_fields: tuple[ValueField, ...]  # the single values typed in reply to a prompt
     toggle_fields: tuple[ToggleField, ...]  # the on/off fields
     multi_fields: tuple[MultiField, ...]  # the multi-select fields
+    choice_fields: tuple[ChoiceField, ...]  # the cycle-through-the-options fields
     term_fields: tuple[TermField, ...]  # the term lists on the Match screen
     term_groups: tuple[TermGroup, ...]  # the term lists behind a `<label> ▸` button of the card
     # the `code`s of the `value_fields` a new Watch needs besides its name, asked in this order
@@ -242,7 +262,11 @@ class SourceSpec:
     build: Builder
     # state operations (see `watcher.state`); `forget` and `rename` run inside the caller's
     # transaction, `reseed` opens its own store
-    forget: Callable[[sqlite3.Connection, str], None]
+    # `forget(db, name, keep_followed)`: with `keep_followed` the Hearted items of the Watch stay
+    # followed (removing a Watch); `followed(db, name)` counts the followed Hearted items the
+    # Watch posted (`name` None: all of them), 0 when the state file has no tables for them yet
+    forget: Callable[[sqlite3.Connection, str, bool], None]
+    followed: Callable[[sqlite3.Connection, str | None], int]
     rename: Callable[[sqlite3.Connection, str, str], None]
     reseed: Callable[[Path, str], None]
     # True when the Watch has never been seeded and is not waiting for a silent re-seed: its
@@ -271,10 +295,16 @@ def _build_kleinanzeigen(
     return KleinanzeigenSource(parsed, transport=transport, parse=parse)
 
 
-def _forget_kleinanzeigen(db: sqlite3.Connection, name: str) -> None:
+def _forget_kleinanzeigen(db: sqlite3.Connection, name: str, keep_followed: bool) -> None:
     from ka_crawler.store import forget_search
 
-    forget_search(db, name)
+    forget_search(db, name, keep_followed=keep_followed)
+
+
+def _followed_kleinanzeigen(db: sqlite3.Connection, name: str | None) -> int:
+    from ka_crawler.store import followed_count
+
+    return followed_count(db, name)
 
 
 def _rename_kleinanzeigen(db: sqlite3.Connection, old: str, new: str) -> None:
@@ -335,10 +365,16 @@ def _build_mydealz(
     return MydealzSource(parsed, transport=transport, parse=parse)
 
 
-def _forget_mydealz(db: sqlite3.Connection, name: str) -> None:
+def _forget_mydealz(db: sqlite3.Connection, name: str, keep_followed: bool) -> None:
     from md_crawler.store import forget_mydealz_watch
 
-    forget_mydealz_watch(db, name)
+    forget_mydealz_watch(db, name, keep_followed=keep_followed)
+
+
+def _followed_mydealz(db: sqlite3.Connection, name: str | None) -> int:
+    from md_crawler.store import followed_count
+
+    return followed_count(db, name)
 
 
 def _rename_mydealz(db: sqlite3.Connection, old: str, new: str) -> None:
@@ -367,13 +403,20 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
                       *_MATCH_VALUES),
         toggle_fields=(ToggleField("po", "Private only", ("private_only",), "filters"),
                        _BACKFILL),
-        multi_fields=(), term_fields=_MATCH_TERMS, term_groups=(),
+        multi_fields=(),
+        choice_fields=(ChoiceField("sh", "Shipping", ("shipping",),
+                                   (("any", "any"), ("shippable", "shippable"),
+                                    ("pickup_only", "pickup only")), "any"),),
+        term_fields=_MATCH_TERMS, term_groups=(),
         parse=_parse_kleinanzeigen, build=_build_kleinanzeigen,
-        forget=_forget_kleinanzeigen, rename=_rename_kleinanzeigen,
+        forget=_forget_kleinanzeigen, followed=_followed_kleinanzeigen, rename=_rename_kleinanzeigen,
         reseed=_reseed_kleinanzeigen, new_fields=("term",),
         settings_fields=(
             SettingField("iv", "interval", _kleinanzeigen_default("DEFAULT_INTERVAL"),
                          "s", "seconds"),
+            SettingField("hi", "hearted_interval",
+                         _kleinanzeigen_default("DEFAULT_INTERVAL"), "s", "seconds",
+                         as_key="interval"),
             SettingField("mp", "max_pages", _kleinanzeigen_default("DEFAULT_MAX_PAGES"),
                          "pages", "pages"),
             SettingField("sp", "seed_pages", _kleinanzeigen_default("DEFAULT_SEED_PAGES"),
@@ -396,6 +439,7 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         multi_fields=(MultiField("ty", "Types", ("types",),
                                  (("deal", "Deal"), ("voucher", "Voucher"),
                                   ("discussion", "Discussion")), ("deal", "voucher")),),
+        choice_fields=(),
         term_fields=_MATCH_TERMS,
         term_groups=(
             TermGroup("gr", "Groups", (
@@ -407,7 +451,7 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         ),
         card_fields=_MYDEALZ_FIELDS, watch_key="watches", fetch_keys=(),
         parse=_parse_mydealz, build=_build_mydealz,
-        forget=_forget_mydealz, rename=_rename_mydealz, reseed=_reseed_mydealz,
+        forget=_forget_mydealz, followed=_followed_mydealz, rename=_rename_mydealz, reseed=_reseed_mydealz,
         new_fields=(), first_run_pending=_first_run_pending_mydealz,
         settings_fields=(
             SettingField("iv", "interval", _mydealz_default("DEFAULT_INTERVAL"), "s", "seconds"),

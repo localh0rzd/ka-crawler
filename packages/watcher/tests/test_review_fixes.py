@@ -65,7 +65,7 @@ def test_a_reseed_that_reaches_a_stopping_source_is_done_when_its_thread_ends(
 
 
 def test_a_reseed_with_every_watch_paused_is_done_on_the_state_file(tg: FakeTelegram, db: Path):
-    seed_mydealz(db, "tv")
+    seed_mydealz(db, "tv", hearted=False)
     src = FakeSource("mydealz")
     with Running([src], tg, db, source_builder=Sources()) as run:  # type: ignore[list-item]
         wait_until(lambda: src.polls >= 1)

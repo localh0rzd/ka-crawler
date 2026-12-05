@@ -6,8 +6,10 @@ creates / migrates its own tables on construction.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 from .housekeeping import limit_wal
 from .post import PostKey, SendProgress, SentMessage
@@ -42,6 +44,7 @@ CREATE TABLE IF NOT EXISTS messages (
     photo_url TEXT,
     text TEXT,
     hearted INTEGER NOT NULL DEFAULT 0,
+    heart_stale INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (chat_id, message_id)
 );
 CREATE TABLE IF NOT EXISTS heart_users (
@@ -50,8 +53,77 @@ CREATE TABLE IF NOT EXISTS heart_users (
     user_id INTEGER NOT NULL,
     PRIMARY KEY (chat_id, message_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS hearted_copies (
+    source TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    chat_id INTEGER NOT NULL,
+    watches TEXT NOT NULL,
+    marked TEXT NOT NULL DEFAULT '[]',
+    done INTEGER NOT NULL DEFAULT 0,
+    stopped INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (source, item_id, chat_id)
+);
 CREATE INDEX IF NOT EXISTS messages_by_post ON messages (source, watch, item_id);
+CREATE INDEX IF NOT EXISTS messages_by_item ON messages (source, item_id);
 """
+
+
+# The Watch name under which the Message map keeps a Hearted copy: it starts with a control
+# character, so it is never the name of a Watch (a Watch's name is text typed by the user).
+COPY_WATCH_PREFIX = "\x1fhearted:"
+
+
+def is_copy_watch(watch: str) -> bool:
+    return watch.startswith(COPY_WATCH_PREFIX)
+
+
+# The Watch name under which the Message map keeps the Posts of a Hearted item whose Watch was
+# removed: `REMOVED_WATCH_PREFIX + name`. It starts with a control character, so no Watch (a
+# name typed by the user) can ever have it: a new Watch of the same name starts afresh, and a
+# rename onto the name of a removed Watch deletes nothing of it.
+REMOVED_WATCH_PREFIX = "\x1fremoved:"
+
+
+def removed_watch(watch: str) -> str:
+    """The reserved name a removed Watch's kept Posts and records are filed under."""
+    return REMOVED_WATCH_PREFIX + watch
+
+
+def is_removed_watch(watch: str) -> bool:
+    return watch.startswith(REMOVED_WATCH_PREFIX)
+
+
+def display_watch(watch: str) -> str:
+    """The Watch name as a person reads it: a reserved name of a removed Watch shows the name
+    the Watch had."""
+    return watch[len(REMOVED_WATCH_PREFIX):] if is_removed_watch(watch) else watch
+
+
+def copy_message_sql(alias: str) -> str:
+    """SQL condition (parameters: the Source name, `COPY_WATCH_PREFIX`) that `alias` is a row of
+    the `messages` table that belongs to a Hearted copy of the item of the row to compare with:
+    use as `EXISTS (SELECT 1 FROM messages c WHERE <this>  AND c.item_id = ...)`."""
+    return f"{alias}.source = ? AND substr({alias}.watch, 1, {len(COPY_WATCH_PREFIX)}) = ?"
+
+
+def copy_key(source: str, item_id: str, chat_id: int) -> PostKey:
+    """The key of the Hearted copy of an item in the Hearted chat `chat_id`: a Post of its own
+    (own send progress, own Message map rows), one per (Source, item, chat)."""
+    return PostKey(source, f"{COPY_WATCH_PREFIX}{chat_id}", item_id)
+
+
+@dataclass(frozen=True)
+class CopyRecord:
+    """What is remembered of one Hearted copy: the Watches it names, the Watches whose original
+    Post got the `❤ → Merkliste` marker, and whether the copy was sent in full (until then the
+    intent stands and a restart resumes the send). `stopped`: following was stopped (a 💔 on
+    the copy, the ❤ removed from the original): the copy is to be deleted and the record never
+    resumed."""
+
+    watches: tuple[str, ...]
+    marked: tuple[str, ...]
+    done: bool
+    stopped: bool = False
 
 
 class PostStore:
@@ -68,6 +140,12 @@ class PostStore:
                                  "pass legacy_source to migrate it")
             self._migrate_legacy_messages(legacy_source)
         self._db.executescript(_SCHEMA)
+        if "stopped" not in self._columns("hearted_copies"):  # from before copies could be stopped
+            self._db.execute(
+                "ALTER TABLE hearted_copies ADD COLUMN stopped INTEGER NOT NULL DEFAULT 0")
+        if "heart_stale" not in self._columns("messages"):  # from before a 💔 stop was remembered
+            self._db.execute(
+                "ALTER TABLE messages ADD COLUMN heart_stale INTEGER NOT NULL DEFAULT 0")
         self._db.commit()
 
     def _columns(self, table: str) -> set[str]:
@@ -200,29 +278,89 @@ class PostStore:
         self._db.commit()
 
     # ---- hearts --------------------------------------------------------------------------
-    def set_hearted(self, chat_id: int, message_id: int, hearted: bool) -> tuple[PostKey, bool] | None:
+    def set_hearted(
+        self, chat_id: int, message_id: int, hearted: bool, *, from_count: bool = False
+    ) -> tuple[PostKey, bool] | None:
         """Record a heart (or its removal) on a mapped message. Returns the Post it belongs to
-        and whether the Post is hearted now (any of its messages is), or None for an unmapped
-        message."""
+        and whether its item is Hearted now (a message of any Post of the item carries a heart:
+        Hearted belongs to the item within its Source, not to one Post), or None for an unmapped
+        message. A heart on a message of a Hearted copy is not recorded and reports nothing: only
+        the originals carry hearts, and a 💔 on the copy is `stop_copy`. Taking the last heart
+        off an original stops the Hearted copies of the item (`stopped`).
+
+        `from_count` says the news is a reaction total (channels), which cannot tell a new heart
+        from another reaction: after a 💔 stop the message is `heart_stale`, and a total above 0
+        is ignored until it has been 0 once."""
         row = self._db.execute(
-            "SELECT source, watch, item_id FROM messages WHERE chat_id = ? AND message_id = ?",
-            (chat_id, message_id),
+            "SELECT source, watch, item_id, hearted, heart_stale FROM messages "
+            "WHERE chat_id = ? AND message_id = ?", (chat_id, message_id),
         ).fetchone()
-        if row is None:
+        if row is None or is_copy_watch(row[1]):
             return None
-        key = PostKey(*row)
+        if hearted and from_count and row[4]:
+            return None
+        key = PostKey(row[0], row[1], row[2])
         self._db.execute(
-            "UPDATE messages SET hearted = ? WHERE chat_id = ? AND message_id = ?",
+            "UPDATE messages SET hearted = ?, heart_stale = 0 "
+            "WHERE chat_id = ? AND message_id = ?",
             (int(hearted), chat_id, message_id),
         )
+        item_hearted = self.is_item_hearted(key.source, key.item_id)
+        if not item_hearted and row[3]:  # the last heart went: stop following the item's copies
+            self._db.execute(
+                "UPDATE hearted_copies SET stopped = 1 WHERE source = ? AND item_id = ?",
+                (key.source, key.item_id))
+        elif not item_hearted and not row[3] and self._has_live_copy(key.source, key.item_id):
+            # nothing changed on this message (e.g. another reaction on it) and the heart is
+            # held by the copy, not by an original: not a heart event
+            self._db.commit()
+            return None
         self._db.commit()
-        return key, self.is_hearted(key)
+        return key, item_hearted
+
+    def _has_live_copy(self, source: str, item_id: str) -> bool:
+        return self._db.execute(
+            "SELECT 1 FROM hearted_copies WHERE source = ? AND item_id = ? AND stopped = 0",
+            (source, item_id)).fetchone() is not None
+
+    def stop_copy(
+        self, chat_id: int, message_id: int, *, current_chat: int | None = None
+    ) -> tuple[PostKey, bool] | None:
+        """A 💔 on a message of a Hearted copy: following the item stops. The copy is marked
+        `stopped` (to be deleted) and every heart of the item is taken off, so the item is not
+        Hearted any more. Returns the copy's key and False (the item's Hearted state, as
+        `set_hearted` does), or None when the message does not belong to a Hearted copy, or (with
+        `current_chat` given) to a copy in a former Hearted chat: those are left alone."""
+        row = self._db.execute(
+            "SELECT source, watch, item_id FROM messages WHERE chat_id = ? AND message_id = ?",
+            (chat_id, message_id)).fetchone()
+        if row is None or not is_copy_watch(row[1]):
+            return None
+        source, watch, item_id = row
+        copy_chat = int(watch[len(COPY_WATCH_PREFIX):])
+        if current_chat is not None and copy_chat != current_chat:
+            return None
+        self._db.execute(
+            "DELETE FROM heart_users WHERE (chat_id, message_id) IN "
+            "(SELECT chat_id, message_id FROM messages WHERE source = ? AND item_id = ?)",
+            (source, item_id))
+        self._db.execute(
+            "UPDATE messages SET heart_stale = CASE WHEN hearted = 1 THEN 1 ELSE heart_stale END, "
+            "hearted = 0 WHERE source = ? AND item_id = ?", (source, item_id))
+        self._db.execute(
+            "UPDATE hearted_copies SET stopped = 1 WHERE source = ? AND item_id = ? AND chat_id = ?",
+            (source, item_id, copy_chat))
+        self._db.commit()
+        return PostKey(source, watch, item_id), False
 
     def set_user_heart(
         self, chat_id: int, message_id: int, user_id: int, hearted: bool
     ) -> tuple[PostKey, bool] | None:
         """One user (or anonymous actor chat) hearts / un-hearts a message in a group or private
-        chat. The message counts as hearted while at least one user's heart is recorded."""
+        chat. The message counts as hearted while at least one user's heart is recorded. The
+        result is as for `set_hearted`: whether the item is Hearted now."""
+        if self._is_copy_message(chat_id, message_id):
+            return None  # hearts are not kept on a Hearted copy
         if hearted:
             self._db.execute(
                 "INSERT OR IGNORE INTO heart_users (chat_id, message_id, user_id) VALUES (?, ?, ?)",
@@ -238,12 +376,101 @@ class PostStore:
         ).fetchone() is not None
         return self.set_hearted(chat_id, message_id, any_left)
 
+    def _is_copy_message(self, chat_id: int, message_id: int) -> bool:
+        row = self._db.execute(
+            "SELECT watch FROM messages WHERE chat_id = ? AND message_id = ?",
+            (chat_id, message_id)).fetchone()
+        return row is not None and is_copy_watch(row[0])
+
+    def chat_of(self, key: PostKey) -> int | None:
+        """The chat the Post was sent to (that of its first album or header message), None
+        when no message of it is mapped."""
+        row = self._db.execute(
+            "SELECT chat_id FROM messages WHERE source = ? AND watch = ? AND item_id = ? "
+            f"AND role IN ('album', 'header') ORDER BY {_ROLE_ORDER}, pos LIMIT 1",
+            (key.source, key.watch, key.item_id)).fetchone()
+        return int(row[0]) if row else None
+
     def is_hearted(self, key: PostKey) -> bool:
-        """True while at least one message of the Post carries a heart."""
+        """True while at least one message of this Post carries a heart (see `is_item_hearted`
+        for whether the item is Hearted)."""
         return self._db.execute(
             "SELECT 1 FROM messages WHERE source = ? AND watch = ? AND item_id = ? AND hearted = 1",
             (key.source, key.watch, key.item_id),
         ).fetchone() is not None
+
+    def is_item_hearted(self, source: str, item_id: str) -> bool:
+        """True while at least one message of any Post of the item carries a heart: the item is
+        Hearted."""
+        return self._db.execute(
+            "SELECT 1 FROM messages WHERE source = ? AND item_id = ? AND hearted = 1",
+            (source, item_id),
+        ).fetchone() is not None
+
+    def posts_of_item(self, source: str, item_id: str) -> list[PostKey]:
+        """Every Post of the item that has messages in the Message map, one per Watch, by Watch
+        name."""
+        rows = self._db.execute(
+            "SELECT DISTINCT watch FROM messages WHERE source = ? AND item_id = ? ORDER BY watch",
+            (source, item_id),
+        ).fetchall()
+        return [PostKey(source, row[0], item_id) for row in rows if not is_copy_watch(row[0])]
+
+    def first_message(self, key: PostKey) -> SentMessage | None:
+        """The message that starts the Post (its first album photo or its header): the channel
+        post in Comments mode. None when no message of it is mapped."""
+        return next((m for m in self.messages(key) if m.role in ("album", "header")), None)
+
+    # ---- Hearted copies ------------------------------------------------------------------
+    def copy(self, source: str, item_id: str, chat_id: int) -> CopyRecord | None:
+        row = self._db.execute(
+            "SELECT watches, marked, done, stopped FROM hearted_copies "
+            "WHERE source = ? AND item_id = ? AND chat_id = ?", (source, item_id, chat_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return CopyRecord(
+            tuple(json.loads(row[0])), tuple(json.loads(row[1])), bool(row[2]), bool(row[3]))
+
+    def begin_copy(self, source: str, item_id: str, chat_id: int, watches: Iterable[str]) -> None:
+        """Record the intent to copy the item into `chat_id`, before anything is sent. A
+        record that exists stays (the copy is not started again)."""
+        self._db.execute(
+            "INSERT OR IGNORE INTO hearted_copies (source, item_id, chat_id, watches) "
+            "VALUES (?, ?, ?, ?)", (source, item_id, chat_id, json.dumps(list(watches))))
+        self._db.commit()
+
+    def update_copy(
+        self, source: str, item_id: str, chat_id: int, *, watches: Iterable[str] | None = None,
+        marked: Iterable[str] | None = None, done: bool | None = None,
+    ) -> None:
+        """Change what is remembered of a copy; arguments left as None stay."""
+        self._db.execute(
+            "UPDATE hearted_copies SET watches = COALESCE(?, watches), "
+            "marked = COALESCE(?, marked), done = COALESCE(?, done) "
+            "WHERE source = ? AND item_id = ? AND chat_id = ?",
+            (None if watches is None else json.dumps(list(watches)),
+             None if marked is None else json.dumps(list(marked)),
+             None if done is None else int(done), source, item_id, chat_id))
+        self._db.commit()
+
+    def drop_copy(self, source: str, item_id: str, chat_id: int) -> None:
+        """Forget the copy for good: its record, its send progress and its Message map rows (the
+        Telegram messages are not touched). A later copy of the item starts afresh."""
+        key = copy_key(source, item_id, chat_id)
+        self.delete_messages(key)
+        self.clear_progress(key, commit=False)
+        self._db.execute(
+            "DELETE FROM hearted_copies WHERE source = ? AND item_id = ? AND chat_id = ?",
+            (source, item_id, chat_id))
+        self._db.commit()
+
+    def stopped_copies(self, source: str, chat_id: int) -> list[str]:
+        """The items whose copy in `chat_id` was stopped and is not deleted yet, by item id."""
+        rows = self._db.execute(
+            "SELECT item_id FROM hearted_copies WHERE source = ? AND chat_id = ? AND stopped = 1 "
+            "ORDER BY item_id", (source, chat_id)).fetchall()
+        return [r[0] for r in rows]
 
     # ---- forwards ------------------------------------------------------------------------
     def save_forward(
@@ -280,17 +507,65 @@ def _table_exists(db: sqlite3.Connection, table: str) -> bool:
     ).fetchone() is not None
 
 
-def forget_watch(db: sqlite3.Connection, source: str, watch: str) -> None:
+def forget_watch(
+    db: sqlite3.Connection, source: str, watch: str, *, keep_hearted: bool = False,
+) -> None:
     """Delete the send progress, Message map rows, hearts and forward records of every Post of
-    the Watch. The Telegram messages themselves are not touched. Does not commit."""
+    the Watch. The Telegram messages themselves are not touched. Does not commit.
+
+    `keep_hearted`: the Posts of Hearted items are not deleted but filed under the reserved
+    name `removed_watch(watch)` (their Message map, hearts and forwards stay as they are),
+    because a Hearted item is followed whatever happens to its Watch. No Watch can have that
+    name, so a new Watch of the same name does not meet them."""
     if not _table_exists(db, "messages"):
         return
-    mine = "(SELECT chat_id, message_id FROM messages WHERE source = ? AND watch = ?)"
+    if keep_hearted:
+        reserved = removed_watch(watch)
+        kept = ("SELECT DISTINCT m.item_id FROM messages m WHERE m.source = ? AND m.watch = ? "
+                "AND (EXISTS (SELECT 1 FROM messages h WHERE h.source = m.source "
+                "AND h.item_id = m.item_id AND h.hearted = 1) "
+                f"OR EXISTS (SELECT 1 FROM messages c WHERE {copy_message_sql('c')} "
+                "AND c.item_id = m.item_id))")  # a Hearted copy keeps an item followed too
+        for (item_id,) in db.execute(
+                kept, (source, watch, source, COPY_WATCH_PREFIX)).fetchall():
+            _move_post(db, source, watch, reserved, item_id)
+    mine = "(SELECT m.chat_id, m.message_id FROM messages m WHERE m.source = ? AND m.watch = ?)"
     db.execute(f"DELETE FROM heart_users WHERE (chat_id, message_id) IN {mine}", (source, watch))
     db.execute(f"DELETE FROM forwards WHERE (channel_id, channel_msg_id) IN {mine}",
                (source, watch))
-    db.execute("DELETE FROM messages WHERE source = ? AND watch = ?", (source, watch))
+    db.execute(f"DELETE FROM messages WHERE (chat_id, message_id) IN {mine}", (source, watch))
     db.execute("DELETE FROM posts WHERE source = ? AND watch = ?", (source, watch))
+
+
+def _move_post(db: sqlite3.Connection, source: str, old: str, new: str, item_id: str) -> None:
+    """File the Post (`messages`, `posts`) of one item under another Watch name; the Hearted
+    copies that name the Watch follow. A Post that already exists under `new` (the same item of
+    an earlier Watch of that name) keeps its progress; its messages are merged."""
+    db.execute("UPDATE messages SET watch = ? WHERE source = ? AND watch = ? AND item_id = ?",
+               (new, source, old, item_id))
+    db.execute("UPDATE OR IGNORE posts SET watch = ? WHERE source = ? AND watch = ? "
+               "AND item_id = ?", (new, source, old, item_id))
+    db.execute("DELETE FROM posts WHERE source = ? AND watch = ? AND item_id = ?",
+               (source, old, item_id))
+    if _table_exists(db, "hearted_copies"):
+        _rename_in_copies(db, source, old, new, item_id)
+
+
+def _rename_in_copies(
+    db: sqlite3.Connection, source: str, old: str, new: str, item_id: str | None = None,
+) -> None:
+    where, args = (" AND item_id = ?", (item_id,)) if item_id is not None else ("", ())
+    for item, chat_id, watches, marked in db.execute(
+            "SELECT item_id, chat_id, watches, marked FROM hearted_copies "
+            f"WHERE source = ?{where}", (source, *args)).fetchall():
+        names, marks = json.loads(watches), json.loads(marked)
+        if old in names or old in marks:
+            db.execute(
+                "UPDATE hearted_copies SET watches = ?, marked = ? "
+                "WHERE source = ? AND item_id = ? AND chat_id = ?",
+                (json.dumps(list(dict.fromkeys(new if n == old else n for n in names))),
+                 json.dumps(list(dict.fromkeys(new if n == old else n for n in marks))),
+                 source, item, chat_id))
 
 
 def rename_watch(db: sqlite3.Connection, source: str, old: str, new: str) -> None:
@@ -301,3 +576,5 @@ def rename_watch(db: sqlite3.Connection, source: str, old: str, new: str) -> Non
     for table in ("messages", "posts"):
         db.execute(f"UPDATE {table} SET watch = ? WHERE source = ? AND watch = ?",
                    (new, source, old))
+    if _table_exists(db, "hearted_copies"):  # the copies name their Watches
+        _rename_in_copies(db, source, old, new)

@@ -296,6 +296,7 @@ def test_settings_with_a_yaml_block_saves_and_applies_it_to_the_running_source(
     "/settings mydealz\nbogus: 1",                    # unknown key
     "/settings mydealz\nwatches: []",                 # not a setting
     "/settings kleinanzeigen\ninterval: 20",          # below the minimum
+    "/settings kleinanzeigen\nhearted_interval: 20",  # below the minimum
 ])
 def test_invalid_settings_change_nothing(tg: FakeTelegram, db: Path, message: str):
     with WatchStore(db) as store:
@@ -306,6 +307,18 @@ def test_invalid_settings_change_nothing(tg: FakeTelegram, db: Path, message: st
     assert texts(tg)[0].startswith("Not changed")
     with WatchStore(db) as store:
         assert store.all_sections() == before
+
+
+def test_settings_sets_and_clears_the_hearted_interval(tg: FakeTelegram, db: Path):
+    with Running([], tg, db, source_builder=Sources()):
+        tg.message(ADMIN, "/settings kleinanzeigen\ninterval: 600\nhearted_interval: 120")
+        wait_until(lambda: len(texts(tg)) == 1)
+        with WatchStore(db) as store:
+            assert store.all_sections()["kleinanzeigen"]["hearted_interval"] == 120
+        tg.message(ADMIN, "/settings kleinanzeigen\ninterval: 600")  # left out: cleared
+        wait_until(lambda: len(texts(tg)) == 2)
+    with WatchStore(db) as store:
+        assert "hearted_interval" not in store.all_sections()["kleinanzeigen"]
 
 
 def test_settings_without_a_known_source_explains_itself(tg: FakeTelegram, db: Path):
@@ -354,7 +367,7 @@ def test_the_real_kleinanzeigen_source_reloads_its_searches_and_idles_without_an
     try:
         assert session.due_at() == 0.0
         session.apply_changes({"searches": []}, [])
-        assert session.due_at() == math.inf  # nothing to poll until a reload brings a search
+        assert session.due_at() == 0.0  # no search to poll, but the Hearted pass is due
         session.apply_changes({"searches": [{"name": "neu", "term": "bike"}]}, [])
         assert session.due_at() == 0.0 and source._config.searches[0].name == "neu"  # noqa: SLF001
         with pytest.raises(ConfigError):
@@ -433,3 +446,19 @@ def test_pausing_the_last_watch_stops_the_cycle_and_the_source(tg: FakeTelegram,
         run.orchestrator.changed("mydealz")
         wait_until(lambda: not run.orchestrator.is_running("mydealz"))
     assert reasons == ["settings changed"] and src.polls == 1
+
+
+def test_the_real_kleinanzeigen_source_does_not_spin_with_no_search_and_nothing_followed(tmp_path: Path):
+    parse = lambda sec: parse_source(CONFIG, "kleinanzeigen", sec)  # noqa: E731
+    source = KleinanzeigenSource(parse(KA), parse=parse,  # type: ignore[arg-type]
+                                 transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    db = tmp_path / "ka.db"
+    source.prepare(db, lambda s: None)
+    session = source.open(SourceContext(db, None, lambda: 0.0, lambda s: None, lambda: False))  # type: ignore[arg-type]
+    try:
+        session.apply_changes({"searches": []}, [])
+        assert session.due_at() == 0.0
+        session.poll()  # the Hearted pass finds nothing followed and schedules the next one
+        assert session.due_at() > 0.0
+    finally:
+        session.close()

@@ -85,6 +85,18 @@ def test_listing_without_photos():
     assert lst.title.startswith("Nachhilfe")
 
 
+@pytest.mark.parametrize(("fixture", "shipping"), [
+    ("listing_commercial.html", "shippable"),
+    ("listing_private_vb.html", "pickup_only"),
+    ("listing_zu_verschenken.html", "pickup_only"),
+    ("listing_top.html", None),  # the span is blank
+    ("listing_no_photos.derived.html", None),  # the span is blank
+    ("listing_free.html", None),  # no span at all
+])
+def test_shipping_comes_from_the_boxedarticle_span(fixture: str, shipping: str | None):
+    assert parse_listing_page(fixture_text(fixture)).shipping == shipping
+
+
 def test_listing_page_without_expected_markup_raises():
     with pytest.raises(ParseError):
         parse_listing_page("<html><body>hello</body></html>")

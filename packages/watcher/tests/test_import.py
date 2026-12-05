@@ -130,7 +130,7 @@ def test_replace_removes_the_watches_missing_from_the_file_with_all_their_state(
         assert mynames(db) == ["tech", "tv"]
         chat.press(chat.buttons()["Confirm"])
         wait_until(lambda: mynames(db) == ["tech"])
-    assert not any(state_rows(db, "tv")[k] for k in ("watch_row", "md_watches", "posts"))
+    assert not any(state_rows(db, "tv")[k] for k in ("watch_row", "md_watches"))
     assert by_method(tg, "editMessageText") == [] and by_method(tg, "deleteMessage") == []
 
 

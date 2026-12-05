@@ -54,8 +54,8 @@ def test_hearted_and_posted_threads_stay(tmp_path: Path) -> None:
     for tid in ("hearted", "unhearted", "has-post", "has-messages", "gone"):
         add_thread(db, tid, RETENTION_DAYS + 5)
     add_thread(db, "newest", 0)
-    db.execute("INSERT INTO md_hearted (watch_name, thread_id, hearted) VALUES ('tv', 'hearted', 1)")
-    db.execute("INSERT INTO md_hearted (watch_name, thread_id, hearted) VALUES ('tv', 'unhearted', 0)")
+    db.execute("INSERT INTO md_hearted (thread_id, hearted) VALUES ('hearted', 1)")
+    db.execute("INSERT INTO md_hearted (thread_id, hearted) VALUES ('unhearted', 0)")
     posts.save_progress(PostKey(SOURCE, "tv", "has-post"), SendProgress(chunks_sent=1))
     db.execute(
         "INSERT INTO messages (chat_id, message_id, source, watch, item_id, role, pos) "

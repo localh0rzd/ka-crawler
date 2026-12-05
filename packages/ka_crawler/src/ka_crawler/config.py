@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from watchconfig import (
     ConfigError,
@@ -58,6 +58,7 @@ class Search:
     location_id: int | None = None
     location_label: str | None = None
     private_only: bool = False
+    shipping: Literal["any", "shippable", "pickup_only"] = "any"
     backfill: bool = False
     match: MatchRule = field(default_factory=MatchRule)
     categories: Categories = field(default_factory=Categories)
@@ -73,12 +74,18 @@ class Config:
     max_pages: int = DEFAULT_MAX_PAGES
     seed_pages: int = DEFAULT_SEED_PAGES
     backoff_max: float = DEFAULT_BACKOFF_MAX
+    hearted_interval: float | None = None  # None: as `interval`
+
+    @property
+    def hearted_every(self) -> float:
+        """Seconds between the re-checks of Hearted listings (`interval` when not set)."""
+        return self.interval if self.hearted_interval is None else self.hearted_interval
 
 
-def _interval(value: Any) -> float:
+def _interval(value: Any, key: str = "interval") -> float:
     if isinstance(value, bool) or not isinstance(value, int | float) or value < MIN_INTERVAL:
         raise ConfigError(
-            f"kleinanzeigen.interval: expected a number of seconds, at least {MIN_INTERVAL:.0f}"
+            f"kleinanzeigen.{key}: expected a number of seconds, at least {MIN_INTERVAL:.0f}"
         )
     return float(value)
 
@@ -98,6 +105,21 @@ def _backoff_max(value: Any) -> float:
             f"at least {MIN_BACKOFF_MAX:.0f}"
         )
     return float(value)
+
+
+SHIPPING_CHOICES = ("any", "shippable", "pickup_only")
+
+
+def _shipping(where: str, value: Any) -> Literal["any", "shippable", "pickup_only"]:
+    if value == "any":
+        return "any"
+    if value == "shippable":
+        return "shippable"
+    if value == "pickup_only":
+        return "pickup_only"
+    raise ConfigError(
+        f"{where}: expected one of {', '.join(SHIPPING_CHOICES)}, got {value!r}"
+    )
 
 
 def _category_ids(where: str, value: Any) -> tuple[int, ...]:
@@ -136,9 +158,14 @@ def parse_kleinanzeigen(
     data = mapping("kleinanzeigen", raw if raw is not None else {})
     check_keys(
         "kleinanzeigen", data,
-        {"interval", "max_pages", "seed_pages", "backoff_max", "searches"},
+        {"interval", "hearted_interval", "max_pages", "seed_pages", "backoff_max",
+         "searches"},
     )
     interval = _interval(data["interval"]) if "interval" in data else DEFAULT_INTERVAL
+    hearted_interval = (
+        _interval(data["hearted_interval"], "hearted_interval")
+        if data.get("hearted_interval") is not None else None
+    )
     max_pages = _pages("max_pages", data["max_pages"]) if "max_pages" in data else DEFAULT_MAX_PAGES
     seed_pages = (
         _pages("seed_pages", data["seed_pages"]) if "seed_pages" in data else DEFAULT_SEED_PAGES
@@ -165,7 +192,7 @@ def parse_kleinanzeigen(
         check_keys(
             where, s,
             {"name", "term", "location", "location_id", "radius_km", "chat_id",
-             "private_only", "backfill", "match", "categories"},
+             "private_only", "shipping", "backfill", "match", "categories"},
         )
         term = s.get("term")
         if not isinstance(term, str) or not term.strip():
@@ -208,6 +235,7 @@ def parse_kleinanzeigen(
                 location=location,
                 location_id=location_id,
                 private_only=flag(f"{where}.private_only", s.get("private_only", False)),
+                shipping=_shipping(f"{where}.shipping", s.get("shipping", "any")),
                 backfill=flag(f"{where}.backfill", s.get("backfill", False)),
                 match=parse_match(f"{where}.match", s.get("match")),
                 categories=_parse_categories(f"{where}.categories", s.get("categories")),
@@ -215,5 +243,5 @@ def parse_kleinanzeigen(
         )
     return Config(
         tuple(searches), bot_token, admin_chat_id, default_chat_id,
-        interval, max_pages, seed_pages, backoff_max,
+        interval, max_pages, seed_pages, backoff_max, hearted_interval,
     )

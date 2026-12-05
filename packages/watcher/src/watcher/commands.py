@@ -24,13 +24,14 @@ from .adminchat import (
     watch_token,
     watch_yaml,
 )
-from .chatreport import chat_label, list_chats, resolve_username
+from .chatreport import apply_hearted, chat_label, find_known, hearted_refusal, list_chats, resolve_username
 from .chatreport import register_callbacks as register_chat_callbacks
-from .menu import ADD, SETTINGS, WATCHES
+from .menu import ADD, HEARTED, SETTINGS, WATCHES
 from .menu import register as register_menu
 from .importplan import ImportPlan, parse_import, plan_import
 from .source import Change, Forget, Rename, Reseed
 from .sources import SOURCES, source_title
+from .state import followed_count
 from .watchops import post_current, rename_watch, save_settings, save_watch, set_paused, source_settings
 from .watchstore import SourceImport
 
@@ -40,7 +41,8 @@ EXPORT_FILENAME = "watcher-config.yaml"
 def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
     d = Dispatcher(clock)
 
-    d.command_order = ["menu", "list", "add", "edit", "chats", "addchat", "settings", "import",
+    d.command_order = ["menu", "list", "add", "edit", "chats", "addchat", "settings", "hearted",
+                       "import",
                        "export", "cancel", "help"]
 
     @d.command("help", "this list")
@@ -148,9 +150,14 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
             return
         source, watch = found
         token = args[1]
+        kept = followed_count(ctx.store.path, source, watch["name"])
+        stay = (f" {kept} Hearted item{'s' if kept != 1 else ''} stay{'' if kept != 1 else 's'} "
+                "followed (their records and Message map are kept): they are still re-checked and "
+                "their Posts edited, but never deleted for no longer matching." if kept else "")
         ctx.say(f"Remove {source_title(source)} Watch '{watch['name']}'? Its seen "
                 "items, Message map and hearts are deleted, so a Watch with this name starts "
-                "again like a first run. Its Posts stay in their chats. This cannot be undone.",
+                f"again like a first run. Its Posts stay in their chats.{stay} "
+                "This cannot be undone.",
                 buttons=[[("Confirm", encode_callback("rmyes", source, token)),
                           ("Cancel", encode_callback("rmno", source, token))]])
 
@@ -230,6 +237,29 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
             ctx.say(save_settings(ctx, source, new))
         except ConfigError as exc:
             ctx.say(f"Not changed: {exc}")
+
+    @d.command("hearted", "the Hearted chat: /hearted, /hearted <chat id or title>, /hearted off")
+    def _hearted(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
+        ref = args.strip()
+        if not ref:
+            menu.open(ctx, HEARTED)
+            return
+        if ref.casefold() in ("off", "unset", "none"):
+            if ctx.store.hearted_chat() is None:
+                ctx.say("No Hearted chat is set.")
+                return
+            ctx.say(f"Hearted chat unset. {apply_hearted(ctx, None)}")
+            return
+        known = find_known(ctx.store, ref)
+        if known is None:
+            ctx.say(f"Not changed: I don't know a chat '{ref}'. /chats lists the Known chats; "
+                    "name one by its id or exact title.")
+            return
+        reason = hearted_refusal(known)
+        if reason is not None:
+            ctx.say(f'Not changed: "{known.title}" can\'t be the Hearted chat: {reason}')
+            return
+        ctx.say(f'Hearted chat set to "{known.title}". {apply_hearted(ctx, known)}')
 
     @d.command("export", "send every Source's settings and Watches as one YAML file (a backup)")
     def _export(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:

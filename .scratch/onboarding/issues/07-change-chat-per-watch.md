@@ -4,8 +4,8 @@
 
 **Blocked by:** 06
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: change chat moves future Posts, no re-seed, no re-post; "default" clears `chat_id`; only usable chats listed; `@username` resolved and stored numeric; unknown username rejected and nothing saved
-- [ ] README: [Change chat], `@username`
-- [ ] No deprecated libraries or APIs
+- [x] Tests: change chat moves future Posts, no re-seed, no re-post; "default" clears `chat_id`; only usable chats listed; `@username` resolved and stored numeric; unknown username rejected and nothing saved
+- [x] README: [Change chat], `@username`
+- [x] No deprecated libraries or APIs

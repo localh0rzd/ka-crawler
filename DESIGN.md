@@ -221,6 +221,8 @@ Limits: album ≤ 10 photos, caption ≤ 1024 chars, text message ≤ 4096 chars
 
 `/chats` (`chatreport.list_chats`) lists every Known chat as one message with [Set default] (usable chats only) and [Forget]. Both reuse the report's logic: `users_of` for what uses a chat, `apply_default` for the default (stored setting, then `chats_changed()` so Watches without a `chat_id` follow it from their next cycle). Forget is refused while `users_of` is non-empty; otherwise it deletes the `known_chats` row and the bot stays in the chat. The default chat is not in `/export` (only Source sections are).
 
+A shown Watch has [Change chat] (`chgchat` lists the usable Known chats by title plus "default"; `setchat` saves the choice with edit semantics: chat check, `upsert_watch`, `changed(source)` with no `Reseed`, since `chat_id` is not a fetch key). `/list` and the shown Watch label a `chat_id` with `chat_label` (the Known chat's title, else the id). `/add`, `/edit` and `/import` resolve a `chat_id: "@username"` to the numeric id before anything else (`chatreport.resolve_username`, `getChat` through `AdminContext.lookup`); the stored and exported YAML is numeric, and an unresolvable name refuses the whole command.
+
 ## Failure handling
 
 - HTTP 403/429 or a captcha/challenge page → treat as blocked, exponential backoff.

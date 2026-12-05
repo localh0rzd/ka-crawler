@@ -85,6 +85,7 @@ class AdminContext:
     store: WatchStore
     hub: TelegramHub
     control: SourceControl  # tell the Orchestrator what a change to the store means
+    lookup: Callable[[int | str], Mapping[str, Any]] | None = None  # getChat of an id or `@name`
     callback_id: str | None = None  # set when a button was pressed
     message_id: int | None = None  # the message that button is on (to edit it in place)
     answered: bool = field(default=False, init=False)

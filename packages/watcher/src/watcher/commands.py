@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 import secrets
 import sqlite3
 import shlex
@@ -23,7 +24,7 @@ from .adminchat import (
     watch_token,
     watch_yaml,
 )
-from .chatreport import list_chats
+from .chatreport import chat_label, list_chats, resolve_username
 from .chatreport import register_callbacks as register_chat_callbacks
 from .importplan import ImportPlan, parse_import, plan_import
 from .source import Change, Forget, PostCurrent, Rename, Reseed
@@ -70,12 +71,16 @@ def build_dispatcher() -> Dispatcher:
         enabled = ctx.store.enabled_sections()
         shown = False
         for source, section in sections.items():
-            names = [w["name"] for w in section[SOURCES[source].watch_key]]
+            watches = section[SOURCES[source].watch_key]
+            names = [w["name"] for w in watches]
+            chats = {w["name"]: chat_label(ctx.store, w["chat_id"])
+                     for w in watches if w.get("chat_id") is not None}
             paused = ctx.store.paused_names(source)
             title = source_title(source)
             on = source in enabled
             switch = ("Switch off", "off") if on else ("Switch on", "on")
-            rows = [[(f"{name} (paused)" if name in paused else name,
+            rows = [[(f"{name}{f': {chats[name]}' if name in chats else ''}"
+                      f"{' (paused)' if name in paused else ''}",
                       encode_callback("show", source, watch_token(name)))] for name in names]
             rows.append([(switch[0], encode_callback("source", source, switch[1]))])
             summary = (f"{len(names)} Watch{'es' if len(names) != 1 else ''}"
@@ -95,10 +100,60 @@ def build_dispatcher() -> Dispatcher:
         token = args[1]
         paused = watch["name"] in ctx.store.paused_names(source)
         toggle = (("Resume", "resume") if paused else ("Pause", "pause"))
-        ctx.say(f"{'Paused. ' if paused else ''}<pre>{html.escape(watch_yaml(watch))}</pre>",
+        chat = (f"\nChat: {html.escape(chat_label(ctx.store, watch['chat_id']))}"
+                if watch.get("chat_id") is not None else "")
+        ctx.say(f"{'Paused. ' if paused else ''}<pre>{html.escape(watch_yaml(watch))}</pre>{chat}",
                 html_text=True,
                 buttons=[[(toggle[0], encode_callback(toggle[1], source, token)),
-                          ("Remove", encode_callback("remove", source, token))]])
+                          ("Remove", encode_callback("remove", source, token))],
+                         [("Change chat", encode_callback("chgchat", source, token))]])
+
+    @d.callback("chgchat")
+    def _change_chat(ctx: AdminContext, args: Sequence[str]) -> None:
+        found = _button_watch(ctx, args)
+        if found is None:
+            return
+        source, watch = found
+        token = args[1]
+        rows = [[(known.title, encode_callback("setchat", source, token, str(known.chat_id)))]
+                for known in ctx.store.known_chats() if known.usable]
+        rows.append([("default", encode_callback("setchat", source, token, "default"))])
+        now = (f"It posts to {chat_label(ctx.store, watch['chat_id'])}."
+               if watch.get("chat_id") is not None else "It follows the default chat.")
+        ctx.say(f"Where should '{watch['name']}' post? {now} \"default\" removes its chat_id.",
+                buttons=rows)
+
+    @d.callback("setchat")
+    def _set_chat(ctx: AdminContext, args: Sequence[str]) -> None:
+        found = _button_watch(ctx, args[:2])
+        if found is None:
+            return
+        source, old = found
+        name = old["name"]
+        choice = args[2]
+        new = {k: v for k, v in old.items() if k != "chat_id"}
+        if choice == "default":
+            where = "the default chat"
+        else:
+            known = ctx.store.known_chat(int(choice)) if re.fullmatch(r"-?\d+", choice) else None
+            if known is None or not known.usable:
+                ctx.say("That chat is not available (unknown or not usable): press Change chat "
+                        "again to see the chats you can choose.")
+                return
+            new["chat_id"] = known.chat_id
+            where = f'"{known.title}"'
+        if new == dict(old):
+            ctx.say(f"Nothing changed: '{name}' already posts to {where}.")
+            return
+        lines = _check(ctx, source, new, "Not changed") if "chat_id" in new else []
+        if lines is None:
+            return
+        ctx.store.upsert_watch(source, new)
+        ctx.control.changed(source)  # chat_id is no fetch key: no Reseed, nothing posted again
+        paused = (" It is paused: Resume it in /list for this to take effect."
+                  if name in ctx.store.paused_names(source) else "")
+        ctx.say(f"'{name}' now posts to {where}. {_when(ctx, source)}{paused}\n"
+                f"Items already seen are not posted again.{_result(lines)}")
 
     @d.callback("pause")
     def _pause(ctx: AdminContext, args: Sequence[str]) -> None:
@@ -227,7 +282,7 @@ def build_dispatcher() -> Dispatcher:
                     "or as an attached .yaml file with /add <source> as its caption.")
             return
         watch = _read_watch(ctx, block, message, "Not added")
-        if watch is None:
+        if watch is None or not resolve_username(ctx, watch, "Not added"):
             return
         name = watch["name"]
         if any(w["name"] == name for w in _watches(ctx, source)):
@@ -262,7 +317,7 @@ def build_dispatcher() -> Dispatcher:
                     "/rename does that.", html_text=True)
             return
         new = _read_watch(ctx, block, message, "Not changed")
-        if new is None:
+        if new is None or not resolve_username(ctx, new, "Not changed"):
             return
         if new["name"] != name:
             ctx.say(f"Not changed: the name cannot be changed here (it is '{name}', the YAML "
@@ -365,7 +420,7 @@ def build_dispatcher() -> Dispatcher:
         if text is None:
             return
         file = parse_import(ctx, text)
-        if file is None:
+        if file is None or not _resolve_import(ctx, file):
             return
         plan = plan_import(ctx, file, replace)
         if plan is None:
@@ -446,6 +501,17 @@ def _take(pending: list[_PendingImport], token: str) -> _PendingImport | None:
     if pending and pending[0].token == token:
         return pending.pop()
     return None
+
+
+def _resolve_import(ctx: AdminContext, file: Mapping[str, Mapping[str, Any]]) -> bool:
+    """Turn every `chat_id: "@username"` of the file into the numeric id. False after telling
+    the user which Watch could not be resolved: nothing is planned or saved then."""
+    for source, section in file.items():
+        for watch in section[SOURCES[source].watch_key]:
+            if not resolve_username(
+                    ctx, watch, f"Not imported: {source_title(source)} '{watch['name']}'"):
+                return False
+    return True
 
 
 def _validate_import(ctx: AdminContext, plan: ImportPlan) -> bool:

@@ -85,6 +85,39 @@ def pasted_chat(message: Mapping[str, Any]) -> int | str | None:
     return text if USERNAME.fullmatch(text) else None
 
 
+def chat_label(store: WatchStore, chat_id: int | str) -> str:
+    """How a Watch's `chat_id` is shown: the title of the Known chat, else the id as it is."""
+    number = numeric_chat_id(chat_id)
+    known = store.known_chat(number) if number is not None else None
+    return known.title if known is not None else str(chat_id)
+
+
+def resolve_username(ctx: AdminContext, watch: dict[str, Any], refusal: str) -> bool:
+    """Replace a `chat_id: "@username"` of `watch` by the numeric id of that channel or group
+    (getChat). Anything else is left to the parser. False, after telling the user why, when it
+    cannot be resolved: the caller saves nothing."""
+    value = watch.get("chat_id")
+    if not isinstance(value, str) or not USERNAME.fullmatch(value.strip()):
+        return True
+    name = value.strip()
+    try:
+        if ctx.lookup is None:
+            raise TelegramError("resolving chats is not available")
+        chat = ctx.lookup(name)
+    except TelegramError as exc:
+        detail = getattr(exc, "description", "") or str(exc)
+        ctx.say(f"{refusal}: chat_id {name}: I can't find that chat ({detail}). Check the "
+                "spelling, or use the numeric id.")
+        return False
+    chat_id = chat.get("id")
+    if chat.get("type") not in REPORTED_KINDS or not isinstance(chat_id, int):
+        ctx.say(f"{refusal}: chat_id {name} is not a channel or group (it is a "
+                f"{chat.get('type')}): only channels and groups can be posting targets.")
+        return False
+    watch["chat_id"] = chat_id
+    return True
+
+
 @dataclass(frozen=True)
 class Users:
     """What posts into a chat: the Watches that name it, or follow the default chat when it is
@@ -237,6 +270,10 @@ class ChatReporter:
         self, hub: TelegramHub, inspect: Inspector, lookup: Lookup | None = None
     ) -> None:
         self._hub, self._inspect, self._lookup = hub, inspect, lookup
+
+    @property
+    def lookup(self) -> Lookup | None:
+        return self._lookup
 
     def report_pasted(self, store: WatchStore, admin: int, target: int | str) -> None:
         """The `@username` or forwarded channel post an admin pasted: resolve it with getChat

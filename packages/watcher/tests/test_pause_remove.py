@@ -102,8 +102,8 @@ def test_list_marks_paused_watches_and_show_offers_pause_resume_and_remove(
     assert ("tv (paused)", encode_callback("show", "mydealz", watch_token("tv"))) in buttons(md)
     assert ("tech", encode_callback("show", "mydealz", watch_token("tech"))) in buttons(md)
     shown_tv, shown_tech = (buttons(r) for r in requests[2:])
-    assert [label for label, _ in shown_tv] == ["Resume", "Remove"]
-    assert [label for label, _ in shown_tech] == ["Pause", "Remove"]
+    assert [label for label, _ in shown_tv] == ["Resume", "Remove", "Change chat"]
+    assert [label for label, _ in shown_tech] == ["Pause", "Remove", "Change chat"]
     assert requests[2].text.startswith("Paused.")
 
 

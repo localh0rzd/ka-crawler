@@ -13,6 +13,7 @@ telegram:
   default_chat_id: 123456789      # Watches without chat_id post here (to the Admin chat if unset)
   admin_chat_id: 123456789        # receives block / layout-change warnings (max once per hour)
   # Posting to a channel: use its id (negative, e.g. -1001234567890) as default_chat_id / chat_id.
+  # In the Admin chat, /add, /edit and /import also accept chat_id: "@channelname" (stored as the number).
   # If the channel has a linked discussion group, the album is the channel post and the
   # description goes into its comment thread. Needs the bot as admin in the channel ("Post
   # messages") and in the discussion group, and no webhook on the bot. See README.

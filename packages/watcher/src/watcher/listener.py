@@ -110,6 +110,7 @@ class AdminListener:
             return
         ctx = AdminContext(
             self._admin, store, self._hub, self._control,
+            lookup=self._reporter.lookup if self._reporter is not None else None,
             callback_id=query["id"] if query else None,
             message_id=query["message"].get("message_id") if query else None,
         )

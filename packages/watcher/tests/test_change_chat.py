@@ -1,0 +1,244 @@
+"""[Change chat] on a shown Watch, chat titles in /list and the shown Watch, and `@username` in
+the YAML of /add, /edit and /import (spec decision 14), seen through the fake Telegram."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from tgpost.testing import FakeTelegram
+
+from watcher.adminchat import encode_callback, watch_token
+from watcher.testing import FakeSource, wait_until
+from watcher.watchstore import WatchStore
+
+from .test_add_edit import ChatSources
+from .test_admin import buttons, by_method, texts
+from .test_chats import CH, CH2, FULL, GR, edits, with_watches
+from .test_orchestrator import ADMIN, Running
+
+
+@pytest.fixture
+def tg() -> FakeTelegram:
+    fake = FakeTelegram()
+    fake.add_channel(CH, GR, title="News", discussion_title="News chat", username="newsflash")
+    fake.add_channel(CH2, None, title="Deals")  # type: ignore[arg-type]
+    return fake
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> Path:
+    return tmp_path / "state.db"
+
+
+def known_chats(tg: FakeTelegram) -> None:
+    """News is usable, Deals has no Post messages right."""
+    tg.my_chat_member(CH, "administrator", **FULL)
+    tg.my_chat_member(CH2, "administrator", can_post_messages=False)
+    wait_until(lambda: len(texts(tg)) == 2)
+
+
+def watch(db: Path, name: str = "tech") -> dict[str, Any]:
+    with WatchStore(db) as store:
+        [found] = [w for w in store.watches("mydealz") if w["name"] == name]
+        return found
+
+
+def change_button(source: str, name: str) -> str:
+    return encode_callback("chgchat", source, watch_token(name))
+
+
+def show(tg: FakeTelegram, name: str = "tech") -> None:
+    tg.press(ADMIN, encode_callback("show", "mydealz", watch_token(name)))
+
+
+# ---- [Change chat] ------------------------------------------------------------------------------
+def test_a_shown_watch_has_a_change_chat_button(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=None)
+    with Running([], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        show(tg)
+        wait_until(lambda: bool(texts(tg)))
+    [shown] = by_method(tg, "sendMessage")
+    assert ("Change chat", change_button("mydealz", "tech")) in buttons(shown)
+
+
+def test_change_chat_lists_only_usable_chats_by_title_plus_default(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=None)
+    with Running([], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        known_chats(tg)
+        tg.press(ADMIN, change_button("mydealz", "tech"))
+        wait_until(lambda: len(texts(tg)) == 3)
+    asked = by_method(tg, "sendMessage")[-1]
+    assert [label for label, _ in buttons(asked)] == ["News", "default"]  # Deals is unusable
+    assert "tech" in asked.text
+
+
+def test_choosing_a_chat_moves_future_posts_without_reseed_or_repost(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=None, tv=7)
+    src = FakeSource("mydealz")
+    with Running([src], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        known_chats(tg)
+        wait_until(lambda: src.polls >= 1)
+        tg.press(ADMIN, encode_callback("setchat", "mydealz", watch_token("tech"), str(CH)))
+        wait_until(lambda: len(texts(tg)) == 3 and bool(src.applied))
+    assert watch(db)["chat_id"] == CH
+    assert watch(db, "tv")["chat_id"] == 7
+    [(section, changes)] = src.applied
+    assert changes == []  # no Reseed: nothing is seeded again, nothing posted again
+    assert {w["name"]: w.get("chat_id") for w in section["watches"]} == {"tech": CH, "tv": 7}
+    reply = texts(tg)[-1]
+    assert "'tech'" in reply and "News" in reply and "next cycle" in reply
+    assert not [r for r in tg.sent if r.method in ("sendMessage", "editMessageText")
+                and r.chat_id == CH]  # nothing was posted into the chat
+
+
+def test_the_chat_check_runs_when_a_chat_is_chosen(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=None)
+    with Running([], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        known_chats(tg)
+        tg.members[CH] = {"status": "left"}  # the bot lost the chat since the report
+        tg.press(ADMIN, encode_callback("setchat", "mydealz", watch_token("tech"), str(CH)))
+        wait_until(lambda: len(texts(tg)) == 3)
+    assert texts(tg)[-1].startswith("Not changed:")
+    assert "chat_id" not in watch(db)
+
+
+def test_default_removes_the_chat_id(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=CH)
+    src = FakeSource("mydealz")
+    with Running([src], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        wait_until(lambda: src.polls >= 1)
+        tg.press(ADMIN, encode_callback("setchat", "mydealz", watch_token("tech"), "default"))
+        wait_until(lambda: bool(src.applied) and bool(texts(tg)))
+    assert "chat_id" not in watch(db)
+    [(section, changes)] = src.applied
+    assert changes == [] and "chat_id" not in section["watches"][0]
+    assert "default chat" in texts(tg)[-1]
+
+
+def test_choosing_an_unusable_or_unknown_chat_or_a_gone_watch_changes_nothing(
+    tg: FakeTelegram, db: Path
+):
+    with_watches(db, tech=None)
+    with Running([], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        known_chats(tg)
+        tg.press(ADMIN, encode_callback("setchat", "mydealz", watch_token("tech"), str(CH2)))
+        tg.press(ADMIN, encode_callback("setchat", "mydealz", watch_token("tech"), "-77"))
+        tg.press(ADMIN, encode_callback("setchat", "mydealz", watch_token("nope"), str(CH)))
+        wait_until(lambda: len(texts(tg)) == 5)
+    assert "chat_id" not in watch(db)
+
+
+def test_choosing_the_chat_the_watch_already_has_changes_nothing(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=CH)
+    with Running([], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        known_chats(tg)
+        tg.press(ADMIN, encode_callback("setchat", "mydealz", watch_token("tech"), str(CH)))
+        wait_until(lambda: len(texts(tg)) == 3)
+    assert "Nothing changed" in texts(tg)[-1]
+
+
+# ---- titles -------------------------------------------------------------------------------------
+def test_list_and_the_shown_watch_show_chat_titles_and_fall_back_to_the_id(
+    tg: FakeTelegram, db: Path
+):
+    with_watches(db, tech=CH, tv=-555, plain=None)
+    with Running([], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        known_chats(tg)
+        tg.message(ADMIN, "/list")
+        wait_until(lambda: len(texts(tg)) == 3)
+        show(tg)
+        show(tg, "tv")
+        wait_until(lambda: len(texts(tg)) == 5)
+    listed = by_method(tg, "sendMessage")[2]
+    labels = [label for label, _ in buttons(listed)]
+    assert "tech: News" in labels and "tv: -555" in labels and "plain" in labels
+    shown_tech, shown_tv = by_method(tg, "sendMessage")[3:]
+    assert "chat_id: -1001000000001" in shown_tech.text  # the YAML stays numeric
+    assert "Chat: News" in shown_tech.text and "Chat: -555" in shown_tv.text
+
+
+# ---- @username ----------------------------------------------------------------------------------
+GPU = "name: gpu\nmatch:\n  any: [rtx]\n"
+
+
+def test_add_resolves_a_username_and_stores_the_number(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=None)
+    with Running([FakeSource("mydealz")], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        tg.message(ADMIN, f"/add mydealz\n{GPU}chat_id: '@NewsFlash'\n")
+        wait_until(lambda: bool(texts(tg)))
+    assert "Added 'gpu'" in texts(tg)[0] and f"chat {CH} OK" in texts(tg)[0]
+    assert watch(db, "gpu")["chat_id"] == CH
+    assert any(q.method == "getChat" and q.json == {"chat_id": "@NewsFlash"} for q in tg.queries)
+
+
+def test_edit_resolves_a_username_and_does_not_reseed(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=None)
+    src = FakeSource("mydealz")
+    with Running([src], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        tg.message(ADMIN, "/edit tech\nname: tech\nchat_id: '@newsflash'\n")
+        wait_until(lambda: bool(texts(tg)) and bool(src.applied))
+    assert watch(db)["chat_id"] == CH
+    assert src.applied[-1][1] == []
+
+
+def test_import_resolves_usernames_and_export_stays_numeric(tg: FakeTelegram, db: Path):
+    with_watches(db, tech=None)
+    doc = "mydealz:\n  watches:\n    - name: tech\n      chat_id: '@newsflash'\n    - name: new\n"
+    with Running([], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        tg.message(ADMIN, f"/import\n{doc}")
+        wait_until(lambda: bool(texts(tg)))
+        [ask] = by_method(tg, "sendMessage")
+        [(_, yes)] = [b for b in buttons(ask) if b[0] == "Confirm"]
+        tg.press(ADMIN, yes)
+        wait_until(lambda: len(texts(tg)) == 2)
+        tg.message(ADMIN, "/export")
+        wait_until(lambda: bool(by_method(tg, "sendDocument")))
+    assert watch(db)["chat_id"] == CH
+    [export] = by_method(tg, "sendDocument")
+    exported = yaml.safe_load(export.files["document"])
+    assert exported["mydealz"]["watches"][0]["chat_id"] == CH
+
+
+@pytest.mark.parametrize("message", [
+    f"/add mydealz\n{GPU}chat_id: '@nosuchchannel'\n",
+    "/edit tech\nname: tech\nchat_id: '@nosuchchannel'\n",
+    "/import\nmydealz:\n  watches:\n    - name: tech\n      chat_id: '@nosuchchannel'\n",
+])
+def test_an_unknown_username_is_rejected_and_nothing_is_saved(
+    tg: FakeTelegram, db: Path, message: str
+):
+    with_watches(db, tech=None)
+    with WatchStore(db) as store:
+        before = store.all_sections()
+    src = FakeSource("mydealz")
+    with Running([src], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        tg.message(ADMIN, message)
+        wait_until(lambda: bool(texts(tg)))
+    [reply] = texts(tg)
+    assert reply.startswith("Not ") and "@nosuchchannel" in reply and "chat not found" in reply
+    with WatchStore(db) as store:
+        assert store.all_sections() == before
+    assert src.applied == [] and not edits(tg)
+
+
+def test_a_username_of_a_person_is_rejected(tg: FakeTelegram, db: Path):
+    tg.chats[321] = {"id": 321, "type": "private", "first_name": "Ann", "username": "ann_x"}
+    with_watches(db, tech=None)
+    with Running([], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        tg.message(ADMIN, f"/add mydealz\n{GPU}chat_id: '@ann_x'\n")
+        wait_until(lambda: bool(texts(tg)))
+    assert texts(tg)[0].startswith("Not added:") and "channel or group" in texts(tg)[0]
+    assert [w["name"] for w in WatchStore(db).watches("mydealz")] == ["tech"]
+
+
+def test_a_resolved_username_still_gets_the_chat_check(tg: FakeTelegram, db: Path):
+    tg.members[CH] = {"status": "left"}
+    with_watches(db, tech=None)
+    with Running([], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        tg.message(ADMIN, f"/add mydealz\n{GPU}chat_id: '@newsflash'\n")
+        wait_until(lambda: bool(texts(tg)))
+    assert texts(tg)[0].startswith("Not added:")
+    assert [w["name"] for w in WatchStore(db).watches("mydealz")] == ["tech"]

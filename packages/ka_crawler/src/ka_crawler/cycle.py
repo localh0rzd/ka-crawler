@@ -13,6 +13,7 @@ import httpx
 from tgpost import (
     AdminWarner,
     DiscussionAccessError,
+    PostCurrentProgress,
     PostSender,
     Poster,
     TelegramError,
@@ -83,6 +84,15 @@ class RuntimeState:
 
 
 @dataclass
+class _Pass:
+    """How far a "Post current matches" pass over one search is."""
+
+    done: int = 0
+    total: int | None = None  # None while the result pages are still read
+    posted: int = 0
+
+
+@dataclass
 class SearchReport:
     name: str
     seen: int = 0
@@ -124,6 +134,7 @@ def run_cycle(
     should_stop: Callable[[], bool] = lambda: False,
     poster: PostSender | Poster | None = None,
     poll_hearts: bool = True,
+    progress: PostCurrentProgress | None = None,
 ) -> list[SearchReport]:
     """Run every search that is due once. Never raises for per-search problems.
 
@@ -131,6 +142,7 @@ def run_cycle(
     startup; `poster` the long-lived Telegram client of a long-running process (it knows
     which chats are channels with comments); `poll_hearts` reads the hearts at the start of the cycle when `poster` is a `Poster` (a view
     of a shared bot cannot: its owner reads them); `should_stop` is checked between searches and between listings, never mid-send.
+    `progress` hears how a "Post current matches" request of a search goes (not in a dry run).
     """
     state = state if state is not None else RuntimeState()
     rng = rng or random.Random()
@@ -139,7 +151,10 @@ def run_cycle(
         poster = None
     elif poster is None:
         poster = make_poster(client, config.bot_token or "", sleep, ka, clock, store)
-    runner = _Runner(config, store, ka, poster, clock, state, dry_run, out, should_stop)
+    runner = _Runner(
+        config, store, ka, poster, clock, state, dry_run, out, should_stop,
+        None if dry_run else progress,
+    )
     read_hearts = poster.poll_reactions if poll_hearts and isinstance(poster, Poster) else None
     reports: list[SearchReport] = []
     if read_hearts is not None and any(
@@ -160,6 +175,7 @@ def run_cycle(
             delay = state.record_blocked([search.name], clock(), config.backoff_max)
             report.errors.append(f"blocked: {exc}")
             log.warning("search %s blocked (%s); backing off %.0fs", search.name, exc, delay)
+            runner.interrupted(search.name, f"blocked: {exc}")
             runner.warn(
                 "blocked",
                 f"Kleinanzeigen: the site appears to block requests (search "
@@ -168,6 +184,7 @@ def run_cycle(
         except Exception as exc:  # noqa: BLE001 - isolate failures per search
             log.exception("search %s failed", search.name)
             report.errors.append(f"{type(exc).__name__}: {exc}")
+            runner.interrupted(search.name, f"{type(exc).__name__}: {exc}")
             with state.lock:
                 st.next_due = _next_poll(clock, rng, config.interval)
         log.info(report.line())
@@ -187,6 +204,7 @@ class _Runner:
         dry_run: bool,
         out: Callable[[str], None],
         should_stop: Callable[[], bool],
+        progress: PostCurrentProgress | None = None,
     ) -> None:
         self.config = config
         self.store = store
@@ -197,6 +215,8 @@ class _Runner:
         self.dry_run = dry_run
         self.out = out
         self.should_stop = should_stop
+        self.progress = progress
+        self._pass: tuple[str, _Pass] | None = None  # the "Post current matches" pass under way
         self._warner = AdminWarner(
             poster, config.admin_chat_id, clock, state.last_warning, dry_run=dry_run, out=out,
         )
@@ -209,6 +229,21 @@ class _Runner:
             read()
         except TelegramError as exc:
             log.warning("could not read reactions: %s", exc)
+
+    def interrupted(self, name: str, reason: str | None) -> None:
+        """The search `name` stopped early: tell it to the pass that was under way, if any."""
+        if self._pass is None or self._pass[0] != name or self.progress is None:
+            return
+        _, run = self._pass
+        self._pass = None
+        self.progress.interrupted(name, run.done, run.total, run.posted, reason)
+
+    def _finished(self, name: str) -> None:
+        if self._pass is None or self.progress is None:
+            return
+        _, run = self._pass
+        self._pass = None
+        self.progress.finished(name, run.done, run.posted)
 
     def run_search(self, search: Search, report: SearchReport) -> None:
         fetched: set[str] = set()  # listings fetched this cycle (not fetched twice)
@@ -231,11 +266,20 @@ class _Runner:
 
     def _scan(self, search: Search, report: SearchReport, fetched: set[str]) -> bool:
         """Process the results page. False when the search must stop (layout, Telegram down)."""
+        # "Post current matches": read what a seeding reads, judge every listing that has no
+        # Post yet (whatever was decided before), through the normal send path
+        forced = not self.dry_run and search.name in self.state.post_current
+        self._pass = (search.name, _Pass()) if forced else None
+        if forced and self.progress is not None:
+            self.progress.reading(search.name, 1, self.config.seed_pages)
         page = parse_search_page(self.ka.get_page(search_url(search)))
         if not page.stubs:
             if page.no_results:
                 self.store.mark_seeded(search.name)
                 self.state.post_current.discard(search.name)  # nothing online to post
+                if self._pass is not None:
+                    self._pass = (search.name, _Pass(total=0))
+                    self._finished(search.name)
                 return True
             self.warn(
                 "layout",
@@ -243,15 +287,15 @@ class _Runner:
                 "no 'no results' message. The site layout probably changed.",
             )
             report.errors.append("layout change: no listings parsed")
+            self.interrupted(search.name, "layout change: no listings parsed")
             return False
 
         stubs = list(page.stubs)
         seeding = not self.dry_run and not self.store.is_seeded(search.name)
-        # "Post current matches": read what a seeding reads, judge every listing that has no
-        # Post yet (whatever was decided before), through the normal send path
-        forced = not self.dry_run and search.name in self.state.post_current
         if seeding or forced:
             for n in range(2, self.config.seed_pages + 1):
+                if forced and self.progress is not None:
+                    self.progress.reading(search.name, n, self.config.seed_pages)
                 more = parse_search_page(self.ka.get_page(search_url(search, n)))
                 if not more.stubs:
                     break
@@ -260,6 +304,10 @@ class _Runner:
         elif not self.dry_run:
             self._read_until_known(search, page.stubs, stubs, report)
         report.seen = len(stubs)
+        if self._pass is not None:
+            self._pass[1].total = len(stubs)
+            if self.progress is not None:
+                self.progress.checking(search.name, 0, len(stubs), 0)
 
         if seeding and not forced and (not search.backfill or self.store.is_quiet(search.name)):
             for stub in stubs:
@@ -277,6 +325,7 @@ class _Runner:
         for stub in stubs:
             if self.should_stop():
                 break
+            matches_before = report.matches
             try:
                 if not self._handle(search, stub, report, fetched, force=forced):
                     ok = False
@@ -284,11 +333,27 @@ class _Runner:
             except FetchError as exc:
                 report.errors.append(str(exc))
                 log.warning("search %s: %s", search.name, exc)
+            self._judged(search.name, report.matches - matches_before)
         if seeding:
             self.store.mark_seeded(search.name)
         if forced and ok and not self.should_stop():
             self.state.post_current.discard(search.name)  # an interrupted pass stays pending
+            self._finished(search.name)
+        elif forced:
+            last_error = report.errors[-1] if report.errors else None
+            self.interrupted(
+                search.name, "shutting down" if ok and self.should_stop() else last_error)
         return ok
+
+    def _judged(self, name: str, posted: int) -> None:
+        """One more listing of the pass is judged, `posted` of it sent (0 or 1)."""
+        if self._pass is None or self.progress is None:
+            return
+        run = self._pass[1]
+        run.done += 1
+        run.posted += posted
+        assert run.total is not None
+        self.progress.checking(name, run.done, run.total, run.posted)
 
     def _tail_is_known(self, search: Search, page_stubs: Sequence[ListingStub]) -> bool:
         """True when the last non-TOP listing of a page is already stored (a page of only TOP

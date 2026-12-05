@@ -11,7 +11,8 @@ from typing import Any
 from watchconfig import ConfigError
 
 from .adminchat import AdminContext
-from .source import PostCurrent, Rename, Reseed
+from .progress import waiting_text
+from .source import PostCurrent, Rename, Reseed, StatusMessage
 from .sources import SOURCES, source_title
 
 
@@ -124,18 +125,20 @@ def set_paused(ctx: AdminContext, source: str, name: str, paused: bool) -> str:
             "was paused is judged like any new item.")
 
 
-def post_current(ctx: AdminContext, source: str, watch: Mapping[str, Any]) -> str:
-    """Ask for the matches that are online now to be posted at the next cycle; what to tell
-    the user."""
+def post_current(ctx: AdminContext, source: str, watch: Mapping[str, Any]) -> str | None:
+    """Ask for the matches that are online now to be posted at the next cycle. The answer is a
+    status message of the Admin chat that the Source edits as it works (ticket 10); None when
+    that is sent. Otherwise what to tell the user: the request was not made."""
     name = watch["name"]
     if name in ctx.store.paused_names(source):
         return f"'{name}' is paused; resume it first."
     if not ctx.control.is_running(source):
         return (f"{source_title(source)} is not running; switch it on in /list and press the "
                 "button again.")
-    ctx.control.changed(source, PostCurrent(name))  # pressing twice is one
-    return (f"'{name}' posts the matches that are online now and have no Post yet at its "
-            "next cycle.")
+    message_id = ctx.hub.send_message(ctx.chat_id, waiting_text(name))
+    status = None if message_id is None else StatusMessage(ctx.chat_id, message_id)
+    ctx.control.changed(source, PostCurrent(name, status))  # pressing twice is one request
+    return None
 
 
 def add_watch(ctx: AdminContext, source: str, watch: Mapping[str, Any], *, paused: bool) -> list[str]:

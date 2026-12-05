@@ -6,6 +6,7 @@ from .check import (
     make_call, read_bot,
 )
 from .poster import ALLOWED_UPDATES, CommentTarget, PostSender, Poster
+from .progress import PostCurrentProgress
 from .post import (
     ALBUM_LIMIT,
     CAPTION_LIMIT,
@@ -29,6 +30,6 @@ __all__ = [
     "ALBUM_LIMIT", "ALLOWED_UPDATES", "CAPTION_LIMIT", "MESSAGE_LIMIT", "WARNING_INTERVAL",
     "AdminWarner",
     "BotInfo", "Call", "ChatCheck", "ChatLookupError", "ChatUse", "CommentTarget", "DiscussionAccessError", "ForwardNotFound",
-    "Post", "PostKey", "PostSender", "PostStore", "forget_watch", "rename_watch", "Poster", "SendProgress", "SentMessage",
+    "Post", "PostCurrentProgress", "PostKey", "PostSender", "PostStore", "forget_watch", "rename_watch", "Poster", "SendProgress", "SentMessage",
     "TelegramConfigError", "TelegramError", "chat_name", "check_telegram", "fit_caption", "inspect_chat", "make_call", "read_bot", "split_text",
 ]

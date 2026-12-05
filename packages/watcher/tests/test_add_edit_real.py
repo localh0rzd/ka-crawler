@@ -259,6 +259,28 @@ def test_the_button_posts_the_current_matches_once_through_the_normal_send_path(
     assert len([p for p in posts(world) if p.method == "sendMessage"]) == 2
 
 
+def test_the_button_shows_its_progress_in_one_status_message(world: Any, db: Path):
+    from watcher.adminchat import encode_callback, watch_token
+
+    for name in ("no_photos", "private_vb"):
+        world.add_listing(name, ka_world.with_description(ka_world.listing_html(name), "unbenutzt"))
+    with Real(world, db) as r:
+        wait_until(lambda: r.seeded("rad"))
+        r.say("/edit rad\nname: rad\nterm: rennrad\nlocation_id: 4233\nradius_km: 10\n"
+              "match:\n  all: [unbenutzt]\n")
+        world.press(ADMIN, encode_callback("postnow", "kleinanzeigen", watch_token("rad")))
+        wait_until(lambda: any("done" in (q.json or {}).get("text", "") for q in _edits(world)))
+    [queued] = [q for q in _menu_texts(world) if "waiting for the next cycle" in q.json["text"]]
+    edits = _edits(world)
+    assert {q.json["message_id"] for q in edits} == {queued.result_id}  # one message, edited
+    assert edits[-1].json["text"] == "✅ 'rad': done — 2 checked, 2 posted."
+    assert any("checking listings" in q.json["text"] for q in edits)
+
+
+def _edits(world: Any) -> list[Any]:
+    return [r for r in world.sent if r.method == "editMessageText" and str(r.chat_id) == str(ADMIN)]
+
+
 def test_a_check_for_a_watch_that_is_not_in_the_section_says_watch_not_search(
     world: Any, db: Path
 ):

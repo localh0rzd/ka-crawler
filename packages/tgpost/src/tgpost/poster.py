@@ -57,7 +57,8 @@ class CommentTarget:
 
 
 class PostSender(Protocol):
-    """What a Source may ask of Telegram: send, edit and delete Posts and warn the admin.
+    """What a Source may ask of Telegram: send, edit and delete Posts, warn the admin and edit a
+    status message of the Admin chat.
     `Poster` implements it; the Orchestrator hands each Source a view that serialises the calls
     of all Sources onto the one bot."""
 
@@ -77,6 +78,8 @@ class PostSender(Protocol):
     def reply_to_post(self, key: PostKey, chat_id: int | str, text: str) -> None: ...
 
     def send_warning(self, chat_id: int | str, text: str) -> None: ...
+
+    def edit_message_text(self, chat_id: int | str, message_id: int, text: str) -> bool: ...
 
 
 class Poster:

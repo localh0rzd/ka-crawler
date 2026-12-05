@@ -915,3 +915,102 @@ def test_post_current_stays_pending_after_a_failed_send(
     tg.tg_script = lambda req, n: None
     run_cycle(cfg, store, site.client, poster=poster, sleep=FakeClock().sleep, state=state)
     assert len(tg.sent) == 1 and not state.post_current
+
+
+class Progress:
+    """Records what a pass tells its listener, as tuples."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple] = []
+
+    def reading(self, watch: str, page: int | None = None, pages: int | None = None) -> None:
+        self.events.append(("reading", watch, page, pages))
+
+    def checking(self, watch: str, done: int, total: int, posted: int) -> None:
+        self.events.append(("checking", watch, done, total, posted))
+
+    def finished(self, watch: str, checked: int, posted: int) -> None:
+        self.events.append(("finished", watch, checked, posted))
+
+    def interrupted(self, watch: str, done: int, total: int | None, posted: int,
+                    reason: str | None) -> None:
+        self.events.append(("interrupted", watch, done, total, posted, reason))
+
+
+def _seeded_and_pending(site: FakeMydealz, store: Store, poster: Poster) -> tuple[Config, MdState]:
+    site.threads = [thread_json(2), thread_json(1)]
+    state = MdState()
+    cfg = Config((watch(),))
+    run_cycle(cfg, store, site.client, poster=poster, sleep=FakeClock().sleep, state=state)
+    state.post_current.add("all")
+    return cfg, state
+
+
+def test_post_current_reports_reading_checking_and_the_end(
+    site: FakeMydealz, store: Store, poster: Poster
+):
+    cfg, state = _seeded_and_pending(site, store, poster)
+    progress = Progress()
+    run_cycle(cfg, store, site.client, poster=poster, sleep=FakeClock().sleep, state=state,
+              progress=progress)
+    assert progress.events == [
+        ("reading", "all", None, None),
+        ("checking", "all", 0, 2, 0), ("checking", "all", 1, 2, 1),
+        ("checking", "all", 2, 2, 2), ("finished", "all", 2, 2),
+    ]
+
+
+def test_post_current_counts_only_what_it_posted(
+    site: FakeMydealz, store: Store, poster: Poster
+):
+    cfg, state = _seeded_and_pending(site, store, poster)
+    run_cycle(cfg, store, site.client, poster=poster, sleep=FakeClock().sleep, state=state)
+    state.post_current.add("all")  # pressed again
+    progress = Progress()
+    run_cycle(cfg, store, site.client, poster=poster, sleep=FakeClock().sleep, state=state,
+              progress=progress)
+    assert progress.events[-1] == ("finished", "all", 2, 0)
+
+
+def test_a_failed_send_interrupts_the_post_current_and_the_next_cycle_finishes_it(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    cfg, state = _seeded_and_pending(site, store, poster)
+    progress = Progress()
+    tg.tg_script = lambda req, n: httpx.Response(400, json={"ok": False, "description": "no"})
+    run_cycle(cfg, store, site.client, poster=poster, sleep=FakeClock().sleep, state=state,
+              progress=progress)
+    kind, _, done, total, posted, reason = progress.events[-1]
+    assert (kind, done, total, posted) == ("interrupted", 2, 2, 0) and "telegram" in reason
+    assert "all" in state.post_current
+    tg.tg_script = lambda req, n: None
+    run_cycle(cfg, store, site.client, poster=poster, sleep=FakeClock().sleep, state=state,
+              progress=progress)
+    assert progress.events[-1] == ("finished", "all", 2, 2)
+
+
+def test_a_block_interrupts_the_post_current_while_reading(
+    site: FakeMydealz, store: Store, poster: Poster
+):
+    cfg, state = _seeded_and_pending(site, store, poster)
+    progress = Progress()
+    site.status = 429
+    run_cycle(cfg, store, site.client, poster=poster, sleep=FakeClock().sleep, state=state,
+              progress=progress)
+    [event] = [e for e in progress.events if e[0] == "interrupted"]
+    assert event[:5] == ("interrupted", "all", 0, None, 0) and "blocked" in event[5]
+    assert "all" in state.post_current
+
+
+def test_progress_is_not_told_about_a_normal_poll_or_a_dry_run(
+    site: FakeMydealz, store: Store, poster: Poster
+):
+    cfg, state = _seeded_and_pending(site, store, poster)
+    progress = Progress()
+    state.post_current.clear()
+    run_cycle(cfg, store, site.client, poster=poster, sleep=FakeClock().sleep, state=state,
+              progress=progress)
+    state.post_current.add("all")
+    run_cycle(cfg, Store(":memory:"), site.client, poster=None, dry_run=True,
+              sleep=FakeClock().sleep, state=state, progress=progress)
+    assert progress.events == [] and "all" in state.post_current

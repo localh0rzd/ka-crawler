@@ -225,3 +225,8 @@ class SourceTelegram:
 
     def send_warning(self, chat_id: int | str, text: str) -> None:
         self._hub.call_as(self._source, lambda p: p.send_warning(chat_id, text))
+
+    def edit_message_text(self, chat_id: int | str, message_id: int, text: str) -> bool:
+        """Edit a message of the Admin chat (a status message), unpaced: the lock is held for
+        the one request only, so it never waits behind the 2 s gap of channel Posts."""
+        return self._hub.edit_message_text(chat_id, message_id, text)

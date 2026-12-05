@@ -350,7 +350,8 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
         found = _button_watch(ctx, args)
         if found is None:
             return
-        ctx.say(post_current(ctx, *found))
+        if reply := post_current(ctx, *found):  # else the status message is the reply
+            ctx.say(reply)
 
     # ---- /import -------------------------------------------------------------------------------
     pending: list[_PendingImport] = []  # at most one: a new /import replaces the last one

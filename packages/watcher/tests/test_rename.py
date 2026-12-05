@@ -13,7 +13,8 @@ import pytest
 from tgpost import PostKey, PostStore, SendProgress, SentMessage
 from tgpost.testing import FakeTelegram
 
-from watcher.source import PostCurrent, Rename
+from watcher.progress import PostCurrentStatus
+from watcher.source import PostCurrent, Rename, StatusMessage
 from watcher.state import StateError, rename_watch_state
 from watcher.testing import FakeSource, wait_until
 from watcher.watchstore import WatchStore
@@ -181,12 +182,17 @@ def test_the_sessions_move_a_pending_post_current_with_a_rename_and_drop_it_with
         session = module._Session.__new__(module._Session)  # noqa: SLF001
         state = type("S", (), {"post_current": {"tv"},
                                "searches": {}})()
-        session._schedule = type("Sch", (), {"state": state})()  # type: ignore[attr-defined]
+        status = PostCurrentStatus()
+        status.request("tv", StatusMessage(ADMIN, 7))
+        session._schedule = type("Sch", (), {"state": state, "status": status})()  # type: ignore[attr-defined]
+        session._source = type("Src", (), {"status": status})()  # type: ignore[attr-defined]
         session._state = state  # type: ignore[attr-defined]
         session._move_state("tv", "television")
         assert state.post_current == {"television"}
+        assert status.pending("television") and not status.pending("tv")  # the target follows
         session._move_state("television", None)
         assert state.post_current == set()
+        assert not status.pending("television")  # and goes with a removal
 
 
 @pytest.fixture

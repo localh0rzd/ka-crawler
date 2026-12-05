@@ -1487,7 +1487,9 @@ def register(d: Dispatcher) -> Menu:
 
     @menu.watch_action("post")
     def _post(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> str:
-        return post_current(ctx, view.source, view.watch)
+        return post_current(ctx, view.source, view.watch) or (
+            f"'{view.name}' posts the matches that are online now and have no Post yet; the "
+            "progress is in the message below.")
 
     @menu.card_section(order=100)
     def _actions(ctx: AdminContext, view: WatchView) -> list[list[Button]]:

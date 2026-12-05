@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -65,12 +65,23 @@ class Rename:
 
 
 @dataclass(frozen=True)
+class StatusMessage:
+    """Where the progress of a "Post current matches" request is shown: a message of the Admin
+    chat that is edited in place."""
+
+    chat_id: int | str
+    message_id: int
+
+
+@dataclass(frozen=True)
 class PostCurrent:
     """Post what is online now and has no Post yet, at the Watch's next cycle, through the
     normal send path (the "Post current matches" button; ticket 09). Doing it twice is the
-    same as doing it once."""
+    same as doing it once. `status` is the message the progress is shown in (ticket 10); it is
+    not part of the request's identity, and the newest one wins."""
 
     watch: str
+    status: StatusMessage | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)

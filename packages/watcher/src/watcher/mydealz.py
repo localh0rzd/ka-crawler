@@ -20,6 +20,7 @@ from tgpost import ChatUse
 from watchconfig import ConfigError
 
 from .source import CategoryNode, Change, Forget, Heart, Place, PostCurrent, Reseed, Rename, SourceContext, SourceSession
+from .progress import PostCurrentStatus
 from .watchstore import WatchStore
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ class _Schedule:
     next_due: float = 0.0  # survives a restart of the session
     state: MdState = field(default_factory=MdState)  # block back-off, warning times: ditto
     rng: random.Random = field(default_factory=random.Random)
+    status: PostCurrentStatus = field(default_factory=PostCurrentStatus)  # the status messages: ditto
 
 
 class MydealzSource:
@@ -99,6 +101,7 @@ class MydealzSource:
         assert self._http is not None, "prepare() first"
         store = Store(ctx.db_path)
         store.resync_hearts()  # Hearts given while the watcher was down
+        self._schedule.status.bind(ctx.telegram, ctx.clock)
         return _Session(self, self._config, store, self._http, self._schedule, ctx)
 
     def dry_run(
@@ -147,6 +150,7 @@ class _Session:
                 self._wake()
             elif isinstance(change, PostCurrent):
                 self._schedule.state.post_current.add(change.watch)
+                self._schedule.status.request(change.watch, change.status)
                 self._wake()
             elif isinstance(change, Forget):
                 self._move_state(change.watch, None)
@@ -159,6 +163,7 @@ class _Session:
         """What the session keeps for a Watch in memory follows a rename, or goes with a
         removal (the stored state was changed by the Orchestrator already)."""
         state = self._schedule.state
+        self._schedule.status.move(old, new)
         if old in state.post_current:
             state.post_current.discard(old)
             if new is not None:
@@ -176,6 +181,7 @@ class _Session:
             retry_after = run_cycle(
                 cfg, self._store, self._http, poster=self._ctx.telegram,
                 state=self._schedule.state, clock=self._ctx.clock, sleep=self._ctx.sleep,
+                progress=self._schedule.status,
             ).retry_after
         finally:  # whatever happened, the next poll is one (jittered) interval away,
             # or the block back-off away when the site refused us

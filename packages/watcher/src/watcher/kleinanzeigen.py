@@ -24,6 +24,7 @@ from tgpost import ChatUse
 from watchconfig import ConfigError
 
 from .source import CategoryNode, Change, Forget, Heart, Place, PostCurrent, Reseed, Rename, SourceContext, SourceSession
+from .progress import PostCurrentStatus
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +45,7 @@ class KleinanzeigenSource:
         self._ka: KaClient | None = None
         self._client_lock = threading.Lock()  # `prepare` and an Admin chat check may race
         self._state = RuntimeState()  # survives a restart: back-off and next-due times
+        self._status = PostCurrentStatus()  # ditto: the status messages of pending requests
         self._rng = random.Random()
         self._clock: Callable[[], float] = time.monotonic  # the running session's clock, once open
 
@@ -151,9 +153,14 @@ class KleinanzeigenSource:
     def open(self, ctx: SourceContext) -> SourceSession:
         assert self._http is not None and self._ka is not None, "prepare() first"
         self._clock = ctx.clock
+        self._status.bind(ctx.telegram, ctx.clock)
         store = Store(ctx.db_path)
         store.resync_watched()
         return _Session(self, self._config, store, self._http, self._ka, self._state, self._rng, ctx)
+
+    @property
+    def status(self) -> PostCurrentStatus:
+        return self._status
 
     def dry_run(
         self, *, sleep: Callable[[float], None], out: Callable[[str], None]
@@ -186,6 +193,7 @@ class _Session:
                 self._reseed(change.watch)
             elif isinstance(change, PostCurrent):
                 self._state.post_current.add(change.watch)
+                self._source.status.request(change.watch, change.status)
                 self._wake(change.watch)
             elif isinstance(change, Forget):
                 self._move_state(change.watch, None)
@@ -198,6 +206,7 @@ class _Session:
         """What the session keeps for a search in memory follows a rename, or goes with a
         removal (the stored state was changed by the Orchestrator already)."""
         st = self._state
+        self._source.status.move(old, new)
         schedule = st.searches.pop(old, None)
         if new is not None and schedule is not None:
             st.searches[new] = schedule
@@ -226,7 +235,7 @@ class _Session:
         run_cycle(
             self._config, self._store, self._http, clock=self._ctx.clock, sleep=self._ctx.sleep,
             state=self._state, rng=self._rng, ka=self._ka, should_stop=self._ctx.should_stop,
-            poster=self._ctx.telegram, poll_hearts=False,
+            poster=self._ctx.telegram, poll_hearts=False, progress=self._source.status,
         )
 
     def recheck(self) -> None:

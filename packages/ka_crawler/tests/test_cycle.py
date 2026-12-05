@@ -1776,3 +1776,117 @@ def test_an_interrupted_post_current_stays_pending(store: Store, clock: FakeCloc
     cycle(w, clock, store, cfg, state=state)
     assert "rad" in state.post_current
     assert [r for r in w.sent if str(r.chat_id) == str(CHAT)] == []  # (the admin got a warning)
+
+
+# ---- "Post current matches": progress ---------------------------------------------------------
+class Progress:
+    """Records what a pass tells its listener, as tuples."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple] = []
+
+    def reading(self, watch: str, page: int | None = None, pages: int | None = None) -> None:
+        self.events.append(("reading", watch, page, pages))
+
+    def checking(self, watch: str, done: int, total: int, posted: int) -> None:
+        self.events.append(("checking", watch, done, total, posted))
+
+    def finished(self, watch: str, checked: int, posted: int) -> None:
+        self.events.append(("finished", watch, checked, posted))
+
+    def interrupted(self, watch: str, done: int, total: int | None, posted: int,
+                    reason: str | None) -> None:
+        self.events.append(("interrupted", watch, done, total, posted, reason))
+
+
+def _pending_post_now(store: Store, clock: FakeClock) -> tuple[World, Config, RuntimeState]:
+    w = _post_now_world()
+    cfg = make_config(make_search(match={"all": ["unbenutzt"]}))
+    state = RuntimeState()
+    cycle(w, clock, store, cfg, state=state)  # the first run records them silently
+    state.post_current.add("rad")
+    state.for_search("rad").next_due = 0
+    return w, cfg, state
+
+
+def test_post_current_reports_reading_checking_and_the_end(store: Store, clock: FakeClock):
+    w, cfg, state = _pending_post_now(store, clock)
+    progress = Progress()
+    cycle(w, clock, store, cfg, state=state, progress=progress)
+    pages = cfg.seed_pages
+    assert progress.events[0] == ("reading", "rad", 1, pages)
+    assert [e for e in progress.events if e[0] == "reading"][-1][2] <= pages
+    assert progress.events[progress.events.index(("checking", "rad", 0, 2, 0)):] == [
+        ("checking", "rad", 0, 2, 0), ("checking", "rad", 1, 2, 1),
+        ("checking", "rad", 2, 2, 2), ("finished", "rad", 2, 2),
+    ]
+
+
+def test_post_current_counts_only_what_it_posted(store: Store, clock: FakeClock):
+    w, cfg, state = _pending_post_now(store, clock)
+    cycle(w, clock, store, cfg, state=state)  # posts both
+    state.post_current.add("rad")
+    state.for_search("rad").next_due = 0
+    progress = Progress()
+    cycle(w, clock, store, cfg, state=state, progress=progress)  # pressed again: nothing new
+    assert progress.events[-1] == ("finished", "rad", 2, 0)
+
+
+def test_post_current_with_nothing_online_is_finished_with_nothing_checked(
+    store: Store, clock: FakeClock
+):
+    w = World()
+    w.search_override = fixture_text("search_empty.html")
+    cfg = make_config(make_search())
+    state = RuntimeState()
+    seeded(store)
+    state.post_current.add("rad")
+    progress = Progress()
+    cycle(w, clock, store, cfg, state=state, progress=progress)
+    assert progress.events[-1] == ("finished", "rad", 0, 0) and not state.post_current
+
+
+def test_an_interrupted_post_current_reports_where_it_stopped(store: Store, clock: FakeClock):
+    w, cfg, state = _pending_post_now(store, clock)
+    progress = Progress()
+    w.search_status = 429
+    cycle(w, clock, store, cfg, state=state, progress=progress)
+    [last] = [e for e in progress.events if e[0] == "interrupted"]
+    assert last[:5] == ("interrupted", "rad", 0, None, 0) and "blocked" in last[5]
+    assert "rad" in state.post_current
+
+
+def test_a_failed_send_interrupts_the_post_current_after_what_was_done(
+    store: Store, clock: FakeClock
+):
+    w, cfg, state = _pending_post_now(store, clock)
+    progress = Progress()
+    w.tg_script = lambda req, n: httpx.Response(400, json={"ok": False, "description": "no"})
+    cycle(w, clock, store, cfg, state=state, progress=progress)
+    kind, _, done, total, posted, reason = progress.events[-1]
+    assert (kind, done, total, posted) == ("interrupted", 0, 2, 0) and "telegram" in reason
+    assert "rad" in state.post_current
+    w.tg_script = lambda req, n: None
+    state.for_search("rad").next_due = 0
+    cycle(w, clock, store, cfg, state=state, progress=progress)  # the next cycle goes on
+    assert progress.events[-1] == ("finished", "rad", 2, 2)
+
+
+def test_a_stop_request_interrupts_the_post_current(store: Store, clock: FakeClock):
+    w, cfg, state = _pending_post_now(store, clock)
+    progress = Progress()
+    calls = iter([False, False, False, True])
+    cycle(w, clock, store, cfg, state=state, progress=progress,
+          should_stop=lambda: next(calls, True))
+    assert progress.events[-1][0] == "interrupted" and "rad" in state.post_current
+
+
+def test_progress_is_not_told_about_a_normal_poll_or_a_dry_run(store: Store, clock: FakeClock):
+    w, cfg, state = _pending_post_now(store, clock)
+    progress = Progress()
+    state.post_current.clear()
+    cycle(w, clock, store, cfg, state=state, progress=progress)
+    state.post_current.add("rad")
+    state.for_search("rad").next_due = 0
+    cycle(w, clock, Store(":memory:"), cfg, state=state, progress=progress, dry_run=True)
+    assert progress.events == [] and "rad" in state.post_current

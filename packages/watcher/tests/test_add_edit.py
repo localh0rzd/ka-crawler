@@ -408,6 +408,31 @@ def test_the_button_hands_the_watch_to_the_source_and_twice_is_once(tg: FakeTele
     assert len(data.encode()) <= 64
 
 
+def test_the_press_sends_a_status_message_that_goes_to_the_source(tg: FakeTelegram, db: Path):
+    from watcher.source import PostCurrent
+
+    src = FakeSource("mydealz")
+    sources = Sources()
+    sources.made["mydealz"] = src
+    with Running([src], tg, db, source_builder=sources) as run:  # type: ignore[list-item]
+        tg.message(ADMIN, f"/add mydealz\n{GPU}")
+        wait_until(lambda: bool(texts(tg)))
+        from .test_admin import buttons
+
+        [(_, data)] = buttons(by_method(tg, "sendMessage")[0])
+        tg.press(ADMIN, data, query_id="a")
+        wait_until(lambda: any(PostCurrent("gpu") in c for _, c in src.applied))
+        tg.press(ADMIN, data, query_id="b")  # again: the newest message is the one that counts
+        wait_until(lambda: len([c for _, cs in src.applied for c in cs
+                                if isinstance(c, PostCurrent)]) == 2)
+    waiting = [r for r in by_method(tg, "sendMessage")
+               if r.json and r.json["text"] == "⏳ 'gpu': waiting for the next cycle…"]
+    assert [r.chat_id for r in waiting] == [ADMIN, ADMIN]
+    sent = [c for _, cs in src.applied for c in cs if isinstance(c, PostCurrent)]
+    assert [c.status.message_id if c.status else None for c in sent] == [
+        r.result_id for r in waiting]
+
+
 def test_the_button_of_a_source_that_is_not_running_says_so(tg: FakeTelegram, db: Path):
     from watcher.adminchat import encode_callback, watch_token
 

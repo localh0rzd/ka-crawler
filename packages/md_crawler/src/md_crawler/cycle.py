@@ -10,7 +10,7 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
 
 import httpx
-from tgpost import AdminWarner, PostSender, TelegramError
+from tgpost import AdminWarner, PostCurrentProgress, PostSender, TelegramError
 
 from .client import ALLES_URL, HOT_URL, FetchError, MdClient, alles_page_url
 from .config import Config, Watch
@@ -90,6 +90,7 @@ def run_cycle(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     rng: random.Random | None = None,
+    progress: PostCurrentProgress | None = None,
 ) -> CycleReport:
     """Read `/alles` page 1 and post every Thread that matches a Watch and was not posted for it
     yet (one Post per Watch) with the full description as the Post's body. A Watch that has never run records the
@@ -120,8 +121,75 @@ def run_cycle(
     retried next cycle, never posted without its description: a block (HTTP 403/429, challenge
     page) stops all further Thread page requests of the cycle and backs off like a list-page block
     (`report.retry_after`, admin warning); a Thread page that loads without a description is a
-    layout change (admin warning, hourly); any other failure is only reported."""
+    layout change (admin warning, hourly); any other failure is only reported.
+
+    `progress` hears how the "Post current matches" requests of Watches go (not in a dry run):
+    reading, which Thread of how many is judged, and whether the request is done or stays
+    pending."""
     state = state if state is not None else MdState()
+    passes = _Passes(
+        progress, () if dry_run else [w.name for w in config.watches if w.name in state.post_current])
+    passes.reading()
+    try:
+        report = _run_cycle(config, store, http, poster, dry_run, out, state, clock, sleep, rng,
+                            passes)
+    except Exception as exc:
+        passes.end(state, None, f"{type(exc).__name__}: {exc}")
+        raise
+    passes.end(state, report, None)
+    return report
+
+
+class _Passes:
+    """How far the "Post current matches" requests of this cycle are, per Watch, and what the
+    `progress` listener is told about them."""
+
+    def __init__(self, progress: PostCurrentProgress | None, watches: Collection[str]) -> None:
+        self._progress = progress
+        self.watches = frozenset(watches)
+        self._posted = dict.fromkeys(watches, 0)
+        self._done = 0
+        self._total: int | None = None  # None while the pages are still read
+
+    def reading(self) -> None:
+        if self._progress is not None:
+            for name in self._posted:
+                self._progress.reading(name)
+
+    def posted(self, name: str, count: int) -> None:
+        if name in self._posted:
+            self._posted[name] += count
+
+    def begin(self, total: int) -> None:
+        """The pages are read: `total` Threads are to be judged."""
+        self._total = total
+        self.judged(0)
+
+    def judged(self, done: int) -> None:
+        """`done` Threads are judged for every Watch of the passes."""
+        self._done = done
+        if self._progress is not None and self._total is not None:
+            for name, posted in self._posted.items():
+                self._progress.checking(name, done, self._total, posted)
+
+    def end(self, state: MdState, report: CycleReport | None, reason: str | None) -> None:
+        """The cycle is over: a Watch that is no longer pending is done, the others stay pending."""
+        if self._progress is None:
+            return
+        if reason is None and report is not None and report.errors:
+            reason = report.errors[-1]
+        for name, posted in self._posted.items():
+            if name in state.post_current:
+                self._progress.interrupted(name, self._done, self._total, posted, reason)
+            else:
+                self._progress.finished(name, self._done, posted)
+
+
+def _run_cycle(
+    config: Config, store: Store, http: httpx.Client, poster: PostSender | None, dry_run: bool,
+    out: Callable[[str], None], state: MdState, clock: Callable[[], float],
+    sleep: Callable[[float], None], rng: random.Random | None, passes: _Passes,
+) -> CycleReport:
     warner = AdminWarner(poster, config.admin_chat_id, clock, state.last_warning,
                          dry_run=dry_run, out=out)
     client = MdClient(http, sleep, rng)
@@ -185,20 +253,25 @@ def run_cycle(
     pages = _ThreadPages(client, report, state, warner, failures_before, blocked)
     # "Post current matches": these Watches judge every Thread online that has no Post yet,
     # whatever they decided before, and never record silently
-    forced = set() if dry_run else {w.name for w in config.watches if w.name in state.post_current}
-    for thread in ordered:
+    forced = set(passes.watches)
+    passes.begin(len(ordered))
+    for number, thread in enumerate(ordered, 1):
         store.save_thread(thread)
         for watch in config.watches:
             if watch.name in forced:
                 if store.posted(watch.name, thread.thread_id):
                     continue
+                posted_before = report.posted
                 _decide(watch, thread, store, poster, False, dry_run, out, report, pages)
+                passes.posted(watch.name, report.posted - posted_before)
                 continue
             if store.handled(watch.name, thread.thread_id):
                 continue
             silent = watch.name in quiet or (
                 thread.thread_id in hot_old and watch.name not in backfilling)
             _decide(watch, thread, store, poster, silent, dry_run, out, report, pages)
+        if report.retry_after is None:  # after a block the Threads are skipped, not judged
+            passes.judged(number)
     for watch in config.watches:
         store.mark_seeded(watch.name)
     if forced and report.retry_after is None and report.seen > 0 and not any(

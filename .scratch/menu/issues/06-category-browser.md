@@ -4,8 +4,8 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: browse down two levels and include; exclude; remove; add by id incl. unknown id refused; tree fetched once; fetch failure reported, nothing saved
-- [ ] README: categories from the Menu
-- [ ] No deprecated libraries or APIs
+- [x] Tests: browse down two levels and include; exclude; remove; add by id incl. unknown id refused; tree fetched once; fetch failure reported, nothing saved
+- [x] README: categories from the Menu
+- [x] No deprecated libraries or APIs

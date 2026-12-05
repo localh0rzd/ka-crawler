@@ -19,7 +19,7 @@ from md_crawler.store import Store
 from tgpost import ChatUse
 from watchconfig import ConfigError
 
-from .source import Change, Forget, Heart, Place, PostCurrent, Reseed, Rename, SourceContext, SourceSession
+from .source import CategoryNode, Change, Forget, Heart, Place, PostCurrent, Reseed, Rename, SourceContext, SourceSession
 from .watchstore import WatchStore
 
 log = logging.getLogger(__name__)
@@ -83,6 +83,9 @@ class MydealzSource:
 
     def suggest_places(self, query: str, sleep: Callable[[float], None]) -> list[Place]:
         raise ConfigError("mydealz has no locations")
+
+    def category_tree(self, sleep: Callable[[float], None]) -> dict[int, CategoryNode]:
+        raise ConfigError("mydealz has no categories")
 
     def reload(self, section: Mapping[str, Any]) -> Config:
         """The configuration of a changed section; from now on also what new sessions start

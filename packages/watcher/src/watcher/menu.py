@@ -59,10 +59,11 @@ from .adminchat import (
     watch_token,
 )
 from .chatreport import chat_label, list_chats
-from .source import Place
+from .source import CategoryNode, Place
 from .sources import (
     SOURCES,
     CardField,
+    CategoryField,
     LocationField,
     MultiField,
     TermField,
@@ -120,6 +121,11 @@ LOCATION_AGAIN = "la"  # [Type again] under the suggestions, args: source, token
 LOCATION_RADIUS = "lq"  # a radius for the picked place, args: source, token, key, index, km
 RADIUS = "rs"  # the Radius screen, args: source, token
 RADIUS_SET = "rv"  # one radius of it, args: source, token, km
+CATS = "ct"  # the Categories screen, args: source, token
+CATS_BROWSE = "cb"  # a level of the category tree, args: source, token, category id ("0": the top)
+CATS_SET = "cs"  # [Include] / [Exclude] of the level, args: source, token, "i" | "x", category id
+CATS_DEL = "cd"  # [❌ category] on the Categories screen, args: source, token, "i" | "x", id
+CATS_ADD = "ca"  # [Add by id]: ask for comma-separated ids, args: source, token
 START = "st"  # [▶ Start] of a paused Watch that has not run: post current matches or silently
 START_GO = "sg"  # args: source, token, "post" | "quiet"
 
@@ -192,6 +198,8 @@ class Menu:
         # the places offered under a Location prompt: key -> (places, the card they are for)
         self._offers: dict[str, tuple[list[Place], int | None]] = {}
         self._offer_count = 0
+        # a Source's category tree, fetched when first needed and kept for the process's life
+        self._trees: dict[str, dict[int, CategoryNode]] = {}
 
     # ---- registering ------------------------------------------------------------------------
     def action(self, name: str) -> Callable[[Action], Action]:
@@ -371,6 +379,13 @@ class Menu:
         while len(self._offers) > OFFERS_KEPT:
             del self._offers[next(iter(self._offers))]
         return key
+
+    def tree(self, ctx: AdminContext, source: str) -> dict[int, CategoryNode]:
+        """The Source's category tree, fetched once (a failed fetch is not remembered); raises
+        `ConfigError`."""
+        if source not in self._trees:
+            self._trees[source] = ctx.control.category_tree(source)
+        return self._trees[source]
 
     def _read(self, ctx: AdminContext, args: Sequence[str]) -> WatchView | None:
         source, token = args[0], args[1]
@@ -871,7 +886,116 @@ def _finish_place(menu: Menu, ctx: AdminContext, view: WatchView, place: Place, 
                  ctx.message_id, card_id)
 
 
-# ---- registering the screens --------------------------------------------------------------------
+# ---- categories ---------------------------------------------------------------------------------
+INCLUDE, EXCLUDE = "i", "x"
+TOP = 0  # the "category" whose children are the top level of the tree
+
+
+def _category_spec(source: str) -> CategoryField:
+    field = SOURCES[source].categories if source in SOURCES else None
+    if field is None:
+        raise Refused("This button is no longer valid.")
+    return field
+
+
+def _category_path(field: CategoryField, kind: str) -> tuple[str, ...]:
+    if kind not in (INCLUDE, EXCLUDE):
+        raise Refused("This button is no longer valid.")
+    return field.include_path if kind == INCLUDE else field.exclude_path
+
+
+def _category_ids(watch: Mapping[str, Any], path: Sequence[str]) -> list[int]:
+    value = get_path(watch, path)
+    return [i for i in value if isinstance(i, int)] if isinstance(value, list) else []
+
+
+def _category_label(tree: Mapping[int, CategoryNode] | None, cid: int) -> str:
+    node = tree.get(cid) if tree is not None else None
+    return f"{node.name} ({cid})" if node is not None else str(cid)
+
+
+def _category_tree(menu: Menu, ctx: AdminContext, source: str) -> dict[int, CategoryNode]:
+    """The tree for a button press; a failed lookup is a toast and nothing changes."""
+    try:
+        return menu.tree(ctx, source)
+    except ConfigError as exc:
+        raise Refused(str(exc)) from None
+
+
+def _short(text: str) -> str:
+    return text if len(text) <= LABEL_MAX else text[:LABEL_MAX - 1] + "…"
+
+
+def _categories_screen(menu: Menu, ctx: AdminContext, view: WatchView, note: str = "") -> Screen:
+    field = _category_spec(view.source)
+    lists = [(INCLUDE, "Include", _category_ids(view.watch, field.include_path)),
+             (EXCLUDE, "Exclude", _category_ids(view.watch, field.exclude_path))]
+    tree: dict[int, CategoryNode] | None = None
+    if any(ids for _, _, ids in lists):  # names need the tree; without it the ids stand alone
+        try:
+            tree = menu.tree(ctx, view.source)
+        except ConfigError as exc:
+            note = f"{note}\n\nNames unavailable: {exc}".strip()
+    rows: list[list[Button]] = [
+        [(f"❌ {title}: {_short(_category_label(tree, cid))}",
+          watch_button(CATS_DEL, view, kind, str(cid)))]
+        for kind, title, ids in lists for cid in ids]
+    rows.append([("Browse", watch_button(CATS_BROWSE, view, str(TOP))),
+                 ("Add by id", watch_button(CATS_ADD, view))])
+    rows.append([back_button(CARD, view.source, view.token)])
+    shown = "\n".join(
+        f"{title}: {', '.join(_category_label(tree, cid) for cid in ids) or UNSET}"
+        for _, title, ids in lists)
+    text = (f"Categories of {source_title(view.source)} Watch '{view.name}'\n\n{shown}"
+            "\n\nPress ❌ to remove one, Browse to pick from the tree.")
+    return Screen((f"{note}\n\n" if note else "") + text, rows)
+
+
+def _save_categories(ctx: AdminContext, view: WatchView, kind: str, ids: list[int],
+                     lead: str) -> str:
+    """Store one id list (empty removes the key and its empty blocks); the note for the screen.
+    Unknown ids, an id both included and excluded, an exclude that leaves nothing: the check
+    refuses, nothing is saved (`ConfigError`)."""
+    path = _category_path(_category_spec(view.source), kind)
+    note = _save(ctx, view, with_value(view.watch, path, ids or None), "Categories")
+    return f"{lead} {note}" if lead and not note.endswith("nothing changed.") else note
+
+
+def _browse_screen(view: WatchView, tree: Mapping[int, CategoryNode], level: int) -> Screen:
+    """A category of the tree: its subcategories as buttons, [Include] / [Exclude] for it."""
+    field = _category_spec(view.source)
+    included = _category_ids(view.watch, field.include_path)
+    excluded = _category_ids(view.watch, field.exclude_path)
+
+    def mark(cid: int) -> str:
+        return "✅ " if cid in included else "🚫 " if cid in excluded else ""
+
+    parent = None if level == TOP else level
+    rows: list[list[Button]] = [
+        [(f"{mark(node.id)}{_short(node.name)}", watch_button(CATS_BROWSE, view, str(node.id)))]
+        for node in tree.values() if node.parent == parent]
+    if level == TOP:
+        back = back_button(CATS, view.source, view.token)
+        text = "Pick a category group."
+    else:
+        here = tree[level]
+        rows.append([("Include", watch_button(CATS_SET, view, INCLUDE, str(level))),
+                     ("Exclude", watch_button(CATS_SET, view, EXCLUDE, str(level)))])
+        back = back_button(CATS_BROWSE, view.source, view.token, str(here.parent or TOP))
+        trail: list[str] = []
+        node: CategoryNode | None = here
+        while node is not None:
+            trail.append(node.name)
+            node = tree.get(node.parent) if node.parent is not None else None
+        status = (" (included)" if level in included else " (excluded)" if level in excluded
+                  else "")
+        text = " ▸ ".join(reversed(trail)) + f" ({level}){status}" + (
+            "" if len(rows) > 1 else "\nNo subcategories.")
+    rows.append([back])
+    return Screen(f"Categories of {source_title(view.source)} Watch '{view.name}'\n\n{text}", rows)
+
+
+# ---- registering the screens --- -----------------------------------------------------------------
 def register(d: Dispatcher) -> Menu:
     """Add the Menu's commands and buttons to the Dispatcher; returns the Menu for the
     commands that open one of its screens."""
@@ -1153,6 +1277,79 @@ def register(d: Dispatcher) -> Menu:
         if km not in field.radii:
             raise Refused("This button is no longer valid.")
         return _save(ctx, view, with_value(view.watch, (field.radius_key,), km), "Radius")
+
+    @menu.card_section(order=12)
+    def _categories(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
+        return ([[("Categories ▸", watch_button(CATS, view))]]
+                if SOURCES[view.source].categories is not None else [])
+
+    @menu.watch_screen(CATS)
+    def _cats(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        _category_spec(view.source)
+        return _categories_screen(menu, ctx, view)
+
+    @menu.watch_screen(CATS_BROWSE)
+    def _cats_browse(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        _category_spec(view.source)
+        tree = _category_tree(menu, ctx, view.source)
+        level = int(args[0]) if args and args[0].isdigit() else -1
+        if level != TOP and level not in tree:
+            raise Refused("This button is no longer valid.")
+        return _browse_screen(view, tree, level)
+
+    @menu.watch_screen(CATS_SET)
+    def _cats_set(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        field = _category_spec(view.source)
+        kind = args[0] if args else ""
+        path = _category_path(field, kind)
+        tree = _category_tree(menu, ctx, view.source)
+        cid = int(args[1]) if len(args) > 1 and args[1].isdigit() else -1
+        if cid not in tree:
+            raise Refused("This button is no longer valid.")
+        ids = _category_ids(view.watch, path)
+        word = "Included" if kind == INCLUDE else "Excluded"
+        label = _category_label(tree, cid)
+        if cid in ids:
+            return _categories_screen(menu, ctx, view, f"{label} is already there.")
+        try:
+            note = _save_categories(ctx, view, kind, [*ids, cid], f"{word} {label}.")
+        except ConfigError as exc:
+            raise Refused(str(exc)) from None
+        return _categories_screen(menu, ctx, _reread(ctx, view), note)
+
+    @menu.watch_screen(CATS_DEL)
+    def _cats_del(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        field = _category_spec(view.source)
+        kind = args[0] if args else ""
+        ids = _category_ids(view.watch, _category_path(field, kind))
+        cid = int(args[1]) if len(args) > 1 and args[1].isdigit() else -1
+        if cid not in ids:  # the list changed since the screen was drawn
+            return _categories_screen(menu, ctx, view, "That category is already gone.")
+        try:
+            note = _save_categories(ctx, view, kind, [i for i in ids if i != cid],
+                                    f"Removed {cid}.")
+        except ConfigError as exc:
+            raise Refused(str(exc)) from None
+        return _categories_screen(menu, ctx, _reread(ctx, view), note)
+
+    @menu.watch_prompt(CATS_ADD)
+    def _cats_add(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Ask:
+        field = _category_spec(view.source)
+        now = _category_ids(view.watch, field.include_path)
+        text = (f"Send the category ids to include for '{view.name}', separated by commas "
+                f"(e.g. 217, 220).\nNow: {', '.join(map(str, now)) if now else UNSET}")
+
+        def apply(ctx: AdminContext, view: WatchView, reply: str) -> Done:
+            parts = [part.strip() for part in reply.split(",") if part.strip()]
+            if not parts or not all(part.isdigit() for part in parts):
+                raise Refused("Send category ids: numbers separated by commas.")
+            current = _category_ids(view.watch, field.include_path)
+            added = [i for i in dict.fromkeys(int(part) for part in parts) if i not in current]
+            if not added:
+                return Done("Categories: nothing new, those ids are already included.")
+            return Done(_save_categories(ctx, view, INCLUDE, current + added,
+                                         f"Included {', '.join(map(str, added))}."))
+        return Ask(text, apply)
 
     @menu.card_section(order=10)
     def _search(ctx: AdminContext, view: WatchView) -> list[list[Button]]:

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from ka_crawler.categories import resolve_categories
+from ka_crawler.categories import fetch_category_tree, resolve_categories
 from ka_crawler.client import Blocked, FetchError, KaClient
 from ka_crawler.config import Config
 from ka_crawler.cycle import RuntimeState, run_cycle
@@ -23,7 +23,7 @@ from ka_crawler.store import Store
 from tgpost import ChatUse
 from watchconfig import ConfigError
 
-from .source import Change, Forget, Heart, Place, PostCurrent, Reseed, Rename, SourceContext, SourceSession
+from .source import CategoryNode, Change, Forget, Heart, Place, PostCurrent, Reseed, Rename, SourceContext, SourceSession
 
 log = logging.getLogger(__name__)
 
@@ -95,6 +95,17 @@ class KleinanzeigenSource:
                 "try again later") from exc
         except FetchError as exc:
             raise ConfigError(f"could not look up the location '{query}': {exc}") from exc
+
+    def category_tree(self, sleep: Callable[[float], None]) -> dict[int, CategoryNode]:
+        self._refuse_while_backing_off()
+        ka = self._ensure_client(sleep)
+        try:
+            tree = fetch_category_tree(ka)
+        except ConfigError as exc:
+            if isinstance(exc.__cause__, Blocked):
+                self._state.record_blocked([s.name for s in self._config.searches], self._clock())
+            raise
+        return {i: CategoryNode(c.id, c.name, c.parent) for i, c in tree.items()}
 
     def check_watch(
         self, section: Mapping[str, Any], name: str, sleep: Callable[[float], None]

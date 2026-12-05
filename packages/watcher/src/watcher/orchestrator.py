@@ -29,7 +29,7 @@ from .hub import TelegramHub
 from .listener import AdminListener, register_commands
 from .setupcode import SetupCodes
 from .source import (
-    Change, Forget, Place, Reseed, Rename, Source, SourceBuilder, SourceContext, SourceSession,
+    Change, CategoryNode, Forget, Place, Reseed, Rename, Source, SourceBuilder, SourceContext, SourceSession,
 )
 from .state import StateError, forget_watch_state, rename_watch_state, reseed_watch_state
 from .sources import SOURCES
@@ -401,6 +401,22 @@ class Orchestrator:
         built = self._builder(source, section)
         try:
             return built.suggest_places(query, self._sleep)
+        finally:
+            self._discard(built)
+
+    def category_tree(self, source: str) -> dict[int, CategoryNode]:
+        """The Source's categories, like `suggest_places` through the running Source or one
+        built for the purpose."""
+        live = self._live(source)
+        if live is not None:
+            return live.category_tree(self._sleep)
+        if self._builder is None:
+            return {}
+        with WatchStore(self._db_path) as store:
+            section = store.all_sections().get(source, {})
+        built = self._builder(source, section)
+        try:
+            return built.category_tree(self._sleep)
         finally:
             self._discard(built)
 

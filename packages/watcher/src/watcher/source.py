@@ -81,6 +81,15 @@ class Place:
     label: str
 
 
+@dataclass(frozen=True)
+class CategoryNode:
+    """A category a Source offers: its id, name and parent id (None at the top)."""
+
+    id: int
+    name: str
+    parent: int | None
+
+
 Change = Reseed | Forget | PostCurrent | Rename
 """A one-shot instruction to a running Source, on top of the new section it reloads. Add new
 kinds here and handle them in the sessions' `apply_changes`."""
@@ -122,6 +131,13 @@ class SourceControl(Protocol):
         """The places `source` knows for a city name, best first (empty: none), through the
         running Source's client and back-off like `check_watch`. Raises `ConfigError` when the
         lookup is blocked or fails, or the Source has no places."""
+        ...
+
+
+    def category_tree(self, source: str) -> dict[int, CategoryNode]:
+        """The categories `source` knows by id, through the running Source's client and
+        back-off like `suggest_places`. Raises `ConfigError` when the lookup is blocked or
+        fails, or the Source has no categories."""
         ...
 
 
@@ -198,6 +214,10 @@ class Source(Protocol):
         """The Source's places for a city name, best first; same rules as `check_watch`
         (its client, its back-off). Raises `ConfigError` when the lookup is blocked or fails,
         or the Source has no places."""
+        ...
+
+    def category_tree(self, sleep: Callable[[float], None]) -> dict[int, CategoryNode]:
+        """The Source's categories by id; same rules as `suggest_places`."""
         ...
 
     def open(self, ctx: SourceContext) -> SourceSession:

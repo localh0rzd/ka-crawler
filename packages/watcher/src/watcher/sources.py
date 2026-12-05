@@ -133,6 +133,16 @@ class LocationField:
     radii: tuple[int, ...]
 
 
+@dataclass(frozen=True)
+class CategoryField:
+    """A Source whose Watches can include and exclude categories by id: `include_path` and
+    `exclude_path` are the lists of ids in the raw Watch. The Categories screen lists them with
+    names, browses the Source's tree and adds ids."""
+
+    include_path: tuple[str, ...]
+    exclude_path: tuple[str, ...]
+
+
 def _mydealz_default(name: str) -> Callable[[], float]:
     def read() -> float:
         from md_crawler import config
@@ -219,6 +229,7 @@ class SourceSpec:
     # first run is still to come, so `backfill` decides whether it posts what is online
     first_run_pending: Callable[[sqlite3.Connection, str], bool]
     location: LocationField | None = None  # places and a radius (None: the Source has none)
+    categories: CategoryField | None = None  # category ids (None: the Source has none)
 
 
 def _parse_kleinanzeigen(config: WatcherConfig, section: Any, require_watches: bool) -> Any:
@@ -343,6 +354,7 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         first_run_pending=_first_run_pending_kleinanzeigen,
         location=LocationField("location", "location_id", "radius_km",
                                (5, 10, 20, 30, 50, 100, 150, 200)),
+        categories=CategoryField(("categories", "include"), ("categories", "exclude")),
     ),
     SourceSpec(
         # mydealz reads the same pages for every Watch, so no fetch keys

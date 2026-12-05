@@ -10,7 +10,7 @@ from typing import Any
 
 from tgpost import ChatUse, Post, PostKey
 from watchconfig import ConfigError
-from watcher.source import Change, Heart, Place, SourceContext
+from watcher.source import CategoryNode, Change, Heart, Place, SourceContext
 
 
 def wait_until(cond: Callable[[], bool], timeout: float = 10.0) -> None:
@@ -96,6 +96,9 @@ class FakeSource:
         self.places: dict[str, list[Place]] = {}  # suggest_places: city (lower case) -> places
         self.place_error: Exception | None = None  # raised by suggest_places (a ConfigError)
         self.place_queries: list[str] = []  # suggest_places calls
+        self.categories: dict[int, CategoryNode] = {}  # category_tree: the tree by id
+        self.category_error: Exception | None = None  # raised by category_tree (a ConfigError)
+        self.tree_fetches = 0  # category_tree calls
 
     def check_watch(
         self, section: Mapping[str, Any], name: str, sleep: Callable[[float], None]
@@ -110,6 +113,12 @@ class FakeSource:
         if self.place_error is not None:
             raise self.place_error
         return list(self.places.get(query.lower(), []))
+
+    def category_tree(self, sleep: Callable[[float], None]) -> dict[int, CategoryNode]:
+        self.tree_fetches += 1
+        if self.category_error is not None:
+            raise self.category_error
+        return dict(self.categories)
 
     def chat_uses(self) -> Sequence[ChatUse]:
         return self.uses

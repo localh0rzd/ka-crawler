@@ -20,6 +20,7 @@ _SELLER_RE = re.compile(r'"ad_seller_type":"(\w+)"')
 _AD_ID_RE = re.compile(r"/(\d+)-\d+-\d+(?:[/?#]|$)")
 _URL_CATEGORY_RE = re.compile(r"/\d+-(\d+)-\d+(?:[/?#]|$)")
 _TRACKING_AD_ID_RE = re.compile(r'"adid":"(\d+)"')
+_RESERVED_RE = re.compile(r"showPausedVeil\s*:\s*true")
 _PRICE_RE = re.compile(r"(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?")
 
 
@@ -141,6 +142,7 @@ def parse_listing_page(page_html: str) -> Listing:
         seller_type=seller_type,
         location=_clean(loc_node.text()) if loc_node is not None else "",
         description=_text_with_newlines(desc_node),
+        reserved=_RESERVED_RE.search(page_html) is not None,
         photo_urls=photos,
     )
 

@@ -13,14 +13,14 @@ import pytest
 
 from ka_crawler.client import Blocked, KaClient, ListingGone
 from ka_crawler.cycle import RuntimeState
-from ka_crawler.posting import GONE_PREFIX, make_poster, post_key
+from ka_crawler.posting import GONE_PREFIX, RESERVED_PREFIX, make_poster, post_key
 from tgpost import ALLOWED_UPDATES, CAPTION_LIMIT, Poster
 from ka_crawler.store import Store
 from tgpost import SentMessage
 
 from .conftest import (
     fixture_text, CHAT, TOKEN, FakeClock, World, item, listing_html, listing_id, make_config, make_search,
-    photo_url, with_description, with_photos, with_price, with_title,
+    photo_url, with_description, with_photos, with_price, with_reserved, with_title,
 )
 from .test_cycle import CHANNEL, GROUP, Comments, cycle, json_of
 
@@ -37,11 +37,11 @@ class Scene:
     def __init__(
         self, store: Store, clock: FakeClock, *, photos: list[int] | None = None,
         desc: str = "Erste Beschreibung", title: str | None = None, price: str | None = None,
-        comments: bool = False, name: str = NAME, **search_kw: Any,
+        comments: bool = False, reserved: bool = False, name: str = NAME, **search_kw: Any,
     ) -> None:
         self.store, self.clock, self.name, self.ad = store, clock, name, listing_id(name)
         self.photos = [0, 1, 2] if photos is None else photos
-        self.desc, self.title, self.price = desc, title, price
+        self.desc, self.title, self.price, self.reserved = desc, title, price, reserved
         self.w = World()
         self.w.set_search(item(name))
         if comments:
@@ -59,7 +59,7 @@ class Scene:
             p = with_title(p, self.title)
         if self.price is not None:
             p = with_price(p, self.price)
-        return p
+        return with_reserved(p, self.reserved)
 
     def set(self, **changes: Any) -> None:
         for key, value in changes.items():
@@ -319,6 +319,30 @@ def test_title_and_price_change_edits_the_caption_of_slot_zero(scene: Scene):
     assert scene.rows("album")[0].text == payload["caption"]
     scene.cycle()
     assert len(scene.w.sent) == n + 1  # confirmed: not edited again
+
+
+def test_reserved_listing_gets_the_prefix_and_loses_it_again(scene: Scene):
+    scene.watch()
+    original = scene.rows("album")[0].text
+    n = len(scene.w.sent)
+    scene.set(reserved=True)
+    scene.cycle()
+    (edit,) = scene.since(n)
+    assert edit.method == "editMessageCaption"
+    assert json_of(edit)["caption"] == RESERVED_PREFIX + original
+    scene.cycle()
+    assert len(scene.w.sent) == n + 1
+    scene.set(reserved=False)
+    scene.cycle()
+    (_, back) = scene.since(n)
+    assert json_of(back)["caption"] == original
+
+
+def test_unhearted_listing_becoming_reserved_is_ignored(scene: Scene):
+    n = len(scene.w.sent)
+    scene.set(reserved=True)
+    scene.cycle()
+    assert scene.since(n) == []
 
 
 def test_text_header_is_edited_with_edit_message_text(store: Store, clock: FakeClock):

@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 SOURCE = "kleinanzeigen"  # the Source name in the Post key; a search's name is its watch name
 GONE_PREFIX = "❌ Nicht mehr verfügbar\n"
+RESERVED_PREFIX = "⏳ Reserviert\n"
 FILTER_MISMATCH_TEXT = "❌ Passt nicht mehr zum Filter"  # shown by a message that cannot be deleted
 SURPLUS_TEXT = "–"  # shown by a description chunk that cannot be deleted
 
@@ -26,10 +27,12 @@ def post_key(search_name: str, ad_id: str) -> PostKey:
 
 
 def build_post(listing: Listing, url: str) -> Post:
-    """Title, price and location as the caption (the link follows), the description as text."""
+    """Title, price and location as the caption (the link follows), the description as text.
+    A reserved listing's caption starts with RESERVED_PREFIX."""
+    caption = "\n".join([listing.title, listing.price_text or "kein Preis", listing.location])
     return Post(
         photos=tuple(listing.photo_urls),
-        caption="\n".join([listing.title, listing.price_text or "kein Preis", listing.location]),
+        caption=(RESERVED_PREFIX if listing.reserved else "") + caption,
         text=listing.description,
         link=url,
     )

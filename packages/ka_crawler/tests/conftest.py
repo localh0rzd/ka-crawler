@@ -93,6 +93,10 @@ def with_price(page: str, text: str) -> str:
     )
 
 
+def with_reserved(page: str, reserved: bool = True) -> str:
+    return page.replace("showPausedVeil: false", f"showPausedVeil: {'true' if reserved else 'false'}", 1)
+
+
 # --- derived search pages -------------------------------------------------------------
 _REAL_SEARCH = fixture_text("search_results.html")
 _ARTICLES = re.findall(r"<article.*?</article>", _REAL_SEARCH, re.DOTALL)

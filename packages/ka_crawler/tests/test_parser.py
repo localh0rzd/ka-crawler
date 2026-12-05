@@ -6,7 +6,7 @@ from ka_crawler.parser import (
     ParseError, looks_like_challenge, parse_listing_page, parse_price, parse_search_page,
 )
 
-from .conftest import fixture_text
+from .conftest import fixture_text, with_reserved
 
 
 def test_search_page_yields_stubs():
@@ -52,6 +52,12 @@ def test_listing_with_photos_and_vb_price():
     assert len(lst.photo_urls) == 3
     assert all(u.startswith("https://img.kleinanzeigen.de/api/v1/prod-ads/images/") for u in lst.photo_urls)
     assert len(set(lst.photo_urls)) == 3
+
+
+def test_reserved_flag_comes_from_show_paused_veil():
+    page = fixture_text("listing_private_vb.html")
+    assert not parse_listing_page(page).reserved
+    assert parse_listing_page(with_reserved(page)).reserved
 
 
 def test_commercial_listing():

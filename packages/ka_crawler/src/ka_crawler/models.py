@@ -47,4 +47,5 @@ class Listing:
     seller_type: Literal["private", "commercial"]
     location: str
     description: str
+    reserved: bool = False  # the page shows "Reserviert" before the title (showPausedVeil)
     photo_urls: list[str] = field(default_factory=list)

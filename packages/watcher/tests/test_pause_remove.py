@@ -16,6 +16,7 @@ from tgpost import PostKey, PostStore, SendProgress, SentMessage
 from tgpost.testing import FakeTelegram
 
 from watcher.adminchat import encode_callback, watch_token
+from watcher.menu import menu_button
 from watcher.source import Forget
 from watcher.testing import FakeSource, wait_until
 from watcher.watchstore import WatchStore
@@ -85,26 +86,28 @@ def state_rows(db: Path, name: str) -> dict[str, int]:
 
 
 # ---- pause / resume --------------------------------------------------------------------------
-def test_list_marks_paused_watches_and_show_offers_pause_resume_and_remove(
+def test_list_marks_paused_watches_and_the_card_offers_pause_resume_and_remove(
     tg: FakeTelegram, db: Path
 ):
     with WatchStore(db) as store:
         store.set_paused("mydealz", "tv", True)
     with Running([], tg, db, source_builder=Sources()):
         tg.message(ADMIN, "/list")
-        wait_until(lambda: len(texts(tg)) == 2)
-        tg.press(ADMIN, encode_callback("show", "mydealz", watch_token("tv")), query_id="a")
-        tg.press(ADMIN, encode_callback("show", "mydealz", watch_token("tech")), query_id="b")
-        wait_until(lambda: len(texts(tg)) == 4)
-    requests = by_method(tg, "sendMessage")
-    [md] = [r for r in requests[:2] if "mydealz" in r.text]
-    assert "2 Watches, 1 paused" in md.text
-    assert ("tv (paused)", encode_callback("show", "mydealz", watch_token("tv"))) in buttons(md)
-    assert ("tech", encode_callback("show", "mydealz", watch_token("tech"))) in buttons(md)
-    shown_tv, shown_tech = (buttons(r) for r in requests[2:])
-    assert [label for label, _ in shown_tv] == ["Resume", "Remove", "Change chat"]
-    assert [label for label, _ in shown_tech] == ["Pause", "Remove", "Change chat"]
-    assert requests[2].text.startswith("Paused.")
+        wait_until(lambda: len(texts(tg)) == 1)
+        tg.press(ADMIN, menu_button("wc", "mydealz", watch_token("tv")), query_id="a")
+        tg.press(ADMIN, menu_button("wc", "mydealz", watch_token("tech")), query_id="b")
+        tg.press(ADMIN, menu_button("wm", "mydealz", watch_token("tech")), query_id="c")
+        wait_until(lambda: len(by_method(tg, "editMessageText")) == 3)
+    [listed] = by_method(tg, "sendMessage")
+    assert "mydealz: 2 Watches, 1 paused" in listed.text
+    assert ("md · tv ⏸", menu_button("wc", "mydealz", watch_token("tv"))) in buttons(listed)
+    assert ("md · tech", menu_button("wc", "mydealz", watch_token("tech"))) in buttons(listed)
+    shown_tv, shown_tech, more = by_method(tg, "editMessageText")
+    assert [label for label, _ in buttons(shown_tv)][:3] == [
+        "Resume", "Post current matches", "Change chat"]
+    assert [label for label, _ in buttons(shown_tech)][:1] == ["Pause"]
+    assert "⏸ paused" in shown_tv.text and "paused" not in shown_tech.text
+    assert ("Remove", encode_callback("remove", "mydealz", watch_token("tech"))) in buttons(more)
 
 
 def test_a_paused_watch_is_not_given_to_the_running_source_and_resume_gives_it_back(
@@ -220,8 +223,8 @@ def test_confirmed_remove_deletes_the_watch_and_all_its_state_but_no_telegram_me
     # the other Watch's Post is untouched
     con = sqlite3.connect(db)
     assert con.execute("SELECT COUNT(*) FROM messages WHERE watch = 'other'").fetchone() == (1,)
-    assert not [r for r in tg.sent if r.method not in ("sendMessage", "getUpdates")
-                and r.method != "answerCallbackQuery"]
+    assert not [r for r in tg.sent if r.method not in (
+        "sendMessage", "getUpdates", "answerCallbackQuery", "setMyCommands")]
 
 
 def test_remove_while_the_source_runs_is_done_between_cycles_and_it_is_told(

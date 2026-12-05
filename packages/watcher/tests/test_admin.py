@@ -13,6 +13,7 @@ from tgpost.testing import FakeTelegram, TgRequest
 
 from watcher.adminchat import MAX_CALLBACK_DATA, encode_callback, watch_token
 from watcher.config import parse_config
+from watcher.menu import menu_button
 from watcher.testing import FakeSource, wait_until
 from watcher.watchstore import WatchStore
 
@@ -60,15 +61,18 @@ def test_help_lists_the_commands(tg: FakeTelegram, db: Path):
     assert "/list" in text and "/help" in text and "/export" in text
 
 
-def test_list_answers_with_the_watches_per_source_and_a_button_each(tg: FakeTelegram, db: Path):
+def test_list_answers_with_one_flat_screen_of_every_watch_tagged_by_source(
+    tg: FakeTelegram, db: Path
+):
     with Running([], tg, db):
         tg.message(ADMIN, "/list")
-        wait_until(lambda: len(by_method(tg, "sendMessage")) >= 2)
-    ka, md = by_method(tg, "sendMessage")
-    assert "Kleinanzeigen" in ka.text and "mydealz" in md.text
-    assert [label for label, _ in buttons(ka)] == ["rad", "Switch off"]
-    assert [label for label, _ in buttons(md)] == ["tech", "tv", "Switch off"]
-    assert all(len(data.encode()) <= MAX_CALLBACK_DATA for _, data in buttons(md))
+        wait_until(lambda: bool(by_method(tg, "sendMessage")))
+    [screen] = by_method(tg, "sendMessage")
+    assert "Kleinanzeigen: 1 Watch" in screen.text and "mydealz: 2 Watches" in screen.text
+    assert [label for label, _ in buttons(screen)] == [
+        "KA · rad", "md · tech", "md · tv",
+        "Switch off Kleinanzeigen", "Switch off mydealz", "⬅ Back"]
+    assert all(len(data.encode()) <= MAX_CALLBACK_DATA for _, data in buttons(screen))
 
 
 def test_list_marks_a_source_that_is_off_and_handles_no_watches(tg: FakeTelegram, tmp_path: Path):
@@ -89,24 +93,24 @@ def test_list_marks_a_source_that_is_off_and_handles_no_watches(tg: FakeTelegram
     assert "No Watches" in texts(tg)[0]
 
 
-def test_pressing_a_watch_button_shows_it_as_yaml_and_answers_the_query(
+def test_edit_as_yaml_shows_the_watch_as_yaml_and_answers_the_query(
     tg: FakeTelegram, db: Path
 ):
     token = watch_token("tech")
     with Running([], tg, db):
-        tg.press(ADMIN, encode_callback("show", "mydealz", token), query_id="q42")
+        tg.press(ADMIN, encode_callback("edityaml", "mydealz", token), query_id="q42")
         wait_until(lambda: bool(by_method(tg, "answerCallbackQuery")) and bool(texts(tg)))
     [answer] = by_method(tg, "answerCallbackQuery")
     assert answer.json == {"callback_query_id": "q42"}
     [msg] = by_method(tg, "sendMessage")
     assert msg.json is not None and msg.json["parse_mode"] == "HTML"
-    body = msg.json["text"].removeprefix("<pre>").removesuffix("</pre>")
+    body = msg.json["text"].split("<pre>")[1].split("</pre>")[0]
     assert yaml.safe_load(body) == MD["watches"][0]  # one entry of the config's list
 
 
 def test_a_button_of_a_vanished_watch_is_answered_not_crashed(tg: FakeTelegram, db: Path):
     with Running([], tg, db):
-        tg.press(ADMIN, encode_callback("show", "mydealz", watch_token("gone")))
+        tg.press(ADMIN, encode_callback("edityaml", "mydealz", watch_token("gone")))
         tg.press(ADMIN, "bogus")
         wait_until(lambda: len(by_method(tg, "answerCallbackQuery")) == 2)
         wait_until(lambda: len(texts(tg)) == 2)
@@ -119,7 +123,7 @@ def test_commands_from_other_chats_are_ignored_silently(
     caplog.set_level("DEBUG", logger="watcher.listener")
     with Running([], tg, db):
         tg.message(OTHER, "/list")
-        tg.press(OTHER, encode_callback("show", "mydealz", watch_token("tech")))
+        tg.press(OTHER, encode_callback("edityaml", "mydealz", watch_token("tech")))
         tg.message(ADMIN, "/help")  # processed after the two above
         wait_until(lambda: bool(texts(tg)))
     # a stranger is answered once with the neutral reply (it asked for access), not its command
@@ -217,11 +221,11 @@ def test_one_warning_in_the_admin_chat_when_yaml_sections_were_ignored(tg: FakeT
 
 def test_callback_data_stays_within_telegrams_limit_for_any_watch_name():
     name = "ä" * 200 + " 🚲 very long name"
-    data = encode_callback("show", "kleinanzeigen", watch_token(name))
+    data = menu_button("wc", "kleinanzeigen", watch_token(name))
     assert len(data.encode()) <= MAX_CALLBACK_DATA
     assert watch_token(name) == watch_token(name) != watch_token("other")
     with pytest.raises(ValueError, match="64"):
-        encode_callback("show", "x" * 64)
+        encode_callback("m", "x" * 64)
 
 
 # ---- /export ---------------------------------------------------------------------------------

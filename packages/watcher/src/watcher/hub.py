@@ -13,7 +13,7 @@ import dataclasses
 import logging
 import queue
 import threading
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any
 from contextlib import contextmanager
 
@@ -88,6 +88,16 @@ class TelegramHub:
         with self._exclusive():
             return self._poster.edit_message_text(
                 chat_id, message_id, text, reply_markup=reply_markup)
+
+    def set_my_commands(
+        self, chat_id: int | str, commands: Sequence[tuple[str, str]]
+    ) -> None:
+        with self._exclusive():
+            self._poster.set_my_commands(chat_id, commands)
+
+    def delete_my_commands(self, chat_id: int | str) -> None:
+        with self._exclusive():
+            self._poster.delete_my_commands(chat_id)
 
     def leave_chat(self, chat_id: int | str) -> None:
         with self._exclusive():

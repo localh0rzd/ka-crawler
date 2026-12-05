@@ -245,8 +245,8 @@ def test_list_has_a_switch_button_per_source(tg: FakeTelegram, db: Path):
     with Running([], tg, db, source_builder=Sources()):
         tg.message(ADMIN, "/list")
         wait_until(lambda: bool(by_method(tg, "sendMessage")))
-    assert buttons(by_method(tg, "sendMessage")[0])[-1] == (
-        "Switch off", encode_callback("source", "mydealz", "off"))
+    assert ("Switch off mydealz", encode_callback("source", "mydealz", "off")) in buttons(
+        by_method(tg, "sendMessage")[0])
 
 
 def test_the_switch_button_turns_a_source_off_and_on(tg: FakeTelegram, db: Path):

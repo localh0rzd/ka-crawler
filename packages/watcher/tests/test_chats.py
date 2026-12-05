@@ -153,7 +153,7 @@ def test_private_chats_are_not_reported(tg: FakeTelegram, db: Path):
     with Running([], tg, db):
         tg.my_chat_member(321, "kicked", old_status="member")  # a user blocked the bot
         settle(tg)
-    assert not tg.tg and known(db, 321) is None
+    assert not [r for r in tg.tg if r.method != "setMyCommands"] and known(db, 321) is None
 
 
 def test_a_chat_added_before_the_first_claim_is_stored_and_reported_after_it(

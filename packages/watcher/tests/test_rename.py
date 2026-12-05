@@ -63,7 +63,7 @@ def test_rename_moves_every_table_keeps_the_place_and_posts_nothing(tg: FakeTele
     assert state_rows(db, "gadgets") == before  # (heart_users and forwards follow message ids)
     assert sections(db)["mydealz"]["watches"][0]["match"] == {"any": ["sony"]}
     assert [r for r in tg.sent if r.method != "sendMessage"
-            and r.method != "getUpdates" and r.method != "answerCallbackQuery"] == []
+            and r.method not in ("getUpdates", "answerCallbackQuery", "setMyCommands")] == []
 
 
 def test_a_quoted_name_with_spaces_works_and_a_source_word_disambiguates(

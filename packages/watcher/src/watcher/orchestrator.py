@@ -26,14 +26,14 @@ from .adminchat import Dispatcher
 from .chatreport import ChatReporter, make_inspector, make_lookup
 from .commands import build_dispatcher
 from .hub import TelegramHub
-from .listener import AdminListener
+from .listener import AdminListener, register_commands
 from .setupcode import SetupCodes
 from .source import (
     Change, Forget, Reseed, Rename, Source, SourceBuilder, SourceContext, SourceSession,
 )
 from .state import StateError, forget_watch_state, rename_watch_state, reseed_watch_state
 from .sources import SOURCES
-from .watchstore import WatchStore
+from .watchstore import WatchStore, numeric_chat_id
 
 log = logging.getLogger(__name__)
 
@@ -153,6 +153,9 @@ class Orchestrator:
             self._hub = hub
             self._send_start_warning()
             self._log_setup_code(hub)
+            admin = numeric_chat_id(self._admin)
+            if admin is not None:
+                register_commands(hub, self._dispatcher, admin)
             listener = AdminListener(
                 hub, self._db_path, self._admin, self._dispatcher, self._stop, self._wait,
                 poll_timeout=self._listen_poll, gap=self._listen_gap,

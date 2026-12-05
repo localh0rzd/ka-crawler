@@ -225,11 +225,9 @@ def test_the_telegram_check_does_not_hold_the_hub_lock(tg: FakeTelegram, db: Pat
 
 
 # ---- /edit -----------------------------------------------------------------------------------
-def test_edit_without_yaml_shows_the_current_watch_to_copy(tg: FakeTelegram, db: Path):
+def test_edit_without_yaml_opens_the_watch_card(tg: FakeTelegram, db: Path):
     [reply] = ask(tg, db, "/edit tech")
-    body = reply.split("<pre>")[1].split("</pre>")[0]
-    assert yaml.safe_load(html.unescape(body)) == MD["watches"][0]
-    assert "/edit tech" in reply
+    assert reply.startswith("mydealz Watch 'tech'") and "Match any: sony" in reply
 
 
 def test_edit_applies_a_filter_change_without_reseeding(tg: FakeTelegram, db: Path):
@@ -337,7 +335,7 @@ def test_a_name_in_both_sources_needs_the_source_word(tg: FakeTelegram, db: Path
     assert "several Sources" in reply and "/edit <source> rad" in reply
     tg.sent.clear()
     shown = ask(tg, db, "/edit mydealz rad")[-1]
-    assert "<pre>" in shown and "name: rad" in shown
+    assert shown.startswith("mydealz Watch 'rad'")
 
 
 def test_the_database_is_unchanged_when_the_listener_is_asked_twice_the_same(

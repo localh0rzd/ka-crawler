@@ -100,7 +100,8 @@ def admin_texts(world: Any) -> list[str]:
 
 
 def posts(world: Any) -> list[Any]:
-    return [r for r in world.sent if r.method != "sendMessage" or str(r.chat_id) != str(ADMIN)]
+    return [r for r in world.sent if r.method != "setMyCommands"
+            and (r.method != "sendMessage" or str(r.chat_id) != str(ADMIN))]
 
 
 def stored(db: Path) -> Any:

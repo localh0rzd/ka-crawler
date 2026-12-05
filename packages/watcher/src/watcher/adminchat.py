@@ -99,6 +99,14 @@ class AdminContext:
             reply_markup=keyboard(buttons) if buttons else None,
         )
 
+    def show(self, text: str, buttons: Sequence[Sequence[Button]] = ()) -> None:
+        """Show a Menu screen: edit the message of the pressed button in place (a new message
+        when there is none, or it is gone)."""
+        if self.message_id is not None and self.hub.edit_message_text(
+                self.chat_id, self.message_id, text, reply_markup=keyboard(buttons)):
+            return
+        self.say(text, buttons=buttons)
+
     def send_file(self, filename: str, content: bytes, caption: str | None = None) -> None:
         self.hub.send_document(self.chat_id, filename, content, caption)
 
@@ -118,6 +126,7 @@ class Dispatcher:
     def __init__(self) -> None:
         self._commands: dict[str, tuple[CommandHandler, str]] = {}
         self._callbacks: dict[str, CallbackHandler] = {}
+        self.command_order: list[str] = []  # the commands Telegram's command menu lists
 
     def command(
         self, name: str, help_text: str
@@ -132,6 +141,12 @@ class Dispatcher:
             self._callbacks[verb] = handler
             return handler
         return register
+
+    def telegram_commands(self) -> list[tuple[str, str]]:
+        """(name, description) of the commands in `command_order` that have a help text: what
+        Telegram's command menu shows in the Admin chat."""
+        return [(name, self._commands[name][1][:256]) for name in self.command_order
+                if name in self._commands and self._commands[name][1]]
 
     def help_lines(self) -> list[str]:
         return [f"/{name}: {text}" for name, (_, text) in self._commands.items() if text]

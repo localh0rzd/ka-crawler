@@ -31,6 +31,19 @@ NEUTRAL_REPLY = ("If you run this bot, the setup code is in its log. "
                  "Send /claim <code> here.")
 
 
+def register_commands(
+    hub: TelegramHub, dispatcher: Dispatcher, chat_id: int, old: int | str | None = None
+) -> None:
+    """Telegram's command menu: the Admin chat sees the admin commands, no other chat does.
+    `old`, the Admin chat it moved from, loses its list. Best effort."""
+    try:
+        hub.set_my_commands(chat_id, dispatcher.telegram_commands())
+        if old is not None and old != chat_id:
+            hub.delete_my_commands(old)
+    except TelegramError as exc:
+        log.warning("could not register the command list with Telegram: %s", exc)
+
+
 class AdminListener:
     """`admin_chat_id` None (or a `@name`, which updates cannot be matched against): only
     hearts are read and `/claim` is listened for; every other message is ignored. Updates are
@@ -179,6 +192,7 @@ class AdminListener:
         self._admin = self._admin_target = chat_id
         log.warning("chat %s (%s) is now the Admin chat", chat_id, name)
         self._control.chats_changed()
+        register_commands(self._hub, self._dispatcher, chat_id, old)
         if old is not None and old != chat_id:  # best effort: the move stands either way
             self._try(lambda: self._hub.send_message(old, f"The Admin chat moved to {name}."))
         welcome = ("This chat is now the Admin chat: warnings arrive here and Watches are "

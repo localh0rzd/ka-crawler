@@ -32,9 +32,57 @@ Builder = Callable[
 
 
 @dataclass(frozen=True)
+class CardField:
+    """One line of a Watch card: `label` shows the value found at `path` in the raw Watch
+    (nested keys, e.g. `("match", "price", "min")`). `default` is what an unset field means
+    (shown as `<default> (default)`); None means unset reads as "—"."""
+
+    label: str
+    path: tuple[str, ...]
+    default: str | None = None
+    unit: str = ""  # appended to a set value, e.g. " km"
+
+
+_MATCH_FIELDS = (
+    CardField("Match all", ("match", "all")),
+    CardField("Match any", ("match", "any")),
+    CardField("Match none", ("match", "none")),
+    CardField("Regex", ("match", "regex")),
+    CardField("Price min", ("match", "price", "min"), unit=" €"),
+    CardField("Price max", ("match", "price", "max"), unit=" €"),
+)
+
+_KLEINANZEIGEN_FIELDS = (
+    CardField("Term", ("term",)),
+    CardField("Location", ("location",)),
+    CardField("Radius", ("radius_km",), unit=" km"),
+    CardField("Categories include", ("categories", "include")),
+    CardField("Categories exclude", ("categories", "exclude")),
+    *_MATCH_FIELDS,
+    CardField("Private only", ("private_only",), default="no"),
+    CardField("Backfill", ("backfill",), default="no"),
+)
+
+_MYDEALZ_FIELDS = (
+    CardField("Types", ("types",), default="deal, voucher"),
+    CardField("Min temperature", ("min_temperature",), unit=" °"),
+    *_MATCH_FIELDS,
+    CardField("Groups include", ("groups", "include")),
+    CardField("Groups exclude", ("groups", "exclude")),
+    CardField("Merchants include", ("merchants", "include")),
+    CardField("Merchants exclude", ("merchants", "exclude")),
+    CardField("Free only", ("free_only",), default="no"),
+    CardField("Exclude local", ("exclude_local",), default="no"),
+    CardField("Backfill", ("backfill",), default="no"),
+)
+
+
+@dataclass(frozen=True)
 class SourceSpec:
     name: str
     title: str  # what the Admin chat calls it
+    tag: str  # its short label on Menu buttons (`KA · Rennrad`)
+    card_fields: tuple[CardField, ...]  # the lines of a Watch card, in order
     watch_key: str  # the key of the Source's section that holds its Watches
     # the keys of a Watch that decide what the Source reads from the site: a change re-seeds
     # the Watch
@@ -132,7 +180,8 @@ def _reseed_mydealz(db_path: Path, name: str) -> None:
 # in this order the Sources are built and the Admin chat lists them
 SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
     SourceSpec(
-        name="kleinanzeigen", title="Kleinanzeigen", watch_key="searches",
+        name="kleinanzeigen", title="Kleinanzeigen", tag="KA",
+        card_fields=_KLEINANZEIGEN_FIELDS, watch_key="searches",
         fetch_keys=("term", "location", "location_id", "radius_km", "categories"),
         parse=_parse_kleinanzeigen, build=_build_kleinanzeigen,
         forget=_forget_kleinanzeigen, rename=_rename_kleinanzeigen,
@@ -140,7 +189,8 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
     ),
     SourceSpec(
         # mydealz reads the same pages for every Watch, so no fetch keys
-        name="mydealz", title="mydealz", watch_key="watches", fetch_keys=(),
+        name="mydealz", title="mydealz", tag="md",
+        card_fields=_MYDEALZ_FIELDS, watch_key="watches", fetch_keys=(),
         parse=_parse_mydealz, build=_build_mydealz,
         forget=_forget_mydealz, rename=_rename_mydealz, reseed=_reseed_mydealz,
     ),

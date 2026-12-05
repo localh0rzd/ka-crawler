@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -385,6 +385,22 @@ class Poster:
                 return False
             raise
         return True
+
+    def set_my_commands(
+        self, chat_id: int | str, commands: Sequence[tuple[str, str]]
+    ) -> None:
+        """The command list `commands` ((name, description) pairs, in order) that only this chat
+        sees in Telegram's command menu (`BotCommandScopeChat`)."""
+        self._call("setMyCommands", paced=False, payload={
+            "commands": [{"command": name, "description": text} for name, text in commands],
+            "scope": {"type": "chat", "chat_id": chat_id},
+        })
+
+    def delete_my_commands(self, chat_id: int | str) -> None:
+        """Remove the command list of `set_my_commands` for this chat."""
+        self._call("deleteMyCommands", paced=False, payload={
+            "scope": {"type": "chat", "chat_id": chat_id},
+        })
 
     def leave_chat(self, chat_id: int | str) -> None:
         """The bot leaves a group or channel."""

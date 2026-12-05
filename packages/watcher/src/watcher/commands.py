@@ -26,9 +26,12 @@ from .adminchat import (
 )
 from .chatreport import chat_label, list_chats, resolve_username
 from .chatreport import register_callbacks as register_chat_callbacks
+from .menu import WATCHES
+from .menu import register as register_menu
 from .importplan import ImportPlan, parse_import, plan_import
-from .source import Change, Forget, PostCurrent, Rename, Reseed
+from .source import Change, Forget, Rename, Reseed
 from .sources import SOURCES, source_title
+from .watchops import post_current, set_paused
 from .watchstore import SourceImport
 
 EXPORT_FILENAME = "watcher-config.yaml"
@@ -37,11 +40,18 @@ EXPORT_FILENAME = "watcher-config.yaml"
 def build_dispatcher() -> Dispatcher:
     d = Dispatcher()
 
+    d.command_order = ["menu", "list", "add", "edit", "chats", "addchat", "settings", "import",
+                       "export", "cancel", "help"]
+
     @d.command("help", "this list")
     def _help(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
         ctx.say("\n".join(d.help_lines()))
 
-    d.command("start", "")(_help)  # what Telegram sends when a chat with the bot is opened
+    menu = register_menu(d)  # /menu and /start (what Telegram sends when a chat is opened)
+
+    @d.command("cancel", "cancel what is waiting for your answer")
+    def _cancel(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
+        ctx.say("Nothing is waiting for an answer.")
 
     @d.command("addchat", "how to add the bot to a channel or group")
     def _addchat(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
@@ -65,48 +75,15 @@ def build_dispatcher() -> Dispatcher:
     def _chats(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
         list_chats(ctx)
 
-    @d.command("list", "the Watches of every Source, with a button to show each")
+    @d.command("list", "the Watches of every Source, a button each: opens their card")
     def _list(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
-        sections = ctx.store.all_sections()
-        enabled = ctx.store.enabled_sections()
-        shown = False
-        for source, section in sections.items():
-            watches = section[SOURCES[source].watch_key]
-            names = [w["name"] for w in watches]
-            chats = {w["name"]: chat_label(ctx.store, w["chat_id"])
-                     for w in watches if w.get("chat_id") is not None}
-            paused = ctx.store.paused_names(source)
-            title = source_title(source)
-            on = source in enabled
-            switch = ("Switch off", "off") if on else ("Switch on", "on")
-            rows = [[(f"{name}{f': {chats[name]}' if name in chats else ''}"
-                      f"{' (paused)' if name in paused else ''}",
-                      encode_callback("show", source, watch_token(name)))] for name in names]
-            rows.append([(switch[0], encode_callback("source", source, switch[1]))])
-            summary = (f"{len(names)} Watch{'es' if len(names) != 1 else ''}"
-                       f"{f', {len(paused)} paused' if paused else ''}"
-                       if names else "no Watches")
-            ctx.say(f"{title}{'' if on else ' (off)'}: {summary}", buttons=rows)
-            shown = True
-        if not shown:
-            ctx.say("No Watches yet.")
+        menu.open(ctx, WATCHES, "0")
 
-    @d.callback("show")
-    def _show(ctx: AdminContext, args: Sequence[str]) -> None:
+    @d.callback("edityaml")
+    def _edit_as_yaml(ctx: AdminContext, args: Sequence[str]) -> None:
         found = _button_watch(ctx, args)
-        if found is None:
-            return
-        source, watch = found
-        token = args[1]
-        paused = watch["name"] in ctx.store.paused_names(source)
-        toggle = (("Resume", "resume") if paused else ("Pause", "pause"))
-        chat = (f"\nChat: {html.escape(chat_label(ctx.store, watch['chat_id']))}"
-                if watch.get("chat_id") is not None else "")
-        ctx.say(f"{'Paused. ' if paused else ''}<pre>{html.escape(watch_yaml(watch))}</pre>{chat}",
-                html_text=True,
-                buttons=[[(toggle[0], encode_callback(toggle[1], source, token)),
-                          ("Remove", encode_callback("remove", source, token))],
-                         [("Change chat", encode_callback("chgchat", source, token))]])
+        if found is not None:
+            _show_yaml(ctx, *found)
 
     @d.callback("chgchat")
     def _change_chat(ctx: AdminContext, args: Sequence[str]) -> None:
@@ -300,21 +277,20 @@ def build_dispatcher() -> Dispatcher:
                 + _result(lines),
                 buttons=[] if watch.get("backfill") else [_post_button(source, name)])
 
-    @d.command("edit", "change a Watch: /edit <name>, then send the changed YAML")
+    @d.command("edit", "change a Watch: /edit <name> opens it; with YAML underneath it saves")
     def _edit(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
         head, _, block = args.partition("\n")
+        if not head.strip() and not block.strip() and "document" not in message:
+            menu.open(ctx, WATCHES, "0")
+            return
         found = _find_by_name(ctx, head.strip())
         if isinstance(found, str):
             ctx.say(found)
             return
         source, old = found
         name = old["name"]
-        title = source_title(source)
         if not block.strip() and "document" not in message:
-            ctx.say(f"{title} Watch '{name}', as it is now:\n<pre>{html.escape(watch_yaml(old))}"
-                    f"</pre>\nTo change it, send /edit {name} with the complete new YAML "
-                    "underneath (or attached as a .yaml file). The name cannot be changed; "
-                    "/rename does that.", html_text=True)
+            menu.open_card(ctx, source, name)
             return
         new = _read_watch(ctx, block, message, "Not changed")
         if new is None or not resolve_username(ctx, new, "Not changed"):
@@ -397,16 +373,7 @@ def build_dispatcher() -> Dispatcher:
         found = _button_watch(ctx, args)
         if found is None:
             return
-        source, watch = found
-        if watch["name"] in ctx.store.paused_names(source):
-            ctx.say(f"'{watch['name']}' is paused; resume it first.")
-        elif not ctx.control.is_running(source):
-            ctx.say(f"{source_title(source)} is not running; switch it on in "
-                    "/list and press the button again.")
-        else:
-            ctx.control.changed(source, PostCurrent(watch["name"]))  # pressing twice is one
-            ctx.say(f"'{watch['name']}' posts the matches that are online now and have no Post "
-                    "yet at its next cycle.")
+        ctx.say(post_current(ctx, *found))
 
     # ---- /import -------------------------------------------------------------------------------
     pending: list[_PendingImport] = []  # at most one: a new /import replaces the last one
@@ -533,25 +500,8 @@ def _validate_import(ctx: AdminContext, plan: ImportPlan) -> bool:
 
 def _set_paused(ctx: AdminContext, args: Sequence[str], paused: bool) -> None:
     found = _button_watch(ctx, args)
-    if found is None:
-        return
-    source, watch = found
-    name = watch["name"]
-    if (name in ctx.store.paused_names(source)) == paused:
-        ctx.say(f"'{name}' is already {'paused' if paused else 'running'}.")
-        return
-    ctx.store.set_paused(source, name, paused)
-    ctx.control.changed(source)
-    title = source_title(source)
-    if paused:
-        ctx.say(f"Paused '{name}': it is not polled and its Hearted Posts are not re-checked "
-                "(hearts on them are still recorded). Its state is kept; Resume in /list continues "
-                "where it stopped.")
-    elif not ctx.store.is_enabled(source):
-        ctx.say(f"Resumed '{name}'. {title} is switched off; switch it on in /list.")
-    else:
-        ctx.say(f"Resumed '{name}'. It continues without seeding again: what appeared while it "
-                "was paused is judged like any new item.")
+    if found is not None:
+        ctx.say(set_paused(ctx, found[0], found[1]["name"], paused))
 
 
 def _button_watch(
@@ -592,6 +542,14 @@ def _find_by_name(ctx: AdminContext, text: str) -> tuple[str, Mapping[str, Any]]
         if hits:
             return hits[0]
     return f"There is no Watch '{text}'. /list shows the Watches."
+
+
+def _show_yaml(ctx: AdminContext, source: str, watch: Mapping[str, Any]) -> None:
+    name = watch["name"]
+    ctx.say(f"{source_title(source)} Watch '{name}', as it is now:\n"
+            f"<pre>{html.escape(watch_yaml(watch))}</pre>\nTo change it, send /edit {name} with "
+            "the complete new YAML underneath (or attached as a .yaml file). The name cannot be "
+            "changed here; /rename does that.", html_text=True)
 
 
 def _read_text(

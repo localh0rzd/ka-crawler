@@ -11,6 +11,7 @@ import yaml
 from tgpost.testing import FakeTelegram
 
 from watcher.adminchat import encode_callback, watch_token
+from watcher.menu import menu_button
 from watcher.testing import FakeSource, wait_until
 from watcher.watchstore import WatchStore
 
@@ -51,7 +52,7 @@ def change_button(source: str, name: str) -> str:
 
 
 def show(tg: FakeTelegram, name: str = "tech") -> None:
-    tg.press(ADMIN, encode_callback("show", "mydealz", watch_token(name)))
+    tg.press(ADMIN, menu_button("wc", "mydealz", watch_token(name)))
 
 
 # ---- [Change chat] ------------------------------------------------------------------------------
@@ -59,8 +60,8 @@ def test_a_shown_watch_has_a_change_chat_button(tg: FakeTelegram, db: Path):
     with_watches(db, tech=None)
     with Running([], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
         show(tg)
-        wait_until(lambda: bool(texts(tg)))
-    [shown] = by_method(tg, "sendMessage")
+        wait_until(lambda: bool(edits(tg)))
+    [shown] = edits(tg)
     assert ("Change chat", change_button("mydealz", "tech")) in buttons(shown)
 
 
@@ -141,22 +142,16 @@ def test_choosing_the_chat_the_watch_already_has_changes_nothing(tg: FakeTelegra
 
 
 # ---- titles -------------------------------------------------------------------------------------
-def test_list_and_the_shown_watch_show_chat_titles_and_fall_back_to_the_id(
+def test_the_card_shows_chat_titles_and_falls_back_to_the_id(
     tg: FakeTelegram, db: Path
 ):
     with_watches(db, tech=CH, tv=-555, plain=None)
     with Running([], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
         known_chats(tg)
-        tg.message(ADMIN, "/list")
-        wait_until(lambda: len(texts(tg)) == 3)
         show(tg)
         show(tg, "tv")
-        wait_until(lambda: len(texts(tg)) == 5)
-    listed = by_method(tg, "sendMessage")[2]
-    labels = [label for label, _ in buttons(listed)]
-    assert "tech: News" in labels and "tv: -555" in labels and "plain" in labels
-    shown_tech, shown_tv = by_method(tg, "sendMessage")[3:]
-    assert "chat_id: -1001000000001" in shown_tech.text  # the YAML stays numeric
+        wait_until(lambda: len(edits(tg)) == 2)
+    shown_tech, shown_tv = edits(tg)
     assert "Chat: News" in shown_tech.text and "Chat: -555" in shown_tv.text
 
 

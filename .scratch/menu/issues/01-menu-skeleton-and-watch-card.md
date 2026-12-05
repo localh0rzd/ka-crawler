@@ -4,9 +4,9 @@
 
 **Blocked by:** none
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tests: Home → Watches → card → More → Back round trip edits one message; flat list shows both Sources with tags and pages past 20; card shows every field incl. unset/default; stale token after remove/rename; `/edit` without and with name; `/list` alias; `setMyCommands` called with the Admin chat scope and in the spec's order, and moved on claim
-- [ ] Existing `/edit <name>` + YAML, `/list` button tests still pass
-- [ ] README: `/menu`, the Watch card
-- [ ] No deprecated libraries or APIs
+- [x] Tests: Home → Watches → card → More → Back round trip edits one message; flat list shows both Sources with tags and pages past 20; card shows every field incl. unset/default; stale token after remove/rename; `/edit` without and with name; `/list` alias; `setMyCommands` called with the Admin chat scope and in the spec's order, and moved on claim
+- [x] Existing `/edit <name>` + YAML, `/list` button tests still pass
+- [x] README: `/menu`, the Watch card
+- [x] No deprecated libraries or APIs

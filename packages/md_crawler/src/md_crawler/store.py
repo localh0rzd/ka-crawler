@@ -74,6 +74,10 @@ class Store:
                 notice_price TEXT,
                 gone_told INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS md_links (
+                target TEXT PRIMARY KEY,
+                final TEXT NOT NULL
+            );
             """
         )
         self._db.commit()
@@ -194,6 +198,19 @@ class Store:
             log.info("mydealz: forgot %d Threads not seen since %s", len(ids), cutoff)
             truncate_wal(self._db)  # the deletes made the WAL big; pages are reused by new rows
         return len(ids)
+
+    def resolved_link(self, target: str) -> str | None:
+        """Where the description link `target` finally led when it was resolved, or None."""
+        row = self._db.execute("SELECT final FROM md_links WHERE target = ?", (target,)).fetchone()
+        return None if row is None else str(row[0])
+
+    def save_link(self, target: str, final: str) -> None:
+        """Remember where `target` leads: it is never requested again (the final URL often has a
+        per-request affiliate parameter, and a re-resolved link would look like a changed
+        description)."""
+        self._db.execute("INSERT OR REPLACE INTO md_links (target, final) VALUES (?, ?)",
+                         (target, final))
+        self._db.commit()
 
     def thread_count(self) -> int:
         return int(self._db.execute("SELECT COUNT(*) FROM md_threads").fetchone()[0])

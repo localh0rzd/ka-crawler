@@ -276,7 +276,7 @@ def _run_cycle(
     }
     backfilling = {w.name for w in config.watches
                    if w.backfill and w.name not in quiet and not store.is_seeded(w.name)}
-    pages = _ThreadPages(client, report, state, warner, failures_before, blocked)
+    pages = _ThreadPages(client, report, state, warner, failures_before, store, blocked)
     # "Post current matches": these Watches judge every Thread online that has no Post yet,
     # whatever they decided before, and never record silently
     forced = set(passes.watches)
@@ -400,15 +400,38 @@ def _warn_unknown_groups(config: Config, store: Store) -> None:
                         watch_name, name, store.thread_count())
 
 
+def _resolve_links(
+    text: str, links: Sequence[str], store: Store, client: MdClient, *, request: bool = True,
+) -> str:
+    """`text` with each link target of `links` replaced by where it finally leads: the stored
+    resolution, else (when `request` is true) one request to find it out, which is then stored.
+    A target that cannot be resolved (a failed request, a block, `request` false) stays as it is,
+    a working link, and is not stored, so it is tried again later. A failure never counts as the
+    site blocking us; a block of a Thread page is its own check."""
+    for target in sorted(links, key=len, reverse=True):  # a target may be the start of another
+        final = store.resolved_link(target)
+        if final is None and request:
+            try:
+                final = client.resolve_link(target)
+            except FetchError as exc:
+                log.warning("could not resolve the description link %s: %s", target, exc)
+                continue
+            store.save_link(target, final)
+        if final is not None:
+            text = text.replace(target, final)
+    return text
+
+
 class _ThreadPages:
     """The descriptions of this cycle: one Thread page request per Thread however many Watches
-    ask, none once a block was seen."""
+    ask, none once a block was seen (links in a description are resolved only before that)."""
 
     def __init__(
         self, client: MdClient, report: CycleReport, state: MdState, warner: AdminWarner,
-        failures_before: int, blocked: bool = False,
+        failures_before: int, store: Store, blocked: bool = False,
     ) -> None:
         self._client, self._report, self._state, self._warner = client, report, state, warner
+        self._store = store
         self._failures_before = failures_before
         self._cache: dict[str, str | None] = {}
         self._blocked = blocked  # a list page was blocked already: no further requests
@@ -433,7 +456,7 @@ class _ThreadPages:
         check = classify_thread_page(page.status, page.text)
         match check.verdict:
             case Verdict.OK:
-                return check.description
+                return _resolve_links(check.description, check.links, self._store, self._client)
             case Verdict.BLOCKED:
                 self._blocked = True
                 self._state.failures = self._failures_before + 1  # not a fresh start
@@ -614,8 +637,9 @@ def run_recheck(
                           copies=copies, hearted_chat=chat)
             continue
         if check.verdict is Verdict.OK and check.thread is not None:
+            description = _resolve_links(check.description, check.links, store, client)
             _recheck_update(_chats_of(config, store, posts), store, poster,
-                            posts, check.thread, check.description, expired_since, report, now(),
+                            posts, check.thread, description, expired_since, report, now(),
                             watches={w.name: w for w in config.watches},
                             copies=copies, hearted_chat=chat)
             continue

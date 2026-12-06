@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from .models import Thread
-from .parser import ParseError, parse_description, parse_thread_page, parse_threads
+from .parser import ParseError, parse_description_links, parse_thread_page, parse_threads
 
 BLOCK_STATUSES = frozenset({403, 429})
 GONE_STATUS = 410
@@ -39,6 +39,7 @@ class PageCheck:
     threads: tuple[Thread, ...] = ()
     reason: str = ""
     description: str = ""  # of a Thread page
+    links: tuple[str, ...] = ()  # link targets standing in `description` for ellipsized link texts
     thread: Thread | None = None  # the fresh Thread of a Thread page
 
 
@@ -74,12 +75,12 @@ def classify_thread_page(status: int, html: str) -> PageCheck:
         return PageCheck(Verdict.BLOCKED, reason=f"HTTP {status}")
     if status == 200:
         try:
-            description = parse_description(html)
+            description, links = parse_description_links(html)
             try:
                 thread: Thread | None = parse_thread_page(html)[0]
             except ParseError:  # a page with a description but no readable Thread
                 thread = None
-            return PageCheck(Verdict.OK, description=description, thread=thread)
+            return PageCheck(Verdict.OK, description=description, links=links, thread=thread)
         except ParseError as exc:
             reason = f"Thread page without description ({exc})"
     else:

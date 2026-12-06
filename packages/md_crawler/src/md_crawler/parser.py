@@ -10,10 +10,11 @@ import json
 import logging
 import re
 from typing import Any
+from urllib.parse import urljoin
 
 from selectolax.lexbor import LexborHTMLParser
 
-from .models import ImageRef, Thread, thread_page_url
+from .models import BASE_URL, ImageRef, Thread, thread_page_url
 
 log = logging.getLogger(__name__)
 
@@ -22,6 +23,8 @@ PARAGRAPH_TAGS = "p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote"  # blank line a
 LINE_TAGS = "li, div, tr"  # line break after
 THREAD_COMPONENT = "ThreadMainListItemNormalizer"
 IMAGE_SIZE = "1024x1024"
+ELLIPSIS = "\u2026"
+LINK_DATA = ("data-c-link", "data-cloak-link")  # buttons that carry their target as JSON
 
 
 class ParseError(Exception):
@@ -123,11 +126,42 @@ def image_url(thread: Thread) -> str | None:
     return f"https://static.mydealz.de/{img.path}/{img.name}/re/{IMAGE_SIZE}/qt/60/{img.name}.jpg"
 
 
-def html_to_text(fragment: str) -> str:
-    """Plain text of a description's HTML: `<br>` and block elements (paragraphs, list items,
-    ...) become line breaks, other tags are dropped, entities are unescaped, runs of blank
-    lines shrink to one and every line is trimmed."""
+def _link_target(node: Any) -> str | None:
+    """Where a link of a description leads: an anchor's `href` (relative ones against the site),
+    or for a button (`data-c-link` / `data-cloak-link`, `{"path": " visit threaddesc 1 2"}`) the
+    site URL its path words make (`/visit/threaddesc/1/2`). None when it has no target."""
+    href = node.attributes.get("href")
+    if href:
+        url = urljoin(BASE_URL + "/", href.strip())
+        return url if url.startswith(("http://", "https://")) else None
+    for name in LINK_DATA:
+        raw = node.attributes.get(name)
+        if not raw:
+            continue
+        try:
+            path = _mapping(json.loads(raw)).get("path")
+        except ValueError:
+            return None
+        words = str(path or "").split()
+        return f"{BASE_URL}/{'/'.join(words)}" if words else None
+    return None
+
+
+def html_to_text_links(fragment: str) -> tuple[str, tuple[str, ...]]:
+    """Plain text of a description's HTML, and the link targets in it that stand for an
+    ellipsized text. `<br>` and block elements (paragraphs, list items, ...) become line breaks,
+    other tags are dropped, entities are unescaped, runs of blank lines shrink to one and every
+    line is trimmed. A link whose text is ellipsized (contains `…`, e.g. `store.steampowered.com/app…00/`)
+    is replaced by its target URL, which is also returned (once, in order of appearance): where it
+    finally leads is for the caller to find out (no HTTP here). Other links keep their text."""
     tree = LexborHTMLParser(f"<body>{fragment}</body>")
+    links: list[str] = []
+    for link in tree.css("a, button"):
+        target = _link_target(link)
+        if target is not None and ELLIPSIS in link.text():
+            link.replace_with(target)
+            if target not in links:
+                links.append(target)
     for br in tree.css("br"):
         br.replace_with("\n")
     for block in tree.css(PARAGRAPH_TAGS):
@@ -137,7 +171,14 @@ def html_to_text(fragment: str) -> str:
         block.insert_after("\n")
     raw = (tree.body.text(strip=False) if tree.body is not None else "").replace("\xa0", " ")
     lines = [line.strip() for line in raw.replace("\r", "").split("\n")]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return text, tuple(links)
+
+
+def html_to_text(fragment: str) -> str:
+    """Plain text of a description's HTML (see `html_to_text_links`; ellipsized links show their
+    target URL)."""
+    return html_to_text_links(fragment)[0]
 
 
 def _thread_state(html: str) -> dict[str, Any]:
@@ -157,15 +198,23 @@ def _thread_state(html: str) -> dict[str, Any]:
     return detail
 
 
-def _description(detail: dict[str, Any]) -> str:
-    return html_to_text(str(_mapping(detail["threadDetails"]).get("preparedHtmlDescription") or ""))
+def _description(detail: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
+    return html_to_text_links(
+        str(_mapping(detail["threadDetails"]).get("preparedHtmlDescription") or ""))
 
 
 def parse_description(html: str) -> str:
     """The full description of a Thread page as plain text (empty when the Thread has none).
 
     It is the HTML in `window.__INITIAL_STATE__.threadDetail.threadDetails.preparedHtmlDescription`.
+    Ellipsized links show their target URL (see `html_to_text_links`).
     Raises ParseError when the page has no such state (a layout change, a challenge page)."""
+    return _description(_thread_state(html))[0]
+
+
+def parse_description_links(html: str) -> tuple[str, tuple[str, ...]]:
+    """Like `parse_description`, with the link targets that stand in the text for an ellipsized
+    link text (to resolve to where they finally lead)."""
     return _description(_thread_state(html))
 
 
@@ -174,4 +223,4 @@ def parse_thread_page(html: str) -> tuple[Thread, str]:
     code, image) and its description, from a Thread page. Raises ParseError when the page has no
     Thread state, or one that does not read as a Thread (a deleted Thread's page has none)."""
     detail = _thread_state(html)
-    return _thread(detail), _description(detail)
+    return _thread(detail), _description(detail)[0]

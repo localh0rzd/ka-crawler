@@ -25,3 +25,6 @@ _Avoid_: category (the Kleinanzeigen term)
 **Expired**:
 A Thread its poster or moderators marked as no longer available. Expired Threads can be reactivated.
 _Avoid_: gone, deleted (a deleted Thread no longer exists at all)
+
+**Description**:
+A Thread's full text, shown as the Post's body. mydealz ellipsizes link texts (`store.steampowered.com/app…00/`); such a link shows the URL it finally leads to after all redirections instead. That resolution is stored per link and never repeated (final URLs carry per-request affiliate parameters, which would look like a changed description); when it fails, the link's own mydealz URL is shown.

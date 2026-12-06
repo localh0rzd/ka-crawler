@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 import httpx
 
+from .detect import BLOCK_STATUSES
 from .models import BASE_URL, thread_page_url
 
 log = logging.getLogger(__name__)
@@ -71,6 +72,23 @@ class MdClient:
         or another Thread page, was just before."""
         self._sleep(self._rng.uniform(*DELAY_RANGE))
         return self.get_page(thread_page_url(thread_id, slug))
+
+    def resolve_link(self, url: str) -> str:
+        """Where `url` (a `/visit/...` or `/share-deal/...` link of a description) finally leads,
+        after a polite 2-5 s pause: a GET that follows every redirection (a HEAD would not),
+        whose body is not read. The final status does not matter, the redirect chain does; but a
+        block (403/429) on the first response, from mydealz itself, is a failure. Raises
+        FetchError on a network failure or such a block."""
+        self._sleep(self._rng.uniform(*DELAY_RANGE))
+        log.info("GET %s (resolving a link)", url)
+        try:
+            with self._http.stream("GET", url, headers=HEADERS, follow_redirects=True) as resp:
+                first = resp.history[0] if resp.history else resp
+                if first.status_code in BLOCK_STATUSES:
+                    raise FetchError(f"{url}: HTTP {first.status_code}")
+                return str(resp.url)
+        except httpx.HTTPError as exc:
+            raise FetchError(f"{url}: {exc}") from exc
 
     def download(self, url: str) -> bytes:
         """Download an image (static image host, no list-page politeness needed)."""

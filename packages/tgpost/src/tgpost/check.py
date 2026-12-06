@@ -83,6 +83,9 @@ class ChatCheck:
     # What the Hearted chat needs on top of `problems`: why this chat cannot be the Hearted chat
     # (no delete right, ❤ or 💩 not an allowed reaction). Independent of `ok`.
     hearted_problems: tuple[str, ...] = ()
+    # For a group: the channel it is the discussion group of (getChat's `linked_chat_id` of a
+    # supergroup). Not `linked_id`, which for a channel is its discussion group.
+    channel_id: int | None = None
 
     @property
     def ok(self) -> bool:
@@ -101,6 +104,7 @@ class ChatCheck:
             "linked_status": self.linked_status,
             "linked_rights": [list(r) for r in self.linked_rights],
             "problems": list(self.problems), "hearted_problems": list(self.hearted_problems),
+            "channel_id": self.channel_id,
         }
 
     @staticmethod
@@ -113,6 +117,7 @@ class ChatCheck:
             tuple(str(p) for p in data["problems"]),
             tuple(str(p) for p in data["hearted_problems"]) if "hearted_problems" in data
             else STALE_HEARTED,
+            channel_id=data.get("channel_id"),  # absent in a check stored before it existed
         )
 
 
@@ -253,8 +258,9 @@ def inspect_chat(
     result = ChatCheck(
         chat_id, kind, title, status, rights,
         hearted_problems=_hearted_problems(can_delete, reactions),
+        channel_id=linked if kind in GROUP_TYPES and _is_id(linked) else None,
     )
-    if kind == "channel" and is_target and isinstance(linked, int) and not isinstance(linked, bool):
+    if kind == "channel" and is_target and _is_id(linked):
         group = _inspect_discussion(call, chat_id, linked, bot_id, can_read_all)
         result = replace(
             result, linked_id=linked, linked_title=group.title, linked_status=group.status,
@@ -262,6 +268,10 @@ def inspect_chat(
         )
         problems += group.problems
     return replace(result, problems=tuple(problems))
+
+
+def _is_id(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _hearted_problems(can_delete: bool, available: object) -> tuple[str, ...]:

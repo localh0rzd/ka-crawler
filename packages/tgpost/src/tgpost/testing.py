@@ -145,7 +145,8 @@ class FakeTelegram:
         self.chats[channel_id] = {
             "id": channel_id, "type": "channel", "linked_chat_id": discussion_id,
         }
-        self.chats[discussion_id] = {"id": discussion_id, "type": "supergroup"}
+        self.chats[discussion_id] = {  # Telegram tells a discussion group its channel too
+            "id": discussion_id, "type": "supergroup", "linked_chat_id": channel_id}
         if title is not None:
             self.chats[channel_id]["title"] = title
         if username is not None:

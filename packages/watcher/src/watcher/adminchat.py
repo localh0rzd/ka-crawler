@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
+from tgpost import ChatCheck
 
 from .hub import TelegramHub
 from .prompts import Prompt, Prompts
@@ -95,6 +96,8 @@ class AdminContext:
     hub: TelegramHub
     control: SourceControl  # tell the Orchestrator what a change to the store means
     lookup: Callable[[int | str], Mapping[str, Any]] | None = None  # getChat of an id or `@name`
+    # A fresh check of a chat (id, kind and title to use when it cannot run): see ChatReporter.check_chat
+    check: Callable[[int, str, str], ChatCheck] | None = None
     callback_id: str | None = None  # set when a button was pressed
     message_id: int | None = None  # the message that button is on (to edit it in place)
     prompts: Prompts = field(default_factory=Prompts)  # the Dispatcher's pending prompts

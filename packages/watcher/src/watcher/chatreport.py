@@ -9,7 +9,9 @@ unusable is announced to the Admin chat at once, naming the Watches; nothing is 
 
 The Hearted chat (spec decision 3) is chosen among the Known chats whose check passed and whose
 extra Hearted checks pass too (`ChatCheck.hearted_problems`: delete right, ❤ and 💩 allowed); the
-report says why a chat fails them. It is set from the Menu (Settings) or `/hearted`.
+report says why a chat fails them. It is set from the Menu (Settings) or `/hearted`. A group that
+is a channel's discussion group stands for its channel (`hearted_target`; `repair_hearted` does the
+same for a stored setting at start): the channel is the Hearted chat, descriptions go to the group.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from tgpost import ChatCheck, TelegramError, inspect_chat, make_call, read_bot
 
 from .adminchat import AdminContext, Button, Dispatcher, encode_callback, keyboard
 from .hub import TelegramHub
+from .source import SourceControl
 from .sources import SOURCES
 from .state import copy_backlog
 from .watchstore import GONE, HEARTED_CHAT_KEY, KnownChat, WatchStore, numeric_chat_id
@@ -32,6 +35,7 @@ from .watchstore import GONE, HEARTED_CHAT_KEY, KnownChat, WatchStore, numeric_c
 log = logging.getLogger(__name__)
 
 REPORTED_KINDS = frozenset({"channel", "group", "supergroup"})
+GROUP_TYPES = ("group", "supergroup")
 Inspector = Callable[[int], ChatCheck]
 Lookup = Callable[[int | str], Mapping[str, Any]]  # getChat of an id or a `@name`
 USERNAME = re.compile(r"@[A-Za-z][A-Za-z0-9_]{3,31}")
@@ -413,6 +417,11 @@ class ChatReporter:
             fresh = self._check(channel.chat_id, channel.check.kind, channel.title)
             self._update(store, admin, channel.chat_id, fresh, channel, None, changed=result)
 
+    def check_chat(self, chat_id: int, kind: str, title: str) -> ChatCheck:
+        """Check a chat now; a check that could not run is a result with a problem (`kind`
+        and `title` are what it then says about the chat)."""
+        return self._check(chat_id, kind, title)
+
     def _check(self, chat_id: int, kind: str, title: str) -> ChatCheck:
         try:
             return self._inspect(chat_id)
@@ -443,19 +452,40 @@ class ChatReporter:
             number = numeric_chat_id(ref)
             if number == admin or (number is not None and store.known_chat(number) is not None):
                 continue
-            found = resolve_chat(self._lookup, ref)
-            if isinstance(found, NotFound | WrongKind):
-                log.info("chat %s is in use but cannot be reported as a Known chat: %s", ref,
-                         found.detail if isinstance(found, NotFound) else found.kind)
-                continue
-            chat, chat_id = found.chat, found.chat_id
-            if chat_id == admin or store.known_chat(chat_id) is not None:
-                continue
-            title = str(chat.get("title") or chat.get("username") or chat_id)
-            store.save_known_chat(chat_id, self._check(chat_id, str(chat.get("type")), title))
-            known = store.known_chat(chat_id)
-            assert known is not None
-            self._publish(store, admin, known)
+            ensure_known(store, self._hub, admin, self._lookup, self.check_chat, ref)
+
+    def repair_hearted(self, store: WatchStore, admin: int, control: SourceControl) -> None:
+        """At the start: a Hearted chat that is a channel's discussion group (set before the
+        channel could be chosen, or chosen as the group) is checked afresh, as the stored check
+        predates the channel it records. If the channel can be the Hearted chat, the setting
+        moves to it, the Sources copy the Hearted items there and the Admin chat is told in
+        one message; if not, the setting stays and the Admin chat is warned why."""
+        hearted = store.hearted_chat()
+        group = store.known_chat(hearted.chat_id) if hearted is not None else None
+        if group is None or group.check.kind not in GROUP_TYPES or group.gone:
+            return
+        store.save_known_chat(
+            group.chat_id, self._check(group.chat_id, group.check.kind, group.title))
+        group = store.known_chat(group.chat_id) or group
+        if group.check.channel_id is None:
+            return
+        channel, refusal = _channel_of(store, self._hub, admin, self._lookup, self.check_chat, group)
+        if channel is None or refusal is not None:
+            self._warn(admin, f'The Hearted chat "{group.title}" is the discussion group of a '
+                       "channel, so Hearted items are copied into the group only, without a "
+                       f"caption in the channel. {refusal}")
+            return
+        store.set_chat_setting(HEARTED_CHAT_KEY, channel.chat_id)
+        store.set_remembered(channel.chat_id)
+        control.chats_changed()
+        control.copy_hearted()
+        for shown in (group, channel):
+            self._publish(store, admin, store.known_chat(shown.chat_id) or shown)
+        self._tell(admin, f'The Hearted chat was the discussion group "{group.title}"; it is now '
+                   f'its channel "{channel.title}": each Hearted item is posted there with its '
+                   "caption, its description as a comment in the group. The Hearted items are "
+                   "being copied into the channel; the copies already in the group stay as they "
+                   "are.")
 
     def _update(
         self, store: WatchStore, admin: int | None, chat_id: int, result: ChatCheck,
@@ -558,6 +588,93 @@ def hearted_refusal(known: KnownChat) -> str | None:
     if known.check.hearted_problems:
         return " ".join(known.check.hearted_problems)
     return None
+
+
+def ensure_known(
+    store: WatchStore, hub: TelegramHub, admin: int, lookup: Lookup | None,
+    check: Callable[[int, str, str], ChatCheck], ref: int | str,
+) -> KnownChat | None:
+    """The Known chat of `ref` (an id or `@name`): the stored one, else resolved with getChat,
+    checked, stored and reported in the Admin chat. None when it cannot be resolved (or is the
+    Admin chat)."""
+    number = numeric_chat_id(ref)
+    known = store.known_chat(number) if number is not None else None
+    if known is not None:
+        return known
+    found = resolve_chat(lookup, ref)
+    if isinstance(found, NotFound | WrongKind):
+        log.info("chat %s cannot be reported as a Known chat: %s", ref,
+                 found.detail if isinstance(found, NotFound) else found.kind)
+        return None
+    chat, chat_id = found.chat, found.chat_id
+    if chat_id == admin:
+        return None
+    known = store.known_chat(chat_id)
+    if known is not None:
+        return known
+    title = str(chat.get("title") or chat.get("username") or chat_id)
+    store.save_known_chat(chat_id, check(chat_id, str(chat.get("type")), title))
+    known = store.known_chat(chat_id)
+    assert known is not None
+    text, rows = render(known, is_default=store.default_chat_id() == chat_id, gone=known.gone,
+                        is_hearted=is_hearted_chat(store, chat_id))
+    send_or_edit(hub, store, admin, known, text, rows)
+    return known
+
+
+def _channel_of(
+    store: WatchStore, hub: TelegramHub, admin: int, lookup: Lookup | None,
+    check: Callable[[int, str, str], ChatCheck], group: KnownChat,
+) -> tuple[KnownChat | None, str | None]:
+    """The channel `group` is the discussion group of (a Known chat, checked now when it was
+    not) and why it cannot be the Hearted chat (None: it can)."""
+    channel_id = group.check.channel_id
+    assert channel_id is not None
+    channel = store.known_chat(channel_id)
+    if channel is not None and not channel.gone:  # its stored check may be old: look again
+        store.save_known_chat(channel_id, check(channel_id, channel.check.kind, channel.title))
+        channel = store.known_chat(channel_id)
+    else:
+        channel = ensure_known(store, hub, admin, lookup, check, channel_id)
+    if channel is None:
+        return None, (f"it is the discussion group of the channel {channel_id}, which can't be "
+                      "looked up; add the bot to the channel as an administrator.")
+    reason = hearted_refusal(channel)
+    if reason is None:
+        return channel, None
+    return channel, f'it is the discussion group of the channel "{channel.title}", which can\'t be it: {reason}'
+
+
+def hearted_target(ctx: AdminContext, known: KnownChat) -> tuple[KnownChat, str | None]:
+    """What choosing `known` as the Hearted chat means: (the chat to store, why not). A group
+    that is a channel's discussion group stands for its channel (captions go there, descriptions
+    as comments in the group), so the channel is returned and checked; the group is checked
+    afresh first, as its stored check may predate the channel it records. Anything else is
+    itself."""
+    if known.check.kind in GROUP_TYPES and not known.gone and ctx.check is not None:
+        ctx.store.save_known_chat(known.chat_id, ctx.check(known.chat_id, known.check.kind, known.title))
+        known = ctx.store.known_chat(known.chat_id) or known
+    if known.check.channel_id is None:
+        return known, hearted_refusal(known)
+    channel, refusal = _channel_of(ctx.store, ctx.hub, ctx.chat_id, ctx.lookup, _checker(ctx), known)
+    return channel or known, refusal
+
+
+def _checker(ctx: AdminContext) -> Callable[[int, str, str], ChatCheck]:
+    if ctx.check is not None:
+        return ctx.check
+    return lambda chat_id, kind, title: ChatCheck(chat_id, kind, title, problems=(
+        "the check is not available here.",))
+
+
+def hearted_set_text(group: KnownChat, target: KnownChat) -> str:
+    """The answer for a Hearted chat that was set: which chat, and for a channel chosen through
+    its discussion group, where the descriptions go."""
+    if target.chat_id == group.chat_id:
+        return f'Hearted chat set to "{target.title}".'
+    return (f'"{group.title}" is the discussion group of the channel "{target.title}": Hearted '
+            f'chat set to the channel "{target.title}". Each item\'s caption is posted there, '
+            f'its description as a comment in "{group.title}".')
 
 
 def apply_hearted(ctx: AdminContext, known: KnownChat | None) -> str:

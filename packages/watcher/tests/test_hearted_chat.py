@@ -403,3 +403,148 @@ def test_setting_the_chat_tells_a_running_source_to_copy_now(tg: FakeTelegram, d
         tg.message(ADMIN, f"/hearted {CH}")
         wait_until(lambda: any(Backfill() in changes for _, changes in src.applied))
         run.orchestrator.ready.wait(5)
+
+
+# ---- a channel's discussion group stands for its channel ----------------------------------------------
+def channel_admin(tg: FakeTelegram, chat: int = CH, **rights: bool) -> None:
+    """The bot is an administrator of `chat` (the channel is not reported: it is not a Known chat)."""
+    tg.members[chat] = {"status": "administrator", **(rights or FULL)}
+
+
+def group_report(tg: FakeTelegram) -> None:
+    tg.my_chat_member(GR, "administrator", can_delete_messages=True)
+    wait_until(lambda: bool(texts(tg)))
+
+
+def test_a_check_records_the_channel_a_group_is_the_discussion_group_of(
+    tg: FakeTelegram, db: Path
+):
+    with Running([], tg, db):
+        group_report(tg)
+    group = known(db, GR)
+    assert group is not None and group.check.channel_id == CH and group.check.linked_id is None
+    assert "Discussion group" not in texts(tg)[0]  # that line is for a channel
+    assert group.check.to_dict()["channel_id"] == CH
+    assert ChatCheck.from_dict(group.check.to_dict()) == group.check
+
+
+def test_a_check_stored_before_the_channel_was_recorded_still_loads():
+    old = ChatCheck("1", "supergroup", "x", channel_id=5).to_dict()
+    del old["channel_id"]
+    assert ChatCheck.from_dict(old).channel_id is None
+
+
+def test_choosing_a_discussion_group_with_hearted_sets_its_channel(tg: FakeTelegram, db: Path):
+    channel_admin(tg)  # the channel is not a Known chat yet: it is checked and reported now
+    with Running([], tg, db) as run:
+        group_report(tg)
+        tg.message(ADMIN, f"/hearted {GR}")
+        wait_until(lambda: any("Hearted chat set" in t for t in texts(tg)))
+        hearted = run.orchestrator.hearted_chat()
+    answer = [t for t in texts(tg) if "Hearted chat set" in t][0]
+    assert 'discussion group of the channel "News"' in answer and "as a comment" in answer
+    assert stored(db) == CH and hearted is not None and (hearted.chat_id, hearted.linked_id) == (CH, GR)
+    channel = known(db, CH)
+    assert channel is not None and channel.remembered
+    assert any('Channel "News"' in t for t in texts(tg))  # reported as a Known chat
+
+
+def test_choosing_a_discussion_group_with_the_menu_sets_its_channel(tg: FakeTelegram, db: Path):
+    channel_admin(tg)
+    with Running([], tg, db):
+        group_report(tg)
+        tg.press(ADMIN, menu_button(HEARTED_SET, str(GR)), query_id="a", message_id=8000)
+        wait_until(lambda: stored(db) == CH and any(
+            e.json and e.json["message_id"] == 8000 for e in edits(tg)))
+        shown = [e for e in edits(tg) if e.json and e.json["message_id"] == 8000][-1]
+    assert 'channel "News"' in edit_text(shown) and "Hearted chat: News" in edit_text(shown)
+
+
+def test_the_hearted_screen_lists_a_known_channel_once_and_an_unknown_one_by_its_group(
+    tg: FakeTelegram, db: Path
+):
+    with Running([], tg, db):
+        group_report(tg)
+        tg.message(ADMIN, "/hearted")
+        wait_until(lambda: len(texts(tg)) == 2)
+        [unknown_channel] = by_method(tg, "sendMessage")[1:]
+        assert labels(unknown_channel) == ['Channel of "News chat"', "⬅ Back"]
+        assert data_of(unknown_channel, 'Channel of "News chat"') == menu_button(
+            HEARTED_SET, str(GR))
+        tg.my_chat_member(CH, "administrator", **FULL)
+        wait_until(lambda: len(texts(tg)) == 3)
+        tg.message(ADMIN, "/hearted")
+        wait_until(lambda: len(texts(tg)) == 4)
+    assert labels(by_method(tg, "sendMessage")[-1]) == ["News", "⬅ Back"]  # not the group too
+
+
+@pytest.mark.parametrize("via", ["command", "menu"])
+def test_a_channel_that_fails_the_hearted_checks_is_refused_with_its_reason(
+    tg: FakeTelegram, db: Path, via: str
+):
+    channel_admin(tg, can_post_messages=True, can_edit_messages=True)  # no delete right
+    with Running([], tg, db):
+        group_report(tg)
+        if via == "command":
+            tg.message(ADMIN, f"/hearted {GR}")
+        else:
+            tg.press(ADMIN, menu_button(HEARTED_SET, str(GR)), query_id="a", message_id=8000)
+        wait_until(lambda: any("can't be the Hearted chat" in t for t in texts(tg)))
+    refusal = [t for t in texts(tg) if "can't be the Hearted chat" in t][0]
+    assert 'the channel "News"' in refusal and "Delete messages" in refusal
+    assert stored(db) is None
+
+
+def test_a_channel_the_bot_is_not_in_refuses_the_group(tg: FakeTelegram, db: Path):
+    tg.members[CH] = {"status": "left"}
+    with Running([], tg, db):
+        group_report(tg)
+        tg.message(ADMIN, f"/hearted {GR}")
+        wait_until(lambda: any("Not changed" in t for t in texts(tg)))
+    assert stored(db) is None
+
+
+def test_a_stored_hearted_group_moves_to_its_channel_at_start_and_copies(
+    tg: FakeTelegram, db: Path
+):
+    channel_admin(tg)
+    with WatchStore(db) as store:
+        store.import_sections({"kleinanzeigen": KA})
+        store.save_known_chat(GR, ChatCheck(GR, "supergroup", "News chat", "administrator",
+                                            (("Send messages", True),)))  # no channel_id: old
+        store.set_chat_setting("hearted_chat_id", GR)
+    src = FakeSource("kleinanzeigen")
+    with Running([src], tg, db, source_builder=Sources()):  # type: ignore[list-item]
+        wait_until(lambda: any("it is now its channel" in t for t in texts(tg)))
+        wait_until(lambda: any(Backfill() in changes for _, changes in src.applied))
+    assert stored(db) == CH
+    [notice] = [t for t in texts(tg) if "it is now its channel" in t]
+    assert '"News chat"' in notice and '"News"' in notice and "comment" in notice
+    chat = known(db, GR)
+    assert chat is not None and chat.check.channel_id == CH  # re-checked at start
+
+
+def test_a_stored_hearted_group_stays_and_the_admin_chat_is_warned_when_the_channel_cannot(
+    tg: FakeTelegram, db: Path
+):
+    channel_admin(tg, can_post_messages=True)  # no delete right
+    with WatchStore(db) as store:
+        store.set_chat_setting("hearted_chat_id", GR)
+        store.save_known_chat(GR, ChatCheck(GR, "supergroup", "News chat", "administrator",
+                                            (("Send messages", True),)))
+    with Running([], tg, db):
+        wait_until(lambda: any("discussion group of a channel" in t for t in texts(tg)))
+    warning = [t for t in texts(tg) if "discussion group of a channel" in t][0]
+    assert "Delete messages" in warning
+    assert stored(db) == GR
+
+
+def test_a_hearted_chat_that_is_not_a_discussion_group_is_left_alone_at_start(
+    tg: FakeTelegram, db: Path
+):
+    tg.add_channel(CH2, None, title="Deals")
+    with WatchStore(db) as store:
+        store.set_chat_setting("hearted_chat_id", CH2)
+    with Running([], tg, db):
+        wait_until(lambda: bool(texts(tg)))
+    assert stored(db) == CH2 and not any("now its channel" in t for t in texts(tg))

@@ -60,7 +60,10 @@ from .adminchat import (
     find_watch,
     watch_token,
 )
-from .chatreport import apply_hearted, chat_label, find_known, hearted_refusal, list_chats
+from .chatreport import (
+    GROUP_TYPES, apply_hearted, chat_label, find_known, hearted_refusal, hearted_set_text,
+    hearted_target, list_chats,
+)
 from .source import CategoryNode, Place
 from .sources import (
     SOURCES,
@@ -864,6 +867,14 @@ def hearted_screen(ctx: AdminContext, note: str = "") -> Screen:
     for known in ctx.store.known_chats():
         if not known.usable or known.gone:
             continue
+        channel_id = known.check.channel_id
+        if known.check.kind in GROUP_TYPES and channel_id is not None:
+            # A discussion group stands for its channel: listed once, as the channel, which is
+            # offered itself when it is a Known chat.
+            if ctx.store.known_chat(channel_id) is None:
+                rows.append([(f'Channel of "{known.title}"',
+                              menu_button(HEARTED_SET, str(known.chat_id)))])
+            continue
         reason = hearted_refusal(known)
         if reason is not None:
             lines.append(f'"{known.title}" can\'t be it yet: {reason}')
@@ -1164,12 +1175,12 @@ def register(d: Dispatcher) -> Menu:
         known = find_known(ctx.store, _arg(args, 0))
         if known is None:
             raise Refused("That chat is not known (any more).")
-        reason = hearted_refusal(known)
+        target, reason = hearted_target(ctx, known)
         if reason is not None:
             ctx.say(f'"{known.title}" can\'t be the Hearted chat: {reason}')
             raise Refused("Can't be the Hearted chat: see the message.")
-        copying = apply_hearted(ctx, known)
-        ctx.show(*_unpack(hearted_screen(ctx, f'Hearted chat set to "{known.title}". {copying}')))
+        copying = apply_hearted(ctx, target)
+        ctx.show(*_unpack(hearted_screen(ctx, f"{hearted_set_text(known, target)} {copying}")))
 
     @menu.action(HEARTED_UNSET)
     def _hearted_unset(ctx: AdminContext, args: Sequence[str]) -> None:

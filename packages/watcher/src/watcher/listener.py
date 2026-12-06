@@ -88,6 +88,7 @@ class AdminListener:
         try:
             if self._admin is not None:
                 self._report_in_use(store, self._admin)
+                self._repair_hearted(store, self._admin)
             while not self._stop.is_set():
                 try:
                     self._hub.poll_updates(self._poll_timeout)
@@ -120,6 +121,7 @@ class AdminListener:
         ctx = AdminContext(
             self._admin, store, self._hub, self._control,
             lookup=self._reporter.lookup if self._reporter is not None else None,
+            check=self._reporter.check_chat if self._reporter is not None else None,
             callback_id=query["id"] if query else None,
             message_id=query["message"].get("message_id") if query else None,
             prompts=self._dispatcher.prompts,
@@ -209,6 +211,7 @@ class AdminListener:
             except TelegramError as exc:
                 log.warning("could not report the Known chats to the new Admin chat: %s", exc)
             self._report_in_use(store, chat_id)
+            self._repair_hearted(store, chat_id)
 
     def _report_in_use(self, store: WatchStore, admin: int) -> None:
         """Chats in use that the bot never learned of from Telegram become Known chats."""
@@ -218,6 +221,15 @@ class AdminListener:
             self._reporter.report_in_use(store, admin)
         except (TelegramError, sqlite3.Error) as exc:
             log.warning("could not report the chats in use to the Admin chat: %s", exc)
+
+    def _repair_hearted(self, store: WatchStore, admin: int) -> None:
+        """A Hearted chat that is a channel's discussion group becomes the channel."""
+        if self._reporter is None:
+            return
+        try:
+            self._reporter.repair_hearted(store, admin, self._control)
+        except (TelegramError, sqlite3.Error) as exc:
+            log.warning("could not check the Hearted chat against its channel: %s", exc)
 
     def _claim_code(self, message: Mapping[str, Any]) -> str | None:
         """The code of a `/claim` message for this bot, else None."""

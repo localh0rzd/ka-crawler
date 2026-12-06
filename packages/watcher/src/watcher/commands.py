@@ -24,7 +24,10 @@ from .adminchat import (
     watch_token,
     watch_yaml,
 )
-from .chatreport import apply_hearted, chat_label, find_known, hearted_refusal, list_chats, resolve_username
+from .chatreport import (
+    apply_hearted, chat_label, find_known, hearted_set_text, hearted_target, list_chats,
+    resolve_username,
+)
 from .chatreport import register_callbacks as register_chat_callbacks
 from .menu import ADD, HEARTED, SETTINGS, WATCHES
 from .menu import register as register_menu
@@ -255,11 +258,11 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
             ctx.say(f"Not changed: I don't know a chat '{ref}'. /chats lists the Known chats; "
                     "name one by its id or exact title.")
             return
-        reason = hearted_refusal(known)
+        target, reason = hearted_target(ctx, known)
         if reason is not None:
             ctx.say(f'Not changed: "{known.title}" can\'t be the Hearted chat: {reason}')
             return
-        ctx.say(f'Hearted chat set to "{known.title}". {apply_hearted(ctx, known)}')
+        ctx.say(f"{hearted_set_text(known, target)} {apply_hearted(ctx, target)}")
 
     @d.command("export", "send every Source's settings and Watches as one YAML file (a backup)")
     def _export(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:

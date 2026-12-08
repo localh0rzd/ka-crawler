@@ -66,21 +66,25 @@ class MatchRule:
             return False
         return self.regex is None or self.regex.search(text) is not None
 
-    def hits(self, text: str) -> tuple[str, ...]:
+    def hits(self, text: str, bold: Callable[[str], str] = lambda part: part) -> tuple[str, ...]:
         """The Match reason of `text`: what it hit in this rule, ready to show. First the `all`
-        terms found, then the `any` terms found (both as configured), then the distinct pieces of
-        text the `regex` found (as found, whitespace runs folded to one space, in „…“ quotes).
-        Each of the three has no duplicates, compared case-insensitively. `none` is never part of
-        it. Empty for a rule without `all` / `any` / `regex`, or when nothing was hit; it does not
-        say whether the rule matches (see `matches`)."""
+        terms found, then the `any` terms found, then the distinct pieces of text the `regex`
+        found (as found, whitespace runs folded to one space, in „…“ quotes). A term found as a
+        whole word somewhere is shown as configured; one found only inside longer words is shown
+        as the first such word, as found, with the part it hit passed through `bold`. A regex
+        find that starts or ends inside a word is widened the same way. Each of the three has no
+        duplicates, compared case-insensitively. `none` is never part of it. Empty for a rule
+        without `all` / `any` / `regex`, or when nothing was hit; it does not say whether the
+        rule matches (see `matches`)."""
         haystack = text.casefold()
         found = [
-            *_distinct(t for t in self.all if t.casefold() in haystack),
-            *_distinct(t for t in self.any if t.casefold() in haystack),
+            *_distinct(_term_hit(text, t, bold) for t in self.all if t.casefold() in haystack),
+            *_distinct(_term_hit(text, t, bold) for t in self.any if t.casefold() in haystack),
         ]
         if self.regex is not None:
-            finds = (" ".join(m.group(0).split()) for m in self.regex.finditer(text))
-            found.extend(f"„{find}“" for find in _distinct(f for f in finds if f))
+            finds = (_widened(text, m.start(), m.end(), bold)
+                     for m in self.regex.finditer(text) if m.group(0).strip())
+            found.extend(f"„{find}“" for find in _distinct(finds))
         return tuple(found)
 
     def describe(self) -> str:
@@ -91,6 +95,42 @@ class MatchRule:
         if self.regex is not None:
             parts.append(f"regex={self.regex.pattern}")
         return " ".join(parts)
+
+
+_WORD = re.compile(r"\w")
+
+
+def _is_word(text: str, index: int) -> bool:
+    return 0 <= index < len(text) and _WORD.match(text, index) is not None
+
+
+def _inside_word(text: str, start: int, end: int) -> bool:
+    """Whether text[start:end] begins or ends in the middle of a word."""
+    return ((_is_word(text, start - 1) and _is_word(text, start))
+            or (_is_word(text, end - 1) and _is_word(text, end)))
+
+
+def _widened(text: str, start: int, end: int, bold: Callable[[str], str]) -> str:
+    """text[start:end], whitespace folded; when it begins or ends inside a word, the whole
+    word(s) with the hit part passed through `bold`."""
+    hit = " ".join(text[start:end].split())
+    if not _inside_word(text, start, end):
+        return hit
+    left, right = start, end
+    while _is_word(text, left - 1):
+        left -= 1
+    while _is_word(text, right):
+        right += 1
+    return text[left:start] + bold(hit) + text[end:right]
+
+
+def _term_hit(text: str, term: str, bold: Callable[[str], str]) -> str:
+    """The term as configured if the text has it as a whole word, else the first word it is
+    part of, with the term's part passed through `bold`."""
+    spots = [(m.start(), m.end()) for m in re.finditer(re.escape(term), text, re.IGNORECASE)]
+    if not spots or any(not _inside_word(text, start, end) for start, end in spots):
+        return term
+    return _widened(text, *spots[0], bold)
 
 
 def _distinct(values: Iterable[str]) -> list[str]:

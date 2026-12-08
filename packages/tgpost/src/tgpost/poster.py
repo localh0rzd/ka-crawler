@@ -14,6 +14,8 @@ import httpx
 
 from .post import (
     ALBUM_LIMIT,
+    BOLD_START,
+    bold_entities,
     MESSAGE_LIMIT,
     Post,
     PostKey,
@@ -170,6 +172,8 @@ class Poster:
         paced: bool = True,
     ) -> httpx.Response:
         url = f"{API}/bot{self._token}/{method}"
+        payload = _with_bold(payload) if payload is not None else None
+        data = _with_bold_data(data) if data is not None else None
         return send_with_retries(
             lambda: self._post(url, data, files, payload, paced), method, self._sleep
         )
@@ -986,6 +990,44 @@ class Poster:
                 SentMessage(c, m, "extra", base + start + i, group[i][0], None)
                 for i, (c, m) in enumerate(sent[: len(group)])
             ])
+
+
+_ENTITY_KEYS = {"text": "entities", "caption": "caption_entities"}
+
+
+def _with_bold(payload: dict[str, object]) -> dict[str, object]:
+    """The payload with bold markers in its text or caption (and the captions of its media)
+    turned into bold entities; unchanged when there are none."""
+    out = dict(payload)
+    for key, entity_key in _ENTITY_KEYS.items():
+        value = out.get(key)
+        if isinstance(value, str) and BOLD_START in value:
+            out[key], entities = bold_entities(value)
+            if entities:
+                out[entity_key] = entities
+    media = out.get("media")
+    if isinstance(media, list):
+        out["media"] = [_with_bold(m) if isinstance(m, dict) else m for m in media]
+    elif isinstance(media, dict):
+        out["media"] = _with_bold(media)
+    return out
+
+
+def _with_bold_data(data: dict[str, str]) -> dict[str, str]:
+    """`_with_bold` for a multipart request: its `media` is JSON (where a marker is escaped),
+    its entities are JSON too."""
+    out = dict(data)
+    if "media" in out:
+        media = json.loads(out["media"])
+        bolded = _with_bold({"media": media})["media"]
+        if bolded != media:
+            out["media"] = json.dumps(bolded)
+    if BOLD_START in out.get("caption", ""):
+        caption, entities = bold_entities(out["caption"])
+        out["caption"] = caption
+        if entities:
+            out["caption_entities"] = json.dumps(entities)
+    return out
 
 
 def _is_reaction(reaction: object, emoji: str) -> bool:

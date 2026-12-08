@@ -23,6 +23,7 @@ from tgpost import (
     change_notice,
     is_copy_watch,
     match_reason_line,
+    plain,
 )
 
 from .client import Blocked, FetchError, KaClient, ListingGone, search_url
@@ -972,6 +973,6 @@ class _Runner:
                  f"seller: {listing.seller_type}  top: {stub.is_top}  photos: {len(listing.photo_urls)}")
         self.out(f"  {stub.url}")
         if hits := match_hits(search, listing):
-            self.out(f"  {match_reason_line(hits)}")
+            self.out(f"  {plain(match_reason_line(hits))}")
         snippet = listing.description.replace("\n", " ")
         self.out(f"  {snippet[:200]}")

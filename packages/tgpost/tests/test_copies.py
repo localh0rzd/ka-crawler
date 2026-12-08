@@ -551,3 +551,12 @@ def test_the_plain_line_is_used_only_for_one_line_and_one_named_watch(
     copies.sync(ITEM, HEARTED, post(), "", reasons={"b": ("neu",)}, keep=["a"])
     edit = [r for r in tg.sent if r.method == "editMessageCaption" and str(r.chat_id) == str(HEARTED)][-1]
     assert edit.json is not None and edit.json["caption"].endswith("🎯 a: ovp\n🎯 b: neu")
+
+
+def test_bold_markers_become_entities_counted_in_utf16_units():
+    from tgpost import bold
+    from tgpost.post import bold_entities
+
+    text, entities = bold_entities(f"🎯 Treffer: Bal{bold('anc')}e · {bold('')}x")
+    assert text == "🎯 Treffer: Balance · x"
+    assert entities == [{"type": "bold", "offset": len("🎯 Treffer: Bal") + 1, "length": 3}]

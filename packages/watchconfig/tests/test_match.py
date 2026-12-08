@@ -126,3 +126,26 @@ def test_hits_is_empty_for_an_empty_rule_or_without_a_hit():
 
 def test_hits_ignores_an_empty_regex_find():
     assert _hits({"regex": r"x*"}, "abc") == ()
+
+
+def _bold(part: str) -> str:
+    return f"<{part}>"
+
+
+def test_hits_shows_a_term_found_only_inside_a_word_as_that_word_with_the_part_bold():
+    rule = parse_match("m", {"any": ["anc", "ovp"]})
+    assert rule.hits("Super Balance, OVPs", _bold) == ("Bal<anc>e", "<OVP>s")
+
+
+def test_hits_shows_a_term_as_configured_when_it_is_a_whole_word_somewhere():
+    rule = parse_match("m", {"any": ["ANC"]})
+    assert rule.hits("Balance und anc", _bold) == ("ANC",)
+
+
+def test_hits_widens_a_regex_find_that_ends_inside_a_word():
+    rule = parse_match("m", {"regex": r"rahmen( ?\d+)?"})
+    assert rule.hits("Rahmen 54cm, Rahmenhöhe", _bold) == ("„<Rahmen 54>cm“", "„<Rahmen>höhe“")
+
+
+def test_hits_without_bold_shows_the_whole_word_plainly():
+    assert _hits({"all": ["verpackt"]}, "Originalverpackt") == ("Originalverpackt",)

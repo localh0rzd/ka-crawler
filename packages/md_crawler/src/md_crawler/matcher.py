@@ -4,6 +4,8 @@ reads title plus full description, which comes from the Thread page (`matches`).
 
 from __future__ import annotations
 
+from tgpost import bold
+
 from .config import Watch
 from .models import Thread, ThreadType
 
@@ -61,7 +63,7 @@ def match_rule_passes(watch: Watch, thread: Thread, description: str) -> bool:
 def match_hits(watch: Watch, thread: Thread, description: str) -> tuple[str, ...]:
     """The Match reason of the Thread for the Watch: what `match_text` hit in the Match rule
     (never the list rules: price, Temperature, groups, merchants, ...)."""
-    return watch.match.hits(match_text(thread, description))
+    return watch.match.hits(match_text(thread, description), bold)
 
 
 def matches(watch: Watch, thread: Thread, description: str) -> bool:

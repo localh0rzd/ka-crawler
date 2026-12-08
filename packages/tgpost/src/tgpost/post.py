@@ -10,6 +10,10 @@ CAPTION_LIMIT = 1024
 MESSAGE_LIMIT = 4096
 ALBUM_LIMIT = 10
 MATCH_REASON_PREFIX = "🎯 "  # starts every line of a Post's Match reason
+# Bold in a Post's text: kept in the text (and the Message map) between these two control
+# characters; the Poster sends the text without them and with bold entities instead.
+BOLD_START = "\x0e"
+BOLD_END = "\x0f"
 
 
 @dataclass(frozen=True)
@@ -88,6 +92,35 @@ def match_reason_line(hits: Sequence[str], watch: str | None = None) -> str:
     if not hits:
         return ""
     return f"{MATCH_REASON_PREFIX}{'Treffer' if watch is None else watch}: {' · '.join(hits)}"
+
+
+def bold(text: str) -> str:
+    """`text` marked bold (see `BOLD_START`); a marker inside it is dropped."""
+    return BOLD_START + plain(text) + BOLD_END
+
+
+def plain(text: str) -> str:
+    """`text` without bold markers."""
+    return text.replace(BOLD_START, "").replace(BOLD_END, "")
+
+
+def bold_entities(text: str) -> tuple[str, list[dict[str, object]]]:
+    """`text` without bold markers, and its bold parts as Telegram entities (UTF-16 offsets)."""
+    out: list[str] = []
+    entities: list[dict[str, object]] = []
+    offset = 0
+    start: int | None = None
+    for char in text:
+        if char == BOLD_START:
+            start = offset
+        elif char == BOLD_END:
+            if start is not None and offset > start:
+                entities.append({"type": "bold", "offset": start, "length": offset - start})
+            start = None
+        else:
+            out.append(char)
+            offset += utf16_len(char)
+    return "".join(out), entities
 
 
 def utf16_len(text: str) -> int:

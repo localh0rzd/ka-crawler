@@ -129,7 +129,8 @@ Limits: album ≤ 10 photos, caption ≤ 1024 chars, text message ≤ 4096 chars
 1. `sendMediaGroup` with up to 10 photos; caption = title, price, location, link, then the
    **Match reason** line `🎯 Treffer: unbenutzt · ovp · „54 cm“` (the Match rule's `all` terms,
    then `any` terms as configured, then distinct regex finds as found; `none` never shown; no line
-   for an empty Match rule). It is the last line, never cuts the base caption (shortened with `…`
+   for an empty Match rule; a term or regex find hit only inside a longer word shows that whole
+   word as found, the hit part in bold via caption entities). It is the last line, never cuts the base caption (shortened with `…`
    or dropped when there is no room), is recomputed on every update, and a change of it alone
    sends no Change notice. The dry run (`--once`) prints it too.
    The Hearted copy shows one `🎯 <Watch>: …` line per Watch that still matches (a single Watch:

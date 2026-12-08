@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tgpost import bold
+
 from .config import Search
 from .models import Listing
 from .parser import category_of_url
@@ -14,7 +16,7 @@ def match_text(listing: Listing) -> str:
 
 def match_hits(search: Search, listing: Listing) -> tuple[str, ...]:
     """The Match reason of the listing for the search: what its text hit in the Match rule."""
-    return search.match.hits(match_text(listing))
+    return search.match.hits(match_text(listing), bold)
 
 
 def matches(search: Search, listing: Listing, *, check_category: bool = True) -> bool:

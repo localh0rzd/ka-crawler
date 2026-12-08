@@ -23,6 +23,7 @@ from tgpost import (
     change_notice,
     is_copy_watch,
     match_reason_line,
+    plain,
     price_change,
 )
 
@@ -520,7 +521,7 @@ def _print_match(
         f"merchant: {thread.merchant_name or '-'}  group: {thread.group_name or '-'}")
     out(f"  {thread.link}")
     if hits:
-        out(f"  {match_reason_line(hits)}")
+        out(f"  {plain(match_reason_line(hits))}")
 
 
 @dataclass

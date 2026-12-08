@@ -313,3 +313,16 @@ def test_the_match_reason_of_a_caption_with_an_empty_location_survives_a_paused_
     s.set(title="Neuer Titel")
     s.cycle()
     assert caption(s).endswith(f"\n{LINE}")
+
+
+def test_a_term_found_inside_a_word_shows_the_word_with_the_hit_part_bold(
+    store: Store, clock: FakeClock
+):
+    s = Scene(store, clock, desc="Originalverpackt, Rahmenhöhe 54 cm", match={"any": ["verpackt"]})
+    s.cycle()
+    sent = [r for r in s.w.sent if r.method == "sendMediaGroup"][0]
+    shown = sent.media[0]["caption"]
+    assert shown.endswith("\n🎯 Treffer: Originalverpackt")
+    start = len(shown.encode("utf-16-le")) // 2 - len("verpackt")
+    assert sent.media[0]["caption_entities"] == [
+        {"type": "bold", "offset": start, "length": len("verpackt")}]

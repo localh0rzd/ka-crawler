@@ -22,8 +22,10 @@ from .post import (
     PostKey,
     SendProgress,
     SentMessage,
+    bold,
     fit_caption,
     match_reason_line,
+    plain,
     split_match_reason,
     split_text,
 )
@@ -46,7 +48,7 @@ __all__ = [
     "ALBUM_LIMIT", "ALLOWED_UPDATES", "CAPTION_LIMIT", "MESSAGE_LIMIT", "WARNING_INTERVAL",
     "AdminWarner",
     "BotInfo", "Call", "ChatCheck", "ChatLookupError", "ChatUse", "CommentTarget", "DiscussionAccessError", "ForwardNotFound",
-    "match_reason_line", "split_match_reason",
+    "bold", "match_reason_line", "plain", "split_match_reason",
     "Post", "PostCurrentProgress", "PostKey", "PostSender", "PostStore", "forget_watch", "rename_watch", "Poster", "SendProgress", "SentMessage",
     "TelegramConfigError", "due", "limit_wal", "post_exists_sql", "tables_exist", "truncate_wal", "TelegramError", "chat_name", "check_telegram", "fit_caption", "inspect_chat", "make_call", "read_bot", "split_text",
 ]

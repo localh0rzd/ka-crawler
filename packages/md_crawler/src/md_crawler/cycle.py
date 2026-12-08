@@ -425,7 +425,9 @@ def _resolve_links(
 
 class _ThreadPages:
     """The descriptions of this cycle: one Thread page request per Thread however many Watches
-    ask, none once a block was seen (links in a description are resolved only before that)."""
+    ask, none once a block was seen. A description is read with its link targets unresolved (the
+    match rule runs on that); `resolved` resolves the links, once per Thread, only for a Thread
+    that matched, and makes no link request once a block was seen."""
 
     def __init__(
         self, client: MdClient, report: CycleReport, state: MdState, warner: AdminWarner,
@@ -434,11 +436,31 @@ class _ThreadPages:
         self._client, self._report, self._state, self._warner = client, report, state, warner
         self._store = store
         self._failures_before = failures_before
-        self._cache: dict[str, str | None] = {}
+        self._cache: dict[str, tuple[str, tuple[str, ...]] | None] = {}
+        self._resolved: dict[str, str] = {}
         self._blocked = blocked  # a list page was blocked already: no further requests
 
     def description(self, thread: Thread) -> str | None:
-        """The full description as plain text, or None when it could not be had this cycle."""
+        """The full description as plain text, its links not resolved yet, or None when it could
+        not be had this cycle."""
+        found = self._page(thread)
+        return None if found is None else found[0]
+
+    def resolved(self, thread: Thread) -> str:
+        """The description of a matching Thread with each link target replaced by where it
+        finally leads (see `_resolve_links`); resolved once however many Watches match. Once a
+        block was seen only stored resolutions are applied, no request is made."""
+        if thread.thread_id in self._resolved:
+            return self._resolved[thread.thread_id]
+        found = self._page(thread)
+        assert found is not None, "resolved() is for a Thread whose description was read"
+        text, links = found
+        result = _resolve_links(text, links, self._store, self._client, request=not self._blocked)
+        if not self._blocked:  # a partial resolution is not kept: a later Watch may do better
+            self._resolved[thread.thread_id] = result
+        return result
+
+    def _page(self, thread: Thread) -> tuple[str, tuple[str, ...]] | None:
         if thread.thread_id in self._cache:
             return self._cache[thread.thread_id]
         if self._blocked:
@@ -447,7 +469,7 @@ class _ThreadPages:
         self._cache[thread.thread_id] = result
         return result
 
-    def _fetch(self, thread: Thread) -> str | None:
+    def _fetch(self, thread: Thread) -> tuple[str, tuple[str, ...]] | None:
         url = thread_page_url(thread.thread_id, thread.title_slug)
         try:
             page = self._client.get_thread_page(thread.thread_id, thread.title_slug)
@@ -457,7 +479,7 @@ class _ThreadPages:
         check = classify_thread_page(page.status, page.text)
         match check.verdict:
             case Verdict.OK:
-                return _resolve_links(check.description, check.links, self._store, self._client)
+                return check.description, tuple(check.links)
             case Verdict.BLOCKED:
                 self._blocked = True
                 self._state.failures = self._failures_before + 1  # not a fresh start
@@ -481,7 +503,9 @@ def _decide(
 ) -> None:
     """Handle one (Thread, Watch). A failed send or Thread page fetch is not recorded, so it is
     retried next cycle. A Watch that seeds silently never fetches: it records whether the Thread
-    passed the rules that need no description."""
+    passed the rules that need no description. The match rule runs on the description as read;
+    its links are resolved (one request each) only for a Thread that is posted (a dry run prints
+    no description, so it resolves nothing)."""
     list_rules_pass = passes_list_rules(watch, thread)
     if not list_rules_pass or quiet:
         # a Thread failing a list rule is judged again when seen with other data later
@@ -495,14 +519,15 @@ def _decide(
         store.record(watch.name, thread.thread_id, matched=True, notified=False)
         return
     report.matches += 1
+    hits = match_hits(watch, thread, description)
     if dry_run:
-        _print_match(watch, thread, out, match_hits(watch, thread, description))
+        _print_match(watch, thread, out, hits)
         return
     assert poster is not None
     try:
         poster.send_post(
             watch.chat_id, post_key(watch.name, thread.thread_id),
-            build_post(thread, description, match_hits(watch, thread, description)),
+            build_post(thread, pages.resolved(thread), hits),
         )
     except TelegramError as exc:
         report.errors.append(f"telegram: {exc}")

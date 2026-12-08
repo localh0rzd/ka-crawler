@@ -184,3 +184,18 @@ def test_a_non_2xx_final_status_still_gives_the_final_url(
     run(site, store, poster)
     assert store.resolved_link("https://www.mydealz.de/share-deal/2890108") == (
         "https://gone.example/x?ascsubtag=0")
+
+
+def test_a_thread_that_does_not_match_costs_no_link_request_a_matching_one_gets_its_link_resolved(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    config = Config((Watch("w", CHAT, MatchRule(all=("Steam",)), True),), admin_chat_id=99)
+    site.threads = [thread_json(2), thread_json(1)]
+    site.descriptions["2"] = f"<p>Nichts passendes {ANCHOR}</p>"
+    site.descriptions["1"] = f"<p>Steam: {BUTTON}</p>"
+    site.links["/visit/threaddesc/2890141/12509509"] = STEAM.rstrip("/")
+    report = run_cycle(config, store, site.client, poster=poster, sleep=FakeClock().sleep)
+    assert report.posted == 1
+    assert [r.url.path for r in site.link_requests] == ["/visit/threaddesc/2890141/12509509"]
+    assert f"{STEAM.rstrip('/')}?ascsubtag=0" in sent_text(tg)
+    assert store.resolved_link("https://www.mydealz.de/share-deal/2890108") is None

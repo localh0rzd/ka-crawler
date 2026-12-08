@@ -1,6 +1,6 @@
 # Spec: mydealz watcher, shared Telegram posting and one Orchestrator
 
-Status: ready-for-agent
+Status: done
 
 Design agreed with the user on 2026-12-04. Vocabulary: `CONTEXT-MAP.md`, `packages/tgpost/CONTEXT.md`, `packages/md_crawler/CONTEXT.md`. Architecture decision: `docs/adr/0001-monorepo-with-shared-telegram-package.md`. Kleinanzeigen behaviour: `DESIGN.md` (unchanged by this spec).
 

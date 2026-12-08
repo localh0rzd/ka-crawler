@@ -1,6 +1,6 @@
 # Spec: Kleinanzeigen watcher with Telegram notifications
 
-Status: ready-for-agent
+Status: done
 
 Design reference: `DESIGN.md` at the repo root (agreed 2026-12-02).
 

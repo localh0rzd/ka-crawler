@@ -1,6 +1,6 @@
 # Spec: manage Watches and Source settings from the Admin chat
 
-Status: ready-for-agent
+Status: done
 
 Design agreed with the user on 2026-12-04. Vocabulary: `CONTEXT-MAP.md` (**Watch**, **Admin chat**, **Source**, **Orchestrator**), `packages/tgpost/CONTEXT.md`. Architecture decision: `docs/adr/0002-watches-live-in-sqlite.md`.
 

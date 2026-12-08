@@ -1,6 +1,6 @@
 # Spec: onboarding and chat setup entirely from Telegram
 
-Status: ready-for-agent
+Status: done
 
 Design agreed with the user on 2026-12-04 (grilling, Q1–Q18). Vocabulary: `CONTEXT-MAP.md` (**Admin chat**, **Setup code**, **Known chat**, **Watch**, **Source**, **Orchestrator**). Builds on `.scratch/admin-chat/spec.md`. Architecture decision: `docs/adr/0003-chats-are-claimed-from-telegram.md` (supersedes the "chat ids stay in the file" part of ADR 0002).
 

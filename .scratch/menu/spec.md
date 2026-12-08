@@ -1,6 +1,6 @@
 # Spec: the Menu, editing everything from buttons
 
-Status: ready-for-agent
+Status: done
 
 Design agreed with the user on 2026-12-05 (grilling, Q1–Q12; UX pass after the mockups: flat Watches screen, location keeps its radius, plain answers in a private Admin chat, More ▸ on the card). Vocabulary: `CONTEXT-MAP.md` (**Menu**, **Admin chat**, **Watch**, **Source**, **Known chat**). Builds on `.scratch/admin-chat/spec.md` and `.scratch/onboarding/spec.md`. No ADR: none of these choices is hard to reverse.
 

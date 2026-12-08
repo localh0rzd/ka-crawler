@@ -9,7 +9,6 @@ Type=simple
 User=watcher
 WorkingDirectory=/opt/watcher
 EnvironmentFile=/etc/watcher/env
-Environment=WATCHER_CONFIG=/etc/watcher/config.yaml
 Environment=WATCHER_DB=/var/lib/watcher/state.db
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/opt/watcher/.venv/bin/watcher

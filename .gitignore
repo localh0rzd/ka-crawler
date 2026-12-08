@@ -6,6 +6,5 @@ __pycache__/
 *.db
 
 # local deployment files (may contain secrets)
-config.yaml
 compose.yaml
 .env.ka-crawler

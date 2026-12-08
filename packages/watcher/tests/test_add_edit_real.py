@@ -16,7 +16,7 @@ import pytest
 from ka_crawler.store import Store as _Store
 
 from watcher.adminchat import encode_callback, watch_token
-from watcher.config import parse_source
+from watcher.settings import parse_source
 from watcher.kleinanzeigen import KleinanzeigenSource
 from watcher.testing import wait_until
 from watcher.watchstore import WatchStore

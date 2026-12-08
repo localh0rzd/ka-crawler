@@ -14,7 +14,7 @@ from tgpost import ChatUse
 from tgpost.testing import FakeTelegram
 from watchconfig import ConfigError
 
-from watcher.config import parse_source
+from watcher.settings import parse_source
 from watcher.source import Reseed, Source
 from watcher.testing import FakeSource, wait_until
 from watcher.watchstore import WatchStore

@@ -1,5 +1,4 @@
 # Example docker compose file. Copy to compose.yaml.
-#   cp config.example.yaml config.yaml          # optional: seeds the first start, then edit
 #   echo 'TELEGRAM_BOT_TOKEN=123456:ABC...' > .env.watcher
 #   docker compose up -d --build
 services:
@@ -8,9 +7,6 @@ services:
     restart: unless-stopped
     env_file: .env.watcher          # provides TELEGRAM_BOT_TOKEN
     volumes:
-      # optional: remove this line to start without a config file (token + state volume only).
-      # telegram: and the Source sections in it are imported into the state volume once.
-      - ./config.yaml:/config/config.yaml:ro
       - watcher-state:/data         # SQLite state
 
 volumes:

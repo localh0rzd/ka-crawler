@@ -12,7 +12,6 @@ import yaml
 from tgpost.testing import FakeTelegram, TgRequest
 
 from watcher.adminchat import MAX_CALLBACK_DATA, encode_callback, watch_token
-from watcher.config import parse_config
 from watcher.menu import menu_button
 from watcher.testing import FakeSource, wait_until
 from watcher.watchstore import WatchStore
@@ -105,7 +104,7 @@ def test_edit_as_yaml_shows_the_watch_as_yaml_and_answers_the_query(
     [msg] = by_method(tg, "sendMessage")
     assert msg.json is not None and msg.json["parse_mode"] == "HTML"
     body = msg.json["text"].split("<pre>")[1].split("</pre>")[0]
-    assert yaml.safe_load(body) == MD["watches"][0]  # one entry of the config's list
+    assert yaml.safe_load(body) == MD["watches"][0]  # one entry of the Source section's list
 
 
 def test_a_button_of_a_vanished_watch_is_answered_not_crashed(tg: FakeTelegram, db: Path):
@@ -215,12 +214,6 @@ def test_commands_are_answered_while_a_source_is_in_a_long_poll(tg: FakeTelegram
         wait_until(lambda: bool(texts(tg)))  # does not wait for the Source's next cycle
 
 
-def test_one_warning_in_the_admin_chat_when_yaml_sections_were_ignored(tg: FakeTelegram, db: Path):
-    with Running([], tg, db, start_warning="config.yaml still has a mydealz: section"):
-        wait_until(lambda: bool(texts(tg)))
-    assert texts(tg) == ["config.yaml still has a mydealz: section"]
-
-
 def test_callback_data_stays_within_telegrams_limit_for_any_watch_name():
     name = "ä" * 200 + " 🚲 very long name"
     data = menu_button("wc", "kleinanzeigen", watch_token(name))
@@ -248,12 +241,14 @@ def test_export_sends_one_yaml_file_that_parses_back_to_the_same_sections(
     expected = WatchStore(db).enabled_sections()
     assert exported == expected
     assert expected["mydealz"]["interval"] == 45
-    # ... and the config parser accepts it unchanged, giving equal Watches and settings
-    from watcher.config import load_sources
+    # ... and restoring it into a fresh state file gives equal Watches and settings
+    from watcher.settings import Settings, load_sources
 
-    cfg = parse_config({"telegram": {"default_chat_id": 1}, **exported}, {"TELEGRAM_BOT_TOKEN": "1:T"})
-    again = load_sources(cfg, db.parent / "elsewhere.db", read_only=True)
-    stored = load_sources(parse_config({"telegram": {"default_chat_id": 1}}, {"TELEGRAM_BOT_TOKEN": "1:T"}), db)
+    elsewhere = db.parent / "elsewhere.db"
+    with WatchStore(elsewhere) as fresh:
+        fresh.import_sections(exported)
+    settings = Settings("1:T", default_chat_id=1)
+    again, stored = load_sources(settings, elsewhere), load_sources(settings, db)
     assert again.mydealz == stored.mydealz and again.kleinanzeigen == stored.kleinanzeigen
 
 

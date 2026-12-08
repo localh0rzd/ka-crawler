@@ -81,9 +81,7 @@ class Orchestrator:
 
     The listener's pauses are real time (`stop.wait`), never the injectable `sleep`, which tests
     use as a fake clock. `sleep` must return early when `stop` is set (e.g. `stop.wait`). `clock`, `sleep` and
-    `restart_pause` are injectable for tests. `start_warning` is sent to the Admin chat once at
-    startup. `before_prepare` runs once after the Telegram
-    check and before the state file is first opened (the one-time import of the YAML Watches).
+    `restart_pause` are injectable for tests.
     """
 
     def __init__(
@@ -98,8 +96,6 @@ class Orchestrator:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] | None = None,
         restart_pause: float = RESTART_PAUSE,
-        before_prepare: Callable[[], None] | None = None,
-        start_warning: str | None = None,
         source_builder: SourceBuilder | None = None,
         listen_poll: int = LISTEN_POLL,
         listen_gap: float = LISTEN_GAP,
@@ -116,8 +112,6 @@ class Orchestrator:
         self._custom_sleep = sleep is not None
         self._sleep: Callable[[float], None] = sleep if sleep is not None else self._wait
         self._restart_pause = restart_pause
-        self._before_prepare = before_prepare
-        self._start_warning = start_warning
         self._builder = source_builder
         self._listen_poll, self._listen_gap, self._error_pause = listen_poll, listen_gap, error_pause
         self._last_report: dict[str, float] = {}
@@ -143,8 +137,6 @@ class Orchestrator:
         if hearted is not None:  # the Hearted chat is checked and discovered like the others
             chats.append(ChatUse(hearted, "the Hearted chat", True))
         check_telegram(self._token, chats, self._http, self._sleep)
-        if self._before_prepare is not None:
-            self._before_prepare()
         db: sqlite3.Connection | None = None
         try:
             for source in self._sources:
@@ -159,7 +151,6 @@ class Orchestrator:
             )
             hub.discover(u.chat_id for u in chats if u.target)
             self._hub = hub
-            self._send_start_warning()
             self._log_setup_code(hub)
             admin = numeric_chat_id(self._admin)
             if admin is not None:
@@ -230,10 +221,6 @@ class Orchestrator:
         log.warning(
             "Setup: send /claim %s to @%s in the chat that should become the Admin chat "
             "(valid for 1 hour, once)", self._codes.issue(), bot)
-
-    def _send_start_warning(self) -> None:
-        if self._start_warning is not None:
-            self._tell_admin(self._start_warning)
 
     def _tell_admin(self, text: str, *, warning: bool = True) -> bool:
         """Send `text` to the Admin chat (a warning, or a plain message); with no Admin chat, or

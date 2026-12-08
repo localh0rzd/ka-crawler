@@ -6,7 +6,6 @@ ENV PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     PATH="/app/.venv/bin:$PATH" \
-    WATCHER_CONFIG=/config/config.yaml \
     WATCHER_DB=/data/state.db
 
 WORKDIR /app
@@ -23,7 +22,7 @@ COPY packages/watcher/pyproject.toml packages/watcher/pyproject.toml
 COPY packages/watcher/src packages/watcher/src
 RUN uv sync --frozen --no-dev --no-editable --package watcher \
     && useradd --system --uid 10001 --home-dir /nonexistent --no-create-home watcher \
-    && mkdir /data /config \
+    && mkdir /data \
     && chown watcher /data
 
 USER watcher

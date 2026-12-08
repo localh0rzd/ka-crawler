@@ -690,15 +690,15 @@ def test_watches_of_a_disabled_source_count_as_users(tg: FakeTelegram, db: Path)
 
 
 # ---- chats in use that the bot never heard of from Telegram -----------------------------------
-def test_a_chat_in_use_from_the_config_is_reported_at_start_and_listed_in_the_menu(
+def test_a_chat_in_use_that_is_not_a_known_chat_is_reported_at_start_and_listed_in_the_menu(
     tg: FakeTelegram, db: Path
 ):
-    """The default chat and a Watch's chat came from config.yaml, before Known chats existed:
+    """The default chat and a Watch's chat were set by id, before Known chats existed:
     no `my_chat_member` ever told the bot of them. The Menu's Chats lists them all the same."""
     tg.add_channel(CH2, None, title="Deals")
     with_watches(db, tech=CH, other=7)  # 7: a person, not a channel or group
     with WatchStore(db) as store:
-        store.import_chats({"default_chat_id": CH})
+        store.set_chat_setting("default_chat_id", CH)
     with Running([], tg, db):
         wait_until(lambda: bool(texts(tg)))  # News is reported at start
         tg.my_chat_member(CH2, "administrator", **FULL)  # the Hearted chat, added later

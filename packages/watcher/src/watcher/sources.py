@@ -5,7 +5,7 @@ the key of its section that holds the Watches, the keys of a Watch that make the
 something else (a change re-seeds the Watch), its parser, its builder and its state operations.
 No other module switches on a Source name.
 
-Layering: `watchstore` and `config` import this module, so it imports nothing of the watcher
+Layering: `watchstore` and `settings` import this module, so it imports nothing of the watcher
 package at load time, and the crawler packages only inside the functions that need them.
 """
 
@@ -20,11 +20,11 @@ from typing import TYPE_CHECKING, Any, Literal
 import httpx
 
 if TYPE_CHECKING:
-    from .config import WatcherConfig
+    from .settings import Settings
     from .source import Source
 
-# (section, WatcherConfig, require_watches) -> the Source's parsed config; ConfigError if wrong
-Parser = Callable[["WatcherConfig", Any, bool], Any]
+# (section, Settings, require_watches) -> the Source's parsed config; ConfigError if wrong
+Parser = Callable[["Settings", Any, bool], Any]
 # (parsed config, transport, parse: section -> parsed config) -> the Source
 Builder = Callable[
     [Any, httpx.BaseTransport | None, Callable[[Mapping[str, Any]], Any]], "Source"
@@ -276,7 +276,7 @@ class SourceSpec:
     categories: CategoryField | None = None  # category ids (None: the Source has none)
 
 
-def _parse_kleinanzeigen(config: WatcherConfig, section: Any, require_watches: bool) -> Any:
+def _parse_kleinanzeigen(config: Settings, section: Any, require_watches: bool) -> Any:
     from ka_crawler.config import parse_kleinanzeigen
 
     return parse_kleinanzeigen(
@@ -347,7 +347,7 @@ def _first_run_pending_mydealz(db: sqlite3.Connection, name: str) -> bool:
     return _first_run_pending(db, "md_watches", "md_quiet", "watch_name", name)
 
 
-def _parse_mydealz(config: WatcherConfig, section: Any, require_watches: bool) -> Any:
+def _parse_mydealz(config: Settings, section: Any, require_watches: bool) -> Any:
     from md_crawler.config import parse_mydealz
 
     return parse_mydealz(

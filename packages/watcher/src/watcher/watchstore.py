@@ -1,10 +1,10 @@
 """Watches and Source settings in the SQLite state file (ADR 0002).
 
-A Watch is stored as the mapping it has in the config (JSON text of one entry of the
-`searches:` / `watches:` list), so the one parser that validates the config validates the
-database and, later, chat input. This module does not validate: callers parse first, then store.
+A Watch is stored as the mapping the YAML layout gives it (JSON text of one entry of the
+`searches:` / `watches:` list), so the one parser that validates a Source section validates the
+database and chat input. This module does not validate: callers parse first, then store.
 
-`enabled_sections()` gives the Source sections in the layout of the old config
+`enabled_sections()` gives the Source sections in that layout
 (`{"kleinanzeigen": {"searches": [...]}, "mydealz": {"interval": 90, "watches": [...]}}`),
 which is also what an export writes and an import reads.
 """
@@ -70,7 +70,7 @@ def numeric_chat_id(value: int | str | None) -> int | None:
 
 
 CHAT_KEYS = ("admin_chat_id", "default_chat_id")  # the keys of `chat_settings` (ADR 0003)
-HEARTED_CHAT_KEY = "hearted_chat_id"  # set from the Admin chat only, never from the config file
+HEARTED_CHAT_KEY = "hearted_chat_id"  # set from the Admin chat only, never anywhere else
 SETTING_KEYS = (*CHAT_KEYS, HEARTED_CHAT_KEY)
 
 
@@ -229,7 +229,7 @@ class WatchStore:
 
     def chat_settings(self) -> dict[str, Any]:
         """The Admin chat id and the default chat id, as far as they are set (each an int or an
-        `@name`). Not validated here: `watcher.config` parses what it reads."""
+        `@name`). Not validated here: `watcher.settings` parses what it reads."""
         return _read_chats(self._db)
 
     def first_run_pending(self, source: str, name: str) -> bool:
@@ -260,18 +260,6 @@ class WatchStore:
                 self._db.execute(
                     "INSERT INTO chat_settings (key, value) VALUES (?, ?) "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (key, json.dumps(value)),
-                )
-
-    def import_chats(self, values: Mapping[str, int | str]) -> None:
-        """Store chat settings that the database does not have yet (an existing one stays),
-        in one transaction."""
-        with self._db:
-            for key, value in values.items():
-                if key not in CHAT_KEYS:
-                    raise ValueError(f"unknown chat setting {key!r}")
-                self._db.execute(
-                    "INSERT OR IGNORE INTO chat_settings (key, value) VALUES (?, ?)",
                     (key, json.dumps(value)),
                 )
 
@@ -324,16 +312,15 @@ class WatchStore:
                 "DELETE FROM known_chats WHERE chat_id = ?", (chat_id,)).rowcount > 0
 
     def is_empty(self) -> bool:
-        """No Watches and no Source settings yet: the state of a database before the one-time
-        import of the YAML sections."""
+        """No Watches and no Source settings yet."""
         return all(
             self._db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
             for table in ("source_settings", "watches")
         )
 
     def import_sections(self, sections: Mapping[str, Mapping[str, Any]]) -> None:
-        """Store the Source sections of the config in one transaction (all or nothing). Every
-        given section is enabled. Only into an empty store."""
+        """Store whole Source sections (`enabled_sections` layout) in one transaction (all or
+        nothing); a bulk seed. Every given section is enabled. Only into an empty store."""
         with self._db:
             if not self.is_empty():
                 raise ValueError("the store is not empty")

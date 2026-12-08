@@ -226,7 +226,7 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
             ctx.say("Nothing to export: no Watches yet.")
             return
         off = [source_title(s) for s in sections if s not in enabled]
-        caption = ("Every Source in the layout of the old config file; a paused Watch carries "
+        caption = ("Every Source in the layout `/import` reads; a paused Watch carries "
                    "`paused: true`.")
         if off:
             caption += f" Switched off: {', '.join(off)} (importing does not switch it on)."
@@ -543,7 +543,7 @@ def _read_watch(
     ctx: AdminContext, block: str, message: Mapping[str, Any], refusal: str
 ) -> dict[str, Any] | None:
     """The Watch the message carries (YAML underneath or an attached file), or None after
-    telling the user why not. A one-element list is accepted, as in the config file."""
+    telling the user why not. A one-element list is accepted, as in an exported file."""
     text = _read_text(ctx, block, message, refusal, "the Watch")
     if text is None:
         return None
@@ -576,5 +576,5 @@ def _check(
 
 
 def export_document(sections: Mapping[str, Mapping[str, Any]]) -> str:
-    """The Source sections as YAML in the layout of the old config; parses back unchanged."""
+    """The Source sections as YAML in the layout `/import` reads; parses back unchanged."""
     return yaml.safe_dump(dict(sections), sort_keys=False, allow_unicode=True)

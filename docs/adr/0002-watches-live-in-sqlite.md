@@ -15,3 +15,5 @@ To add, edit and remove Watches from the Admin chat without a restart, Watches a
 - The process runs with zero Sources enabled, and a dedicated listener long-polls `getUpdates` for commands and hearts instead of reading them at the start of each Source cycle.
 
 _The "chat ids stay in the file" consequence is superseded by ADR 0003._
+
+**Update (2026-12-08):** the config file was removed. The one-time import of the YAML Source sections, and the "ignored after the first start" warning, are gone; the process starts from `TELEGRAM_BOT_TOKEN` and the state file only. Watches and Source settings are managed from the Admin chat (menu, `/add`, `/edit`, `/import`, `/settings`); the YAML layout stays as the exchange format of `/import` and `/export`.

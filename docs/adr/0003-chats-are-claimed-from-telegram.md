@@ -16,3 +16,5 @@ Onboarding should need no chat ids typed by hand. The Admin chat and the default
 - Access to the process log (`docker logs`, journal) is the root of trust. Codes are single-use, expire after an hour, are bound to the requesting chat and rate-limited.
 - Strangers who write to the bot learn that it exists and cause a log line; nothing else.
 - The bot token stays in the environment.
+
+**Update (2026-12-08):** the config file was removed, so `config.yaml` and its one-time import of `telegram:` keys no longer exist. The Admin chat is only claimed with `/claim`, and the default chat is set from the Admin chat (`/chats`).

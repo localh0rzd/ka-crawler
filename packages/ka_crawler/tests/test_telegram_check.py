@@ -13,35 +13,27 @@ import pytest
 
 from watcher.cli import main
 
-from .conftest import ADMIN, TOKEN, TgRequest, World, fixture_text
+from .conftest import ADMIN, TOKEN, TgRequest, World, fixture_text, seed_watch
 
 CHANNEL = -1001
 GROUP = -1002
-
-
-def write_config(tmp_path: Path, chat: int | str = 1, admin: int | str | None = None) -> Path:
-    p = tmp_path / "c.yaml"
-    admin_line = f", admin_chat_id: {admin}" if admin is not None else ""
-    p.write_text(
-        f"telegram: {{default_chat_id: {chat}{admin_line}}}\nkleinanzeigen:\n  searches:\n"
-        "    - name: x\n      term: rennrad\n      location: Leipzig\n      radius_km: 10\n"
-    )
-    return p
 
 
 class Run:
     def __init__(self, tmp_path: Path, w: World, capsys: pytest.CaptureFixture[str]) -> None:
         self.tmp_path, self.w, self.capsys = tmp_path, w, capsys
         self.db = tmp_path / "x.db"
+        self.seeded = b""  # the state file as the Admin chat left it
 
     def start(self, chat: int | str = 1, admin: int | str | None = None) -> str:
         """Run `main`; returns stderr. The run is stopped by SIGTERM if the checks pass."""
+        seed_watch(self.db, chat, admin)
+        self.seeded = self.db.read_bytes()
         previous = signal.getsignal(signal.SIGTERM)
         timer = threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGTERM))
         timer.start()
         try:
-            self.rc = main(["-c", str(write_config(self.tmp_path, chat, admin)),
-                            "--db", str(self.db)], transport=self.w.client._transport)
+            self.rc = main(["--db", str(self.db)], transport=self.w.client._transport)
         finally:
             timer.cancel()
             signal.signal(signal.SIGTERM, previous)
@@ -57,7 +49,7 @@ class Run:
             assert needle in err
         assert "Traceback" not in err and "TESTTOKEN" not in err
         assert self.w.ka_requests == []
-        assert not self.db.exists()
+        assert self.db.read_bytes() == self.seeded  # nothing written before the check passed
         assert self.w.sent == []
         return err
 
@@ -258,8 +250,9 @@ def test_all_chat_problems_are_reported_together(run: Run) -> None:
 
 
 def once(run: Run) -> int:
-    return main(["--once", "-c", str(write_config(run.tmp_path)), "--db", str(run.db)],
-                transport=run.w.client._transport)
+    seed_watch(run.db)
+    run.seeded = run.db.read_bytes()
+    return main(["--once", "--db", str(run.db)], transport=run.w.client._transport)
 
 
 def test_once_with_valid_token_checks_telegram_and_sends_nothing(
@@ -267,7 +260,7 @@ def test_once_with_valid_token_checks_telegram_and_sends_nothing(
 ) -> None:
     assert once(run) == 0
     assert [q.method for q in run.w.queries][:2] == ["getMe", "getWebhookInfo"]
-    assert run.w.sent == [] and not run.db.exists()
+    assert run.w.sent == [] and run.db.read_bytes() == run.seeded
     assert run.w.ka_requests  # the dry run went on
 
 
@@ -278,7 +271,7 @@ def test_once_with_bad_token_exits_2_before_any_kleinanzeigen_request(
     assert once(run) == 2
     err = capsys.readouterr().err
     assert "startup error" in err and "WRONGSECRET" not in err
-    assert run.w.ka_requests == [] and not run.db.exists()
+    assert run.w.ka_requests == [] and run.db.read_bytes() == run.seeded
 
 
 def test_once_with_bad_chat_exits_2_before_any_kleinanzeigen_request(
@@ -297,4 +290,4 @@ def test_once_without_token_warns_and_makes_no_telegram_calls(
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN")
     assert once(run) == 0
     assert "Telegram setup not checked" in caplog.text
-    assert run.w.tg_calls == 0 and run.w.ka_requests and not run.db.exists()
+    assert run.w.tg_calls == 0 and run.w.ka_requests and run.db.read_bytes() == run.seeded

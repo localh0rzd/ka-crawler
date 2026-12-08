@@ -7,28 +7,17 @@ Threads on **mydealz.de**. One bot, one state file, managed from a Telegram chat
 Run it on an always-on machine at home (home server, Raspberry Pi, NAS): home IPs are much less
 likely to be blocked by Kleinanzeigen than VPS/datacenter IPs.
 
-More detail: [`config.example.yaml`](config.example.yaml) documents every config key,
-[`DESIGN.md`](DESIGN.md) explains how it behaves, `/help` in the Admin chat lists the commands.
+More detail: [`DESIGN.md`](DESIGN.md) explains how it behaves, `/help` in the Admin chat lists
+the commands.
 
 ## Quick try (Docker, nothing kept)
 
-A dry run needs no bot: it runs one cycle against the live site and prints the matches.
+Needs a bot token (step 1); the state vanishes with the container. Send the logged `/claim`
+code to the bot, then `/add` a Watch (step 3).
 
 ```sh
 docker build -t watcher:try .
-cat > /tmp/ka-try.yaml <<'EOF'
-kleinanzeigen:
-  searches:
-    - name: rennrad-leipzig
-      term: rennrad
-      location: Leipzig
-      radius_km: 10
-      match:
-        none: ["defekt", "bastler"]
-        price: {min: 50, max: 1000}
-EOF
-chmod 644 /tmp/ka-try.yaml
-docker run --rm -it -v /tmp/ka-try.yaml:/config/config.yaml:ro watcher:try --once
+docker run --rm -it -e TELEGRAM_BOT_TOKEN='123456789:AA...' watcher:try
 ```
 
 ## 1. Create a bot and claim the Admin chat
@@ -56,7 +45,7 @@ The code is valid once, for one hour. **Lost the Admin chat, or want to move it?
 cp compose.example.yaml compose.yaml
 echo 'TELEGRAM_BOT_TOKEN=123456789:AA...' > .env.watcher
 chmod 600 .env.watcher
-docker compose run --rm --build watcher --once   # dry run: prints matches, sends nothing
+docker compose run --rm --build watcher --once   # dry run of the stored Watches
 docker compose up -d --build
 docker compose logs -f
 ```
@@ -71,8 +60,8 @@ Needs Python 3.12+ with `venv`.
 PKGS="./packages/tgpost ./packages/watchconfig ./packages/ka_crawler ./packages/md_crawler ./packages/watcher"
 python3 -m venv .venv && .venv/bin/pip install $PKGS
 export TELEGRAM_BOT_TOKEN='123456789:AA...'
-.venv/bin/watcher --once -c config.yaml          # dry run
-.venv/bin/watcher -c config.yaml --db state.db   # foreground, Ctrl+C to stop
+.venv/bin/watcher --db state.db          # foreground, Ctrl+C to stop
+.venv/bin/watcher --db state.db --once   # dry run of the stored Watches
 ```
 
 As a service (from the repository root):
@@ -119,14 +108,25 @@ match:
   price: {min: 50, max: 300}       # items without a price pass
 ```
 
-Kleinanzeigen adds `location` / `radius_km` (leave both out for all of Germany),
-`private_only`, `shipping` and `categories`; mydealz adds `min_temperature`, `groups`,
-`merchants`, `types` and `free_only`. See [`config.example.yaml`](config.example.yaml).
+### The menu
 
-**Optional config file.** Instead of adding Watches in Telegram you can seed the first start
-from `config.yaml` (`cp config.example.yaml config.yaml`). It is imported into the state file
-once; after that the state file is the source of truth and Watches are changed from the Admin
-chat. Use `/export` for a backup and `/import` to restore it.
+`/menu` opens one live message; every screen ends with [⬅ Back] [↩ Card] [🏠 Menu].
+
+| Screen | Buttons |
+| ------ | ------- |
+| Home | Watches, Add Watch, Chats, Settings |
+| Watch card | Pause / Resume / ▶ Start, Post current matches, Name, Chat, toggles (Private only, Backfill, Free only, Exclude local), Shipping (cycles), Types, Match ▸ (All / Any / None, Regex, Price min / max), Location and Radius, Categories ▸ (Browse, Add by id), Groups ▸ and Merchants ▸, Min temperature, More ▸ (Edit as YAML, Remove) |
+| Settings | per-Source intervals and limits, Hearted chat |
+| Chats | Set default, Forget |
+
+YAML keys of a Watch (`match` as above; all but `name` and `term` optional):
+
+- kleinanzeigen: `name`, `term`, `location`, `location_id`, `radius_km`, `chat_id`, `private_only`, `shipping`, `backfill`, `match`, `categories: {include, exclude}`
+- mydealz: `name`, `chat_id`, `match`, `backfill`, `min_temperature`, `groups`, `merchants` (each `{include, exclude}`), `types`, `free_only`, `exclude_local`
+- `/settings`: kleinanzeigen `interval`, `hearted_interval`, `max_pages`, `seed_pages`, `backoff_max`; mydealz `interval`, `recheck_interval`, `expired_watch_days`
+
+Leave `location` and `radius_km` out for all of Germany. Use `/export` for a backup of
+everything and `/import` to restore it.
 
 ### Admin chat commands
 
@@ -172,7 +172,7 @@ with `/hearted`. Keep it unmuted and mute the Watch chats: Telegram does not not
 - You are notified once per item per Watch, also across restarts.
 - When a site blocks requests (HTTP 403/429, captcha) the Source backs off exponentially up to
   6 h and warns the Admin chat (at most once per hour).
-- `watcher --once [--source mydealz]` is a dry run: prints matches, sends nothing.
+- `watcher --once [--source mydealz]` is a dry run of the stored Watches: prints matches, sends nothing.
 
 ## Known limitations
 

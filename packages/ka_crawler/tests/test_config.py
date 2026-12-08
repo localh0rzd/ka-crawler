@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
 import httpx
 import pytest
@@ -11,15 +10,9 @@ from ka_crawler.config import Config, parse_kleinanzeigen
 from watchconfig import ConfigError
 from ka_crawler.location import resolve_locations
 
-from .conftest import World, load_config, parse_config
+from .conftest import World, parse_config, parse_text
 
 ENV = {"TELEGRAM_BOT_TOKEN": "t"}
-
-
-def write(tmp_path: Path, text: str) -> Path:
-    p = tmp_path / "config.yaml"
-    p.write_text(text, encoding="utf-8")
-    return p
 
 
 FULL = """
@@ -47,8 +40,8 @@ searches:
 """
 
 
-def test_full_config_loads(tmp_path: Path):
-    cfg = load_config(write(tmp_path, FULL), ENV)
+def test_a_full_section_parses():
+    cfg = parse_text(FULL, ENV)
     assert cfg.bot_token == "t" and cfg.admin_chat_id == 456
     first, second = cfg.searches
     assert first.chat_id == 123 and second.chat_id == 789
@@ -59,46 +52,46 @@ def test_full_config_loads(tmp_path: Path):
     assert second.location_id == 4233 and second.location is None
 
 
-def test_shipping_defaults_to_any_and_accepts_the_three_values(tmp_path: Path):
-    assert load_config(write(tmp_path, BASE), ENV).searches[0].shipping == "any"
+def test_shipping_defaults_to_any_and_accepts_the_three_values():
+    assert parse_text(BASE, ENV).searches[0].shipping == "any"
     for value in ("any", "shippable", "pickup_only"):
-        cfg = load_config(write(tmp_path, BASE + f"    shipping: {value}\n"), ENV)
+        cfg = parse_text(BASE + f"    shipping: {value}\n", ENV)
         assert cfg.searches[0].shipping == value
 
 
 @pytest.mark.parametrize("value", ["pickup", "true", "''", "1", "Shippable"])
-def test_invalid_shipping_names_the_allowed_values(tmp_path: Path, value: str):
-    msg = bad(tmp_path, BASE + f"    shipping: {value}\n")
+def test_invalid_shipping_names_the_allowed_values(value: str):
+    msg = bad(BASE + f"    shipping: {value}\n")
     assert "shipping" in msg and "any, shippable, pickup_only" in msg and "'x'" in msg
 
 
-def bad(tmp_path: Path, text: str, env=ENV) -> str:
+def bad(text: str, env=ENV) -> str:
     with pytest.raises(ConfigError) as exc:
-        load_config(write(tmp_path, text), env)
+        parse_text(text, env)
     return str(exc.value)
 
 
 BASE = "telegram: {default_chat_id: 1}\nsearches:\n  - name: x\n    term: a\n    location: Leipzig\n    radius_km: 10\n"
 
 
-def test_minimal_config_is_valid(tmp_path: Path):
-    assert len(load_config(write(tmp_path, BASE), ENV).searches) == 1
+def test_minimal_config_is_valid():
+    assert len(parse_text(BASE, ENV).searches) == 1
 
 
 @pytest.mark.parametrize("radius", [7, 0, 250, "10", 10.5])
-def test_invalid_radius(tmp_path: Path, radius):
-    msg = bad(tmp_path, BASE.replace("radius_km: 10", f"radius_km: {radius!r}"))
+def test_invalid_radius(radius):
+    msg = bad(BASE.replace("radius_km: 10", f"radius_km: {radius!r}"))
     assert "radius_km" in msg and "5/10/20/30/50/100/150/200" in msg and "'x'" in msg
 
 
 @pytest.mark.parametrize("radius", [5, 10, 20, 30, 50, 100, 150, 200])
-def test_valid_radii(tmp_path: Path, radius: int):
-    cfg = load_config(write(tmp_path, BASE.replace("radius_km: 10", f"radius_km: {radius}")), ENV)
+def test_valid_radii(radius: int):
+    cfg = parse_text(BASE.replace("radius_km: 10", f"radius_km: {radius}"), ENV)
     assert cfg.searches[0].radius_km == radius
 
 
-def test_invalid_regex(tmp_path: Path):
-    msg = bad(tmp_path, BASE + "    match:\n      regex: '('\n")
+def test_invalid_regex():
+    msg = bad(BASE + "    match:\n      regex: '('\n")
     assert "regex" in msg and "'x'" in msg
 
 
@@ -106,85 +99,84 @@ def test_invalid_regex(tmp_path: Path):
     ("remove", "needle"),
     [("    term: a\n", "term"), ("    radius_km: 10\n", "radius_km")],
 )
-def test_missing_required_fields(tmp_path: Path, remove: str, needle: str):
-    msg = bad(tmp_path, BASE.replace(remove, ""))
+def test_missing_required_fields(remove: str, needle: str):
+    msg = bad(BASE.replace(remove, ""))
     assert needle in msg and "'x'" in msg
 
 
 NATIONWIDE = BASE.replace("    location: Leipzig\n    radius_km: 10\n", "")
 
 
-def test_search_without_location_is_nationwide(tmp_path: Path):
-    s = load_config(write(tmp_path, NATIONWIDE), ENV).searches[0]
+def test_search_without_location_is_nationwide():
+    s = parse_text(NATIONWIDE, ENV).searches[0]
     assert s.location is None and s.location_id is None and s.radius_km is None
 
 
 @pytest.mark.parametrize("empty", ["    location:\n", "    location: null\n"])
-def test_null_location_counts_as_absent(tmp_path: Path, empty: str):
-    s = load_config(write(tmp_path, NATIONWIDE + empty), ENV).searches[0]
+def test_null_location_counts_as_absent(empty: str):
+    s = parse_text(NATIONWIDE + empty, ENV).searches[0]
     assert s.location is None and s.radius_km is None
 
 
 @pytest.mark.parametrize("empty", ['""', "'  '"])
-def test_empty_location_is_an_error(tmp_path: Path, empty: str):
-    msg = bad(tmp_path, BASE.replace("Leipzig", empty))
+def test_empty_location_is_an_error(empty: str):
+    msg = bad(BASE.replace("Leipzig", empty))
     assert "'location'" in msg and "empty" in msg and "'x'" in msg
 
 
-def test_radius_without_location_is_an_error(tmp_path: Path):
-    msg = bad(tmp_path, NATIONWIDE + "    radius_km: 10\n")
+def test_radius_without_location_is_an_error():
+    msg = bad(NATIONWIDE + "    radius_km: 10\n")
     assert "radius_km needs 'location' or 'location_id'" in msg and "'x'" in msg
 
 
-def test_location_id_alone_needs_a_radius(tmp_path: Path):
-    assert "radius_km" in bad(tmp_path, NATIONWIDE + "    location_id: 4233\n")
-    s = load_config(write(tmp_path, NATIONWIDE + "    location_id: 4233\n    radius_km: 20\n"),
-                    ENV).searches[0]
+def test_location_id_alone_needs_a_radius():
+    assert "radius_km" in bad(NATIONWIDE + "    location_id: 4233\n")
+    s = parse_text(NATIONWIDE + "    location_id: 4233\n    radius_km: 20\n", ENV).searches[0]
     assert s.location is None and s.location_id == 4233 and s.radius_km == 20
 
 
-def test_location_without_radius_is_an_error(tmp_path: Path):
-    assert "radius_km" in bad(tmp_path, BASE.replace("    radius_km: 10\n", ""))
+def test_location_without_radius_is_an_error():
+    assert "radius_km" in bad(BASE.replace("    radius_km: 10\n", ""))
 
 
-def test_missing_name_is_reported(tmp_path: Path):
-    assert "name" in bad(tmp_path, BASE.replace("name: x", "term0: x"))
+def test_missing_name_is_reported():
+    assert "name" in bad(BASE.replace("name: x", "term0: x"))
 
 
-def test_missing_chat_everywhere(tmp_path: Path):
-    msg = bad(tmp_path, BASE.replace("telegram: {default_chat_id: 1}", "telegram: {}"))
+def test_missing_chat_everywhere():
+    msg = bad(BASE.replace("telegram: {default_chat_id: 1}", "telegram: {}"))
     assert "chat_id" in msg and "'x'" in msg
 
 
-def test_missing_searches(tmp_path: Path):
-    assert "searches" in bad(tmp_path, "telegram: {default_chat_id: 1}\n")
+def test_missing_searches():
+    assert "searches" in bad("telegram: {default_chat_id: 1}\n")
 
 
-def test_unknown_keys_are_rejected(tmp_path: Path):
-    assert "regexp" in bad(tmp_path, BASE + "    match:\n      regexp: a\n")
-    assert "colour" in bad(tmp_path, BASE + "    colour: red\n")
+def test_unknown_keys_are_rejected():
+    assert "regexp" in bad(BASE + "    match:\n      regexp: a\n")
+    assert "colour" in bad(BASE + "    colour: red\n")
 
 
-def test_duplicate_search_names(tmp_path: Path):
+def test_duplicate_search_names():
     block = BASE.split("searches:\n")[1]
-    assert "duplicate" in bad(tmp_path, BASE + block)
+    assert "duplicate" in bad(BASE + block)
 
 
-def test_price_min_above_max(tmp_path: Path):
-    assert "price" in bad(tmp_path, BASE + "    match:\n      price: {min: 5, max: 1}\n")
+def test_price_min_above_max():
+    assert "price" in bad(BASE + "    match:\n      price: {min: 5, max: 1}\n")
 
 
 # ---- location resolution -------------------------------------------------------------
-def cfg_for(tmp_path: Path, text: str) -> Config:
-    return load_config(write(tmp_path, text), ENV)
+def cfg_for(text: str) -> Config:
+    return parse_text(text, ENV)
 
 
 def test_city_resolves_to_top_suggestion_and_is_logged(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    caplog: pytest.LogCaptureFixture
 ):
     w = World()
     caplog.set_level(logging.INFO)
-    cfg = resolve_locations(cfg_for(tmp_path, BASE), KaClient(w.client, lambda s: None))
+    cfg = resolve_locations(cfg_for(BASE), KaClient(w.client, lambda s: None))
     s = cfg.searches[0]
     assert s.location_id == 4233 and s.location_label == "Leipzig - Sachsen"
     assert "Leipzig → 4233 (Leipzig - Sachsen)" in caplog.text
@@ -192,43 +184,43 @@ def test_city_resolves_to_top_suggestion_and_is_logged(
 
 
 def test_nationwide_search_makes_no_lookup_request(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    caplog: pytest.LogCaptureFixture
 ):
     w = World()
     caplog.set_level(logging.INFO)
-    cfg = resolve_locations(cfg_for(tmp_path, NATIONWIDE), KaClient(w.client, lambda s: None))
+    cfg = resolve_locations(cfg_for(NATIONWIDE), KaClient(w.client, lambda s: None))
     assert w.ka_requests == [] and cfg.searches[0].location_id is None
     assert "x: no location, searching all of Germany" in caplog.text
 
 
-def test_explicit_location_id_bypasses_lookup(tmp_path: Path):
+def test_explicit_location_id_bypasses_lookup():
     w = World()
     text = BASE.replace("location: Leipzig", "location: Leipzig\n    location_id: 77")
-    cfg = resolve_locations(cfg_for(tmp_path, text), KaClient(w.client, lambda s: None))
+    cfg = resolve_locations(cfg_for(text), KaClient(w.client, lambda s: None))
     assert cfg.searches[0].location_id == 77
     assert w.ka_requests == []
 
 
-def test_unknown_city_is_a_startup_error(tmp_path: Path):
+def test_unknown_city_is_a_startup_error():
     w = World()
     w.location_json = '{"_0": "Deutschland"}'
     with pytest.raises(ConfigError) as exc:
-        resolve_locations(cfg_for(tmp_path, BASE.replace("Leipzig", "Xyzzyville")),
+        resolve_locations(cfg_for(BASE.replace("Leipzig", "Xyzzyville")),
                           KaClient(w.client, lambda s: None))
     assert "'x'" in str(exc.value) and "Xyzzyville" in str(exc.value)
 
 
-def test_empty_suggestions_is_a_startup_error(tmp_path: Path):
+def test_empty_suggestions_is_a_startup_error():
     w = World()
     w.location_json = "{}"
     with pytest.raises(ConfigError):
-        resolve_locations(cfg_for(tmp_path, BASE), KaClient(w.client, lambda s: None))
+        resolve_locations(cfg_for(BASE), KaClient(w.client, lambda s: None))
 
 
-def test_lookup_failure_is_a_startup_error(tmp_path: Path):
+def test_lookup_failure_is_a_startup_error():
     client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(500)))
     with pytest.raises(ConfigError):
-        resolve_locations(cfg_for(tmp_path, BASE), KaClient(client, lambda s: None))
+        resolve_locations(cfg_for(BASE), KaClient(client, lambda s: None))
 
 
 def test_parse_config_accepts_dicts():

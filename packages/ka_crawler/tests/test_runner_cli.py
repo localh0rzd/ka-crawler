@@ -15,7 +15,7 @@ from watcher.kleinanzeigen import KleinanzeigenSource
 from watcher.orchestrator import Orchestrator
 
 from .conftest import (
-    ADMIN, TOKEN, FakeClock, World, item, make_config, make_search,
+    ADMIN, TOKEN, FakeClock, World, item, make_config, make_search, seed_watch,
 )
 
 
@@ -53,16 +53,6 @@ def test_polls_repeatedly_at_jittered_intervals(
     assert "search=rad seen=1" in caplog.text
 
 
-def write_config(tmp_path: Path) -> Path:
-    p = tmp_path / "c.yaml"
-    p.write_text(
-        "telegram: {default_chat_id: 1}\nkleinanzeigen:\n  searches:\n    - name: x\n"
-        "      term: rennrad\n      location: Leipzig\n      radius_km: 10\n"
-        "      match: {all: [unbenutzt]}\n"
-    )
-    return p
-
-
 def test_once_prints_matches_without_telegram(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ):
@@ -73,19 +63,20 @@ def test_once_prints_matches_without_telegram(
     w = World()
     w.set_search(item("no_photos"))
     w.add_listing("no_photos", with_description(listing_html("no_photos"), "unbenutzt"))
-    rc = main(["--once", "-c", str(write_config(tmp_path)), "--db", str(tmp_path / "x.db")],
-              transport=w.client._transport)
+    db = seed_watch(tmp_path / "x.db")
+    before = db.read_bytes()
+    rc = main(["--once", "--db", str(db)], transport=w.client._transport)
     assert rc == 0
     assert "Nachhilfe für Schule" in capsys.readouterr().out
     assert w.tg_calls == 0
-    assert not (tmp_path / "x.db").exists()
+    assert db.read_bytes() == before  # a dry run writes no state
 
 
 def test_startup_errors_exit_nonzero(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
-    rc = main(["-c", str(write_config(tmp_path))], transport=World().client._transport)
+    rc = main(["--db", str(seed_watch(tmp_path / "x.db"))], transport=World().client._transport)
     assert rc == 2
     assert "TELEGRAM_BOT_TOKEN" in capsys.readouterr().err
 
@@ -97,7 +88,7 @@ def test_unknown_city_fails_startup(
     monkeypatch.setattr("time.sleep", lambda s: None)
     w = World()
     w.location_json = '{"_0": "Deutschland"}'
-    rc = main(["-c", str(write_config(tmp_path)), "--db", str(tmp_path / "x.db")],
+    rc = main(["--db", str(seed_watch(tmp_path / "x.db"))],
               transport=w.client._transport)
     assert rc == 2
     assert "Leipzig" in capsys.readouterr().err
@@ -110,7 +101,7 @@ def test_unreachable_target_chat_is_a_clear_startup_error(
     monkeypatch.setattr("time.sleep", lambda s: None)
     w = World()
     w.chat_errors[1] = (403, "Forbidden: bot is not a member of the channel chat")
-    rc = main(["-c", str(write_config(tmp_path)), "--db", str(tmp_path / "x.db")],
+    rc = main(["--db", str(seed_watch(tmp_path / "x.db"))],
               transport=w.client._transport)
     assert rc == 2
     err = capsys.readouterr().err
@@ -125,7 +116,7 @@ def test_blocked_location_lookup_is_a_clear_startup_error(
     monkeypatch.setattr("time.sleep", lambda s: None)
     w = World()
     w.location_status = 429
-    rc = main(["-c", str(write_config(tmp_path)), "--db", str(tmp_path / "x.db")],
+    rc = main(["--db", str(seed_watch(tmp_path / "x.db"))],
               transport=w.client._transport)
     err = capsys.readouterr().err
     assert rc == 2
@@ -144,7 +135,7 @@ def test_politeness_delay_is_shared_between_location_lookup_and_first_search(
     w = World()
     w.set_search(item("no_photos"))
     w.add_listing("no_photos", listing_html("no_photos"))
-    assert main(["--once", "-c", str(write_config(tmp_path))],
+    assert main(["--once", "--db", str(seed_watch(tmp_path / "x.db"))],
                 transport=w.client._transport) == 0
     assert len(w.ka_requests) == 3  # location lookup, search page, listing
     assert len(sleeps) == 2  # a pause before the search page as well
@@ -166,7 +157,7 @@ def test_sigterm_stops_gracefully_without_traceback(
     timer = threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM))
     timer.start()
     try:
-        rc = main(["-c", str(write_config(tmp_path)), "--db", str(tmp_path / "x.db")],
+        rc = main(["--db", str(seed_watch(tmp_path / "x.db"))],
                   transport=w.client._transport)
     finally:
         timer.cancel()
@@ -199,7 +190,7 @@ def test_bot_token_never_appears_in_info_logs(
     timer = threading.Timer(1.0, os.kill, (os.getpid(), signal.SIGTERM))
     timer.start()
     try:
-        rc = main(["-c", str(write_config(tmp_path)), "--db", str(db)],
+        rc = main(["--db", str(seed_watch(db))],
                   transport=w.client._transport)
     finally:
         timer.cancel()

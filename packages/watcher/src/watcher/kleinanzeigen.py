@@ -35,7 +35,7 @@ class KleinanzeigenSource:
         self, config: Config, *, transport: httpx.BaseTransport | None = None,
         parse: Callable[[Mapping[str, Any]], Config] | None = None,
     ) -> None:
-        """`parse` turns a section from the store into a `Config` (the config file's parser);
+        """`parse` turns a section from the store into a `Config` (the Source parser);
         without it the Source cannot reload its Watches."""
         self._config = config
         self._parse = parse

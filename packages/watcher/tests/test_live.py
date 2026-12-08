@@ -22,7 +22,7 @@ from watchconfig import ConfigError
 from watcher.kleinanzeigen import KleinanzeigenSource
 from watcher.mydealz import MydealzSource
 from watcher.adminchat import encode_callback
-from watcher.config import parse_config, parse_source
+from watcher.settings import Settings, parse_source
 from watcher.source import PostCurrent, Reseed, Source, SourceContext
 from watcher.testing import FakeSession, FakeSource, wait_until
 from watcher.watchstore import WatchStore
@@ -30,8 +30,7 @@ from watcher.watchstore import WatchStore
 from .test_admin import MD, buttons, by_method, texts
 from .test_orchestrator import ADMIN, Running
 
-CONFIG = parse_config({"telegram": {"default_chat_id": 5, "admin_chat_id": ADMIN}}, {},
-                      require_token=False)
+CONFIG = Settings(None, admin_chat_id=ADMIN, default_chat_id=5)
 KA = {"searches": [{"name": "rad", "term": "rennrad"}]}
 
 

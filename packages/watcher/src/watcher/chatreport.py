@@ -455,7 +455,7 @@ class ChatReporter:
             self._publish(store, admin, store.known_chat(known.chat_id) or known)
 
     def report_in_use(self, store: WatchStore, admin: int) -> None:
-        """Chats in use that are not Known chats (set in config.yaml, or by id, before the bot
+        """Chats in use that are not Known chats (set by id, before the bot
         learned of chats from `my_chat_member`): resolved with getChat, checked, stored and
         reported, so `/chats` lists every chat the bot posts to. One that cannot be resolved
         stays unknown and is tried again at the next start."""

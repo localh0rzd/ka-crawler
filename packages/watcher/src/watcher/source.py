@@ -149,7 +149,7 @@ class SourceControl(Protocol):
     def is_running(self, source: str) -> bool: ...
 
     def check_section(self, source: str, section: Mapping[str, Any]) -> None:
-        """Validate a whole Source section with the parser of the config file; raises
+        """Validate a whole Source section with the Source parser; raises
         `ConfigError`."""
         ...
 

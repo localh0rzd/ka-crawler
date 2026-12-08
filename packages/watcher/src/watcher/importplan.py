@@ -72,8 +72,8 @@ def parse_import(ctx: AdminContext, text: str) -> dict[str, dict[str, Any]] | No
                 "/export sends.")
         return None
     if "telegram" in loaded:
-        ctx.say(f"{refusal}: a 'telegram:' section cannot be imported; the chat ids and the bot "
-                "token stay in the config file and the environment.")
+        ctx.say(f"{refusal}: a 'telegram:' section cannot be imported; the chats are set with "
+                "/chats and the bot token comes from the environment.")
         return None
     file: dict[str, dict[str, Any]] = {}
     for source, section in loaded.items():

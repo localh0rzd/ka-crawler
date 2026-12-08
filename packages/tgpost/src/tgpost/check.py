@@ -47,6 +47,9 @@ CHANNEL_RIGHTS = (
 )
 Rights = tuple[tuple[str, bool], ...]  # (what the bot may do, whether it may), in report order
 HEARTED_REACTIONS = ("❤", "💩")  # the Hearted chat must allow both (start and stop following)
+# Bump it whenever what a check decides or says changes, so stored checks are redone at the
+# next start. A stored check without a version is version 1.
+CHECK_VERSION = 2
 STALE_HEARTED = (
     "this chat was last checked before the Hearted chat existed; send its @username here "
     "(or forward one of its posts) to check it again.",
@@ -86,6 +89,12 @@ class ChatCheck:
     # For a group: the channel it is the discussion group of (getChat's `linked_chat_id` of a
     # supergroup). Not `linked_id`, which for a channel is its discussion group.
     channel_id: int | None = None
+    version: int = CHECK_VERSION  # the CHECK_VERSION it was made with
+
+    @property
+    def stale(self) -> bool:
+        """Made by an older version of the bot, so it may decide or say something else now."""
+        return self.version < CHECK_VERSION
 
     @property
     def ok(self) -> bool:
@@ -104,7 +113,7 @@ class ChatCheck:
             "linked_status": self.linked_status,
             "linked_rights": [list(r) for r in self.linked_rights],
             "problems": list(self.problems), "hearted_problems": list(self.hearted_problems),
-            "channel_id": self.channel_id,
+            "channel_id": self.channel_id, "version": self.version,
         }
 
     @staticmethod
@@ -118,6 +127,7 @@ class ChatCheck:
             tuple(str(p) for p in data["hearted_problems"]) if "hearted_problems" in data
             else STALE_HEARTED,
             channel_id=data.get("channel_id"),  # absent in a check stored before it existed
+            version=int(data.get("version", 1)),
         )
 
 

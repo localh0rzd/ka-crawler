@@ -4,6 +4,7 @@ also have the delete right and allow ❤ and 💩; set and unset from the Menu (
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from contextlib import closing
 
 from ka_crawler.store import Store as KaStore
 from tgpost import ChatCheck, PostStore
+from tgpost.check import CHECK_VERSION
 from tgpost.testing import FakeTelegram
 
 from watcher.adminchat import encode_callback
@@ -111,6 +113,15 @@ def test_a_check_stored_before_the_hearted_checks_asks_for_a_new_check():
     del old["hearted_problems"]
     check = ChatCheck.from_dict(old)
     assert check.ok and not check.hearted_ok and "checked before" in check.hearted_problems[0]
+
+
+def test_a_check_keeps_its_version_and_one_stored_without_it_is_version_1():
+    check = ChatCheck("1", "channel", "x")
+    assert check.to_dict()["version"] == CHECK_VERSION and not check.stale
+    assert ChatCheck.from_dict(check.to_dict()) == check
+    old = check.to_dict()
+    del old["version"]
+    assert ChatCheck.from_dict(old).version == 1 and ChatCheck.from_dict(old).stale
 
 
 # ---- /hearted -------------------------------------------------------------------------------------
@@ -549,3 +560,48 @@ def test_a_hearted_chat_that_is_not_a_discussion_group_is_left_alone_at_start(
     with Running([], tg, db):
         wait_until(lambda: bool(texts(tg)))
     assert stored(db) == CH2 and not any("now its channel" in t for t in texts(tg))
+
+
+# ---- a check made by an older version is redone at start ----------------------------------------------
+OLD_HEARTED = ("❤️ and 💔 are not allowed as a reaction here; allow all reactions, or at least "
+               "❤️ and 💔.",)
+
+
+def store_old_check(db: Path, version: int) -> None:
+    """The News channel's stored check as an older bot made it: it wants 💔."""
+    with WatchStore(db) as store:
+        chat = store.known_chat(CH)
+        assert chat is not None
+        store.save_known_chat(CH, replace(
+            chat.check, hearted_problems=OLD_HEARTED, version=version))
+
+
+def test_a_check_from_an_older_version_is_redone_at_start_and_the_chat_can_be_chosen(
+    tg: FakeTelegram, db: Path
+):
+    with Running([], tg, db):
+        ready_report(tg)
+    store_old_check(db, 1)
+    chat = known(db, CH)
+    assert chat is not None and chat.check.stale and not chat.hearted_usable
+    with Running([], tg, db):
+        wait_until(lambda: bool(edits(tg)))
+        tg.message(ADMIN, "/hearted")
+        wait_until(lambda: len(texts(tg)) == 2)
+    chat = known(db, CH)
+    assert chat is not None and not chat.check.stale and chat.hearted_usable
+    assert "💔" not in edit_text(edits(tg)[0])
+    assert "News" in labels(by_method(tg, "sendMessage")[-1])
+    assert "💔" not in texts(tg)[-1]
+
+
+def test_a_check_of_the_current_version_is_not_redone_at_start(tg: FakeTelegram, db: Path):
+    with Running([], tg, db):
+        ready_report(tg)
+    store_old_check(db, CHECK_VERSION)
+    before = len(by_method(tg, "getChat"))
+    with Running([], tg, db):
+        pass
+    assert len(by_method(tg, "getChat")) == before and not edits(tg)
+    chat = known(db, CH)
+    assert chat is not None and chat.check.hearted_problems == OLD_HEARTED

@@ -87,6 +87,7 @@ class AdminListener:
         store = WatchStore(self._db_path)  # a connection of this thread
         try:
             if self._admin is not None:
+                self._recheck_stale(store, self._admin)
                 self._report_in_use(store, self._admin)
                 self._repair_hearted(store, self._admin)
             while not self._stop.is_set():
@@ -212,6 +213,15 @@ class AdminListener:
                 log.warning("could not report the Known chats to the new Admin chat: %s", exc)
             self._report_in_use(store, chat_id)
             self._repair_hearted(store, chat_id)
+
+    def _recheck_stale(self, store: WatchStore, admin: int) -> None:
+        """Known chats checked by an older version of the bot are checked again."""
+        if self._reporter is None:
+            return
+        try:
+            self._reporter.recheck_stale(store, admin)
+        except (TelegramError, sqlite3.Error) as exc:
+            log.warning("could not check the Known chats again: %s", exc)
 
     def _report_in_use(self, store: WatchStore, admin: int) -> None:
         """Chats in use that the bot never learned of from Telegram become Known chats."""

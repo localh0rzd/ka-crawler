@@ -443,6 +443,17 @@ class ChatReporter:
                 known = store.known_chat(known.chat_id) or known
             self._publish(store, admin, known)
 
+    def recheck_stale(self, store: WatchStore, admin: int) -> None:
+        """At the start: every Known chat whose stored check was made by an older version of
+        the bot (`CHECK_VERSION`) is checked afresh, stored and its report edited. Chats the bot
+        left are left alone."""
+        for known in store.known_chats():
+            if known.gone or not known.check.stale or known.chat_id == admin:
+                continue
+            store.save_known_chat(
+                known.chat_id, self._check(known.chat_id, known.check.kind, known.title))
+            self._publish(store, admin, store.known_chat(known.chat_id) or known)
+
     def report_in_use(self, store: WatchStore, admin: int) -> None:
         """Chats in use that are not Known chats (set in config.yaml, or by id, before the bot
         learned of chats from `my_chat_member`): resolved with getChat, checked, stored and

@@ -29,7 +29,7 @@ A one-time code the process writes to its log when a chat that is not the Admin 
 _Avoid_: token (that is the bot token), password, PIN
 
 **Known chat**:
-A channel or group the bot was added to and reported to the Admin chat, with the result of its rights check (for a channel, including its linked discussion group). Stored when first reported, from the bot's `my_chat_member` updates; its report message in the Admin chat is edited in place. Only a Known chat whose check passed can be the default chat.
+A channel or group the bot was added to and reported to the Admin chat, with the result of its rights check (for a channel, including its linked discussion group). Stored when first reported, from the bot's `my_chat_member` updates; its report message in the Admin chat is edited in place. A stored check made by an older version of the bot is redone at the next start. Only a Known chat whose check passed can be the default chat.
 _Avoid_: target, destination
 
 **Orchestrator**:

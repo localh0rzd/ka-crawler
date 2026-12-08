@@ -415,16 +415,19 @@ class Poster:
     def edit_message_text(
         self, chat_id: int | str, message_id: int, text: str, *,
         reply_markup: dict[str, Any] | None = None, paced: bool = True,
+        parse_mode: str | None = None,
     ) -> bool:
         """Replace the text (and the inline keyboard: none given removes it) of a message the
-        bot sent. "Message is not modified" counts as done; False when the message no longer
-        exists (the caller may send a new one). Other failures raise TelegramError. `paced` as in
-        `send_message`."""
+        bot sent; `parse_mode` ("HTML") as in `send_message`. "Message is not modified" counts
+        as done; False when the message no longer exists (the caller may send a new one). Other
+        failures raise TelegramError. `paced` as in `send_message`."""
         payload: dict[str, object] = {
             "chat_id": chat_id, "message_id": message_id, "text": text,
             "link_preview_options": {"is_disabled": True},
             "reply_markup": reply_markup if reply_markup is not None else {"inline_keyboard": []},
         }
+        if parse_mode is not None:
+            payload["parse_mode"] = parse_mode
         try:
             self._call("editMessageText", payload=payload, paced=paced)
         except TelegramError as exc:
@@ -435,6 +438,18 @@ class Poster:
                 return False
             raise
         return True
+
+    def edit_message_reply_markup(self, chat_id: int | str, message_id: int) -> None:
+        """Best effort: remove the inline keyboard of a message (for one Telegram will not
+        delete). Failures are logged, never raised."""
+        try:
+            self._call("editMessageReplyMarkup", paced=False, payload={
+                "chat_id": chat_id, "message_id": message_id,
+                "reply_markup": {"inline_keyboard": []},
+            })
+        except TelegramError as exc:
+            log.warning("could not remove the keyboard of message %s/%s: %s",
+                        chat_id, message_id, exc)
 
     def delete_message(self, chat_id: int | str, message_id: int) -> bool:
         """Best effort: delete a message (one of the bot's, or a user's where the bot has the

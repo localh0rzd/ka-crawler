@@ -35,6 +35,16 @@ raises `Refused(reason)` / `ConfigError` (nothing saved: the reason and a fresh 
 `save_watch` in `watchops.py` validates, stores and tells the Source. Single values of a Source
 are declared as `ValueField`s in `sources.py` and need no code here.
 
+One live Menu message: the Admin chat has exactly one (`Prompts.live`). A Menu screen sent as a
+new message (a command, a finished prompt, `finish`) deletes the previous one (its keyboard is
+stripped when Telegram refuses); a press edits its message in place. The commands that open the
+Menu (/menu, /start, /list, /edit, /add, /settings without arguments, /cancel) are deleted, and
+so is an invalid or expired reply. Home lists a line per Source (Watches, paused) and the
+default and Hearted chats. Every screen below Home ends with one `footer` row: [⬅ Back] to the
+parent, [↩ Card] on screens deeper than the card (unless Back goes there), [🏠 Menu] to Home.
+Screens: Chat (✅ on the current choice), Remove (confirm, then a result) and Edit as YAML are
+in place too; an invalid or outdated button answers with a toast.
+
 A button is `menu_button("screen", *args)` (`m:<screen>:<args>`, within the 64 bytes of
 `callback_data`); a Watch's button is `watch_button("screen", source, name, *args)`. A watch
 screen or action re-reads the Watch first, so a removed or renamed Watch turns into "This Watch
@@ -46,13 +56,13 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from watchconfig import ConfigError
 
 from .adminchat import (
-    PROMPT_CANCEL,
+    INVALID,
     AdminContext,
     Button,
     Dispatcher,
@@ -83,15 +93,20 @@ from .sources import (
 from .watchops import (
     add_watch,
     awaits_start,
+    forget_watch,
     get_path,
+    move_watch_chat,
     post_current,
+    remove_confirmation_text,
     rename_watch,
     save_settings,
     save_watch,
     set_paused,
     source_settings,
     start_watch,
+    switch_source,
     with_value,
+    yaml_text,
 )
 
 VERB = "m"  # every Menu button is `m:<screen>:<args...>`
@@ -140,15 +155,20 @@ CATS_ADD = "ca"  # [Add by id]: ask for comma-separated ids, args: source, token
 CATS_CLEAR = "cx"  # [Clear all] on the Categories screen: both lists go, args: source, token
 START = "st"  # [▶ Start] of a paused Watch that has not run: post current matches or silently
 START_GO = "sg"  # args: source, token, "post" | "quiet"
+CHAT = "ch"  # a Watch's Chat screen: the current choice and a button per usable chat
+CHAT_SET = "cq"  # a chat was chosen, args: source, token, chat id | "default"
+REMOVE = "rm"  # the in-place confirmation of removing a Watch (More ▸ Remove)
+REMOVE_GO = "rg"  # [Confirm remove], args: source, token
+EDITYAML = "ey"  # the Watch as YAML (More ▸ Edit as YAML)
 
 STALE = "This Watch no longer exists."
-INVALID = "This button is no longer valid."
 
 
 @dataclass(frozen=True)
 class Screen:
     text: str
     rows: Sequence[Sequence[Button]]
+    html: bool = False  # `text` is Telegram HTML
 
 
 @dataclass(frozen=True)
@@ -179,6 +199,19 @@ def back_button(screen: str, *args: str) -> Button:
     return ("⬅ Back", menu_button(screen, *args))
 
 
+HOME_BUTTON: Button = ("🏠 Menu", menu_button("home"))
+
+
+def footer(back: str, *args: str, view: WatchView | None = None) -> list[Button]:
+    """The last row of every screen below Home: [⬅ Back] to its parent `back` (with `args`),
+    [↩ Card] to the Watch's card when the screen is deeper than the card (`view`) and Back does
+    not go there already, and [🏠 Menu]."""
+    row = [back_button(back, *args)]
+    if view is not None and back != CARD:
+        row.append(("↩ Card", watch_button(CARD, view)))
+    return [*row, HOME_BUTTON]
+
+
 class Refused(Exception):
     """A reply that cannot be used (the text says why): nothing is saved, the prompt is asked
     again."""
@@ -192,6 +225,7 @@ class Done:
     note: str
     name: str | None = None
     screen: Callable[[WatchView], Screen] | None = None  # sent instead of the card
+    screen_name: str | None = None  # the Menu screen it is (`TERMS`, ...), for its prompts
 
 
 @dataclass(frozen=True)
@@ -228,7 +262,9 @@ class Menu:
         def register(
             handler: Callable[[AdminContext, Sequence[str]], Screen]
         ) -> Callable[[AdminContext, Sequence[str]], Screen]:
-            self._actions[name] = lambda ctx, args: ctx.show(*_unpack(handler(ctx, args)))
+            def run(ctx: AdminContext, args: Sequence[str]) -> None:
+                _show(ctx, handler(ctx, args))
+            self._actions[name] = run
             return handler
         return register
 
@@ -245,7 +281,7 @@ class Menu:
                 except (Refused, ConfigError) as exc:  # a toast; the screen stays, nothing saved
                     ctx.answer(str(exc))
                     return
-                ctx.show(*_unpack(screen))
+                _show(ctx, screen)
             self._actions[name] = run
             return handler
         return register
@@ -269,7 +305,7 @@ class Menu:
                     ctx.answer(str(exc))
                     return
                 ctx.screen = _screen_key(CARD, args)  # a redraw of the card: the same screen
-                ctx.show(*_unpack(self.card(ctx, view.source, view.name, note)))
+                _show(ctx, self.card(ctx, view.source, view.name, note))
             self._actions[name] = run
             return handler
         return register
@@ -334,7 +370,8 @@ class Menu:
                     ctx.answer(str(exc))
                     return
                 self.finish(ctx, view.source, done.name or view.name, done.note,
-                             ctx.message_id, prompt.card_id if prompt else None, screen=done.screen)
+                            ctx.message_id, prompt.card_id if prompt else None,
+                            screen=done.screen, screen_name=done.screen_name)
             self._actions[name] = run
             return handler
         return register
@@ -350,38 +387,50 @@ class Menu:
                 return
             try:
                 done = ask.apply(reply, WatchView(source, watch), text)
-            except (Refused, ConfigError) as exc:
+            except (Refused, ConfigError) as exc:  # the reply goes too: only the new prompt stays
                 reply.delete(prompt.message_id)
+                reply.delete(reply.reply_id)
                 reply.ask(f"Not changed: {exc}\n\n{ask.text}", on_reply,
                           card_id=prompt.card_id, buttons=ask.buttons)
                 return
             self.finish(reply, source, done.name or name, done.note,
-                         prompt.message_id, prompt.card_id, reply.reply_id, screen=done.screen)
+                        prompt.message_id, prompt.card_id, reply.reply_id,
+                        screen=done.screen, screen_name=done.screen_name)
 
         ctx.ask(ask.text, on_reply, card_id=card_id, buttons=ask.buttons)
 
     def finish(
         self, ctx: AdminContext, source: str, name: str, note: str, *replaced: int | None,
-        screen: Callable[[WatchView], Screen] | None = None
+        screen: Callable[[WatchView], Screen] | None = None, screen_name: str | None = None
     ) -> None:
-        """After an accepted answer: the card of the Watch (or `screen` of the re-read Watch)
-        is sent fresh at the bottom with the note, then the messages it replaces (the prompt,
-        the old card, the reply) are deleted."""
+        """After an accepted answer: the card of the Watch (or `screen`, named `screen_name`,
+        of the re-read Watch) is sent fresh at the bottom as the live Menu message with the
+        note, then the messages it replaces (the prompt, the old card, the reply) are deleted."""
         watch = _by_name(ctx, source, name)
         if watch is None:
             _say_stale(ctx)
         else:
             sent = (screen(WatchView(source, watch)) if screen
                     else self.card(ctx, source, name, note))
-            ctx.say(sent.text, buttons=sent.rows,
-                    screen=None if screen else _screen_key(CARD, [source, watch_token(name)]))
+            key = _screen_key(screen_name or CARD, [source, watch_token(name)]) if (
+                screen_name or not screen) else None
+            ctx.say(sent.text, html_text=sent.html, buttons=sent.rows, screen=key, menu=True)
         for message_id in replaced:
             ctx.delete(message_id)
 
     # ---- opening ----------------------------------------------------------------------------
     def open(self, ctx: AdminContext, screen: str, *args: str) -> None:
-        """Send a screen as a new message (a command; no pressed button to edit)."""
-        self._actions[screen](replace(ctx, message_id=None, screen=_screen_key(screen, args)), args)
+        """Send a screen as a new message, the live Menu message (a command; no pressed button
+        to edit)."""
+        ctx.message_id = None
+        ctx.screen = _screen_key(screen, args)
+        self._actions[screen](ctx, args)
+
+    def open_home(self, ctx: AdminContext, note: str = "") -> None:
+        """Send Home as the live Menu message, `note` on top."""
+        ctx.message_id = None
+        ctx.screen = _screen_key(HOME, [])
+        _show(ctx, home_screen(ctx, note))
 
     def open_card(self, ctx: AdminContext, source: str, name: str) -> None:
         self.open(ctx, CARD, source, watch_token(name))
@@ -392,7 +441,8 @@ class Menu:
         assert watch is not None
         view = WatchView(source, watch)
         rows = self.screen_rows(CARD, ctx, view)
-        rows.append([("⬅ Watches", menu_button(WATCHES, str(_page_of(ctx, source, name))))])
+        rows.append([("⬅ Watches", menu_button(WATCHES, str(_page_of(ctx, source, name)))),
+                     HOME_BUTTON])
         return Screen((f"{note}\n\n" if note else "") + card_text(ctx, view), rows)
 
     def remember_offer(self, places: list[Place], card_id: int | None) -> str:
@@ -428,7 +478,7 @@ class Menu:
     def handle(self, ctx: AdminContext, args: Sequence[str]) -> None:
         action = self._actions.get(args[0]) if args else None
         if action is None:
-            ctx.say(INVALID)
+            ctx.answer(INVALID)
             return
         ctx.screen = _screen_key(args[0], args[1:]) if args else None
         try:
@@ -467,8 +517,8 @@ def _by_code[F: _Coded](fields: Iterable[F], code: str) -> F:
     raise Refused(INVALID)
 
 
-def _unpack(screen: Screen) -> tuple[str, Sequence[Sequence[Button]]]:
-    return screen.text, screen.rows
+def _show(ctx: AdminContext, screen: Screen) -> None:
+    ctx.show(screen.text, screen.rows, html_text=screen.html)
 
 
 def _by_name(ctx: AdminContext, source: str, name: str) -> Mapping[str, Any] | None:
@@ -476,16 +526,19 @@ def _by_name(ctx: AdminContext, source: str, name: str) -> Mapping[str, Any] | N
 
 
 def _stale() -> Screen:
-    return Screen(STALE, [[("⬅ Watches", menu_button(WATCHES, "0"))]])
+    return Screen(STALE, [[("⬅ Watches", menu_button(WATCHES, "0")), HOME_BUTTON]])
 
 
 def _show_stale(ctx: AdminContext) -> None:
-    ctx.show(*_unpack(_stale()))
+    _show(ctx, _stale())
 
 
 def _say_stale(ctx: AdminContext) -> None:
+    """After a reply to a Watch that is gone: the stale screen as the live Menu message; the
+    reply goes."""
     screen = _stale()
-    ctx.say(screen.text, buttons=screen.rows)
+    ctx.say(screen.text, buttons=screen.rows, menu=True)
+    ctx.delete(ctx.reply_id)
 
 
 # ---- the Watches screen -------------------------------------------------------------------------
@@ -506,7 +559,34 @@ def _page_of(ctx: AdminContext, source: str, name: str) -> int:
     return 0
 
 
-def watches_screen(ctx: AdminContext, page: int) -> Screen:
+def _source_line(spec: SourceSpec, paused: Sequence[bool], on: bool) -> str:
+    """One line about a Source: its Watch count and how many are paused."""
+    summary = (f"{len(paused)} Watch{'es' if len(paused) != 1 else ''}"
+               f"{f', {sum(paused)} paused' if any(paused) else ''}" if paused else "no Watches")
+    return f"{spec.title}{'' if on else ' (off)'}: {summary}"
+
+
+def home_screen(ctx: AdminContext, note: str = "") -> Screen:
+    """Home: a line per Source (Watches, paused), the default chat and the Hearted chat, then
+    the buttons."""
+    flat = _flat_watches(ctx)
+    enabled = ctx.store.enabled_sections()
+    lines = [_source_line(spec, [paused for src, _, paused in flat if src == source],
+                          source in enabled) for source, spec in SOURCES.items()]
+    default = ctx.store.chat_settings().get("default_chat_id")
+    hearted = ctx.store.hearted_chat()
+    lines.append("Default chat: " + (chat_label(ctx.store, default) if default is not None
+                                     else "not set"))
+    lines.append("Hearted chat: " + (chat_label(ctx.store, hearted.chat_id) if hearted is not None
+                                     else "not set"))
+    text = (f"{note}\n\n" if note else "") + "Menu\n" + "\n".join(lines) + "\n/help lists the commands."
+    return Screen(text, [
+        [("Watches", menu_button(WATCHES, "0")), ("Add Watch", menu_button(ADD))],
+        [("Chats", menu_button("chats")), ("Settings", menu_button(SETTINGS))],
+    ])
+
+
+def watches_screen(ctx: AdminContext, page: int, note: str = "") -> Screen:
     flat = _flat_watches(ctx)
     pages = max(1, -(-len(flat) // PAGE_SIZE))
     page = min(max(page, 0), pages - 1)
@@ -519,9 +599,7 @@ def watches_screen(ctx: AdminContext, page: int) -> Screen:
             continue
         mine = [paused for src, _, paused in flat if src == source]
         on = source in enabled
-        summary = (f"{len(mine)} Watch{'es' if len(mine) != 1 else ''}"
-                   f"{f', {sum(mine)} paused' if any(mine) else ''}" if mine else "no Watches")
-        lines.append(f"{spec.title}{'' if on else ' (off)'}: {summary}")
+        lines.append(_source_line(spec, mine, on))
         switches.append((f"Switch {'off' if on else 'on'} {spec.title}",
                          encode_callback("source", source, "off" if on else "on")))
     if not flat:
@@ -540,8 +618,8 @@ def watches_screen(ctx: AdminContext, page: int) -> Screen:
             nav.append(("▶", menu_button(WATCHES, str(page + 1))))
         rows.append(nav)
     rows += [[button] for button in switches]
-    rows.append([back_button(HOME)])
-    return Screen(text, rows)
+    rows.append(footer(HOME))
+    return Screen((f"{note}\n\n" if note else "") + text, rows)
 
 
 # ---- the Watch card -----------------------------------------------------------------------------
@@ -654,7 +732,7 @@ def _multi_screen(view: WatchView, field: MultiField, note: str = "") -> Screen:
     rows = [[(f"{'✅' if value in chosen else '⬜'} {label}",
               watch_button(MULTI_FLIP, view, field.code, value))] for value, label in field.options]
     rows.append([("Default", watch_button(MULTI_DEFAULT, view, field.code))])
-    rows.append([back_button(CARD, view.source, view.token)])
+    rows.append(footer(CARD, view.source, view.token))
     shown = ", ".join(label for value, label in field.options if value in chosen)
     unset = get_path(view.watch, field.path) is None
     text = (f"{field.label} of {source_title(view.source)} Watch '{view.name}'\n"
@@ -703,8 +781,8 @@ def _terms_screen(view: WatchView, field: TermField, note: str = "") -> Screen:
         for index, term in enumerate(terms)]
     rows.append([("Add", watch_button(TERM_ADD, view, field.code)),
                  *([("Clear all", watch_button(TERM_CLEAR, view, field.code))] if terms else [])])
-    rows.append([back_button(MATCH, view.source, view.token) if field.group == "match"
-                 else back_button(TERM_GROUP, view.source, view.token, field.group)])
+    rows.append(footer(MATCH, view.source, view.token, view=view) if field.group == "match"
+                else footer(TERM_GROUP, view.source, view.token, field.group, view=view))
     text = (f"{field.label} of {source_title(view.source)} Watch '{view.name}'\n"
             + (f"\n{_terms_text(view.watch, field)}" if terms else "\nNo terms.")
             + "\n\nPress ❌ to remove a term, Add to send more.")
@@ -802,6 +880,7 @@ def _ask_new(
             lines = add_watch(reply, source, watch, paused=True)
         except (Refused, ConfigError) as exc:
             reply.delete(prompt.message_id)
+            reply.delete(reply.reply_id)
             _ask_new(menu, reply, source, prompt.card_id, name, todo, values,
                      f"Not added: {exc}\n\n")
             return
@@ -850,7 +929,7 @@ def settings_screen() -> Screen:
             "/settings <source> with a YAML block sets them all at once." if rows
             else "No Source has settings.")
     text += "\nThe Hearted chat is for all Sources."
-    return Screen(text, [*rows, [("Hearted chat", menu_button(HEARTED))], [back_button(HOME)]])
+    return Screen(text, [*rows, [("Hearted chat", menu_button(HEARTED))], footer(HOME)])
 
 
 def hearted_screen(ctx: AdminContext, note: str = "") -> Screen:
@@ -884,7 +963,7 @@ def hearted_screen(ctx: AdminContext, note: str = "") -> Screen:
         lines.append("It does not pass the checks any more; see its report in /chats.")
     if current is not None:
         rows.append([("Unset", menu_button(HEARTED_UNSET))])
-    rows.append([back_button(SETTINGS)])
+    rows.append(footer(SETTINGS))
     return Screen((f"{note}\n\n" if note else "") + "\n".join(lines), rows)
 
 
@@ -896,16 +975,18 @@ def source_settings_screen(ctx: AdminContext, spec: SourceSpec, note: str = "") 
     text = (f"{note}\n\n" if note else "") + f"{spec.title} settings:\n" + "\n".join(lines)
     rows: list[list[Button]] = [[(field.label, menu_button(SETTING, spec.name, field.code))]
                                 for field in spec.settings_fields]
-    return Screen(text, [*rows, [back_button(SETTINGS)]])
+    return Screen(text, [*rows, footer(SETTINGS)])
 
 
 def _finish_settings(
     ctx: AdminContext, spec: SourceSpec, note: str, *replaced: int | None
 ) -> None:
     """After an accepted answer: the Source's settings are sent fresh at the bottom with the
-    note, then the messages they replace (the prompt, the old screen, the reply) are deleted."""
+    note as the live Menu message, then the messages they replace (the prompt, the old screen,
+    the reply) are deleted."""
     screen = source_settings_screen(ctx, spec, note)
-    ctx.say(screen.text, buttons=screen.rows)
+    ctx.say(screen.text, buttons=screen.rows, screen=_screen_key(SETTINGS_SOURCE, [spec.name]),
+            menu=True)
     for message_id in replaced:
         ctx.delete(message_id)
 
@@ -922,6 +1003,7 @@ def _ask_setting(
             note = save_settings(reply, spec.name, new)
         except (Refused, ConfigError) as exc:
             reply.delete(prompt.message_id)
+            reply.delete(reply.reply_id)
             _ask_setting(reply, spec, field, text, prompt.card_id, f"Not changed: {exc}\n\n")
             return
         _finish_settings(reply, spec, f"{field.label} changed; {note}",
@@ -1007,8 +1089,9 @@ def _ask_city(
         rows: list[list[Button]] = [[(place.label, watch_button(LOCATION_PICK, current, key, str(i)))]
                                     for i, place in enumerate(places)]
         rows.append([("Type again", watch_button(LOCATION_AGAIN, current, key)),
-                     ("Cancel", encode_callback(PROMPT_CANCEL))])
-        reply.say(f"Which place for '{name}'?", buttons=rows)
+                     ("Cancel", watch_button(CARD, current))])  # back to the card, in place
+        reply.say(f"Which place for '{name}'?", buttons=rows,
+                  screen=_screen_key(LOCATION_PICK, [source, watch_token(name)]), menu=True)
         reply.delete(reply.reply_id)
 
     ctx.ask(error + text, on_reply, card_id=card_id,
@@ -1072,7 +1155,7 @@ def _categories_screen(menu: Menu, ctx: AdminContext, view: WatchView, note: str
                  ("Add by id", watch_button(CATS_ADD, view))])
     if any(ids for _, _, ids in lists):
         rows.append([("Clear all", watch_button(CATS_CLEAR, view))])
-    rows.append([back_button(CARD, view.source, view.token)])
+    rows.append(footer(CARD, view.source, view.token))
     shown = "\n".join(
         f"{title}: {', '.join(_category_label(tree, cid) for cid in ids) or UNSET}"
         for _, title, ids in lists)
@@ -1105,13 +1188,13 @@ def _browse_screen(view: WatchView, tree: Mapping[int, CategoryNode], level: int
         [(f"{mark(node.id)}{_short(node.name)}", watch_button(CATS_BROWSE, view, str(node.id)))]
         for node in tree.values() if node.parent == parent]
     if level == TOP:
-        back = back_button(CATS, view.source, view.token)
+        back = footer(CATS, view.source, view.token, view=view)
         text = "Pick a category group."
     else:
         here = tree[level]
         rows.append([("Include", watch_button(CATS_SET, view, INCLUDE, str(level))),
                      ("Exclude", watch_button(CATS_SET, view, EXCLUDE, str(level)))])
-        back = back_button(CATS_BROWSE, view.source, view.token, str(here.parent or TOP))
+        back = footer(CATS_BROWSE, view.source, view.token, str(here.parent or TOP), view=view)
         trail: list[str] = []
         node: CategoryNode | None = here
         while node is not None:
@@ -1121,7 +1204,7 @@ def _browse_screen(view: WatchView, tree: Mapping[int, CategoryNode], level: int
                   else "")
         text = " ▸ ".join(reversed(trail)) + f" ({level}){status}" + (
             "" if len(rows) > 1 else "\nNo subcategories.")
-    rows.append([back])
+    rows.append(back)
     return Screen(f"Categories of {source_title(view.source)} Watch '{view.name}'\n\n{text}", rows)
 
 
@@ -1132,12 +1215,11 @@ def register(d: Dispatcher) -> Menu:
     menu = Menu()
     d.callback(VERB)(menu.handle)
 
+    d.on_expired = menu.open_home  # a reply to a prompt that is gone: Home with the sentence
+
     @menu.screen(HOME)
     def _home(ctx: AdminContext, args: Sequence[str]) -> Screen:
-        return Screen("Menu. /help lists the commands.", [
-            [("Watches", menu_button(WATCHES, "0")), ("Add Watch", menu_button("add"))],
-            [("Chats", menu_button("chats")), ("Settings", menu_button("settings"))],
-        ])
+        return home_screen(ctx)
 
     @menu.screen(WATCHES)
     def _watches(ctx: AdminContext, args: Sequence[str]) -> Screen:
@@ -1150,14 +1232,13 @@ def register(d: Dispatcher) -> Menu:
             "it is stored paused until you start it. /add <source> with a YAML block adds a "
             "complete Watch at once.",
             [[(spec.title, menu_button(ADD_SOURCE, name)) for name, spec in SOURCES.items()],
-             [back_button(HOME)]])
+             footer(HOME)])
 
     @menu.action(ADD_SOURCE)
     def _add_source(ctx: AdminContext, args: Sequence[str]) -> None:
         source = _arg(args, 0)
         if source not in SOURCES:
-            ctx.say(INVALID)
-            return
+            raise Refused(INVALID)
         spec = SOURCES[source]
         todo = tuple(f for code in spec.new_fields for f in spec.value_fields if f.code == code)
         _ask_new(menu, ctx, source, ctx.message_id, None, todo, {})
@@ -1176,16 +1257,17 @@ def register(d: Dispatcher) -> Menu:
         if known is None:
             raise Refused("That chat is not known (any more).")
         target, reason = hearted_target(ctx, known)
-        if reason is not None:
-            ctx.say(f'"{known.title}" can\'t be the Hearted chat: {reason}')
-            raise Refused("Can't be the Hearted chat: see the message.")
+        if reason is not None:  # the refusal is the note of the Hearted screen
+            _show(ctx, hearted_screen(
+                ctx, f'"{known.title}" can\'t be the Hearted chat: {reason}'))
+            return
         copying = apply_hearted(ctx, target)
-        ctx.show(*_unpack(hearted_screen(ctx, f"{hearted_set_text(known, target)} {copying}")))
+        _show(ctx, hearted_screen(ctx, f"{hearted_set_text(known, target)} {copying}"))
 
     @menu.action(HEARTED_UNSET)
     def _hearted_unset(ctx: AdminContext, args: Sequence[str]) -> None:
         text = apply_hearted(ctx, None)
-        ctx.show(*_unpack(hearted_screen(ctx, f"Hearted chat unset. {text}")))
+        _show(ctx, hearted_screen(ctx, f"Hearted chat unset. {text}"))
 
     @menu.screen(SETTINGS_SOURCE)
     def _settings_source(ctx: AdminContext, args: Sequence[str]) -> Screen:
@@ -1225,10 +1307,57 @@ def register(d: Dispatcher) -> Menu:
     def _more(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
         token = view.token
         return Screen(f"More for {source_title(view.source)} Watch '{view.name}'", [
-            [("Edit as YAML", encode_callback("edityaml", view.source, token))],
-            [("Remove", encode_callback("remove", view.source, token))],
-            [back_button(CARD, view.source, token)],
+            [("Edit as YAML", watch_button(EDITYAML, view))],
+            [("Remove", watch_button(REMOVE, view))],
+            footer(CARD, view.source, token),
         ])
+
+    @menu.watch_screen(EDITYAML)
+    def _edit_yaml(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        return Screen(yaml_text(view.source, view.watch),
+                      [footer(MORE, view.source, view.token, view=view)], html=True)
+
+    @menu.watch_screen(REMOVE)
+    def _remove(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        return Screen(remove_confirmation_text(ctx, view.source, view.watch), [
+            [("Confirm remove", watch_button(REMOVE_GO, view))],
+            footer(MORE, view.source, view.token, view=view)])
+
+    @menu.watch_screen(REMOVE_GO)
+    def _remove_go(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        note = forget_watch(ctx, view.source, view.watch)
+        if note is None:  # it did not work; the Admin chat was told why
+            raise Refused("Not removed: see the message below.")
+        return Screen(note, [[("⬅ Watches", menu_button(WATCHES, "0")), HOME_BUTTON]])
+
+    @menu.watch_screen(CHAT)
+    def _chat(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        current = view.watch.get("chat_id")
+        rows = [[(f"{'✅ ' if known.chat_id == current else ''}{known.title}",
+                  watch_button(CHAT_SET, view, str(known.chat_id)))]
+                for known in ctx.store.known_chats() if known.usable]
+        rows.append([(f"{'✅ ' if current is None else ''}default",
+                      watch_button(CHAT_SET, view, "default"))])
+        rows.append(footer(CARD, view.source, view.token))
+        now = (f"It posts to {chat_label(ctx.store, current)}." if current is not None
+               else "It follows the default chat.")
+        return Screen(f"Where should '{view.name}' post? {now} \"default\" removes its chat_id.",
+                      rows)
+
+    @menu.watch_action(CHAT_SET)
+    def _chat_set(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> str:
+        return move_watch_chat(ctx, view.source, view.watch, _arg(args, 0)).note
+
+    @d.callback("source")
+    def _source_switch(ctx: AdminContext, args: Sequence[str]) -> None:
+        source, state = (list(args) + ["", ""])[:2]
+        if source not in SOURCES or state not in ("on", "off"):
+            ctx.answer(INVALID)
+            return
+        note = switch_source(ctx, source, state == "on")
+        ctx.answer()
+        ctx.screen = _screen_key(WATCHES, ["0"])
+        _show(ctx, watches_screen(ctx, 0, note))
 
     @menu.watch_screen(MATCH)
     def _match(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
@@ -1237,7 +1366,7 @@ def register(d: Dispatcher) -> Menu:
                  for field in spec.card_fields if field.group == "match"]
         return Screen(
             f"Match for {spec.title} Watch '{view.name}'\n\n" + "\n".join(lines),
-            [*menu.screen_rows(MATCH, ctx, view), [back_button(CARD, view.source, view.token)]])
+            [*menu.screen_rows(MATCH, ctx, view), footer(CARD, view.source, view.token)])
 
     @menu.screen_section(MATCH, order=10)
     def _match_values(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
@@ -1246,7 +1375,7 @@ def register(d: Dispatcher) -> Menu:
     @menu.card_section(order=30)
     def _delivery(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
         rows = _toggle_rows(view, "delivery")
-        chat = ("Chat", encode_callback("chgchat", view.source, view.token))
+        chat = ("Chat", watch_button(CHAT, view))
         if rows and len(rows[-1]) < 3:  # the chat is where the posts go: in the Delivery row
             rows[-1].append(chat)
             return rows
@@ -1337,7 +1466,8 @@ def register(d: Dispatcher) -> Menu:
             else:
                 note = _save_terms(ctx, view, field, current + added,
                                    f"Added {', '.join(f'{t!r}' for t in added)}.")
-            return Done(note, screen=lambda fresh: _terms_screen(fresh, field, note))
+            return Done(note, screen=lambda fresh: _terms_screen(fresh, field, note),
+                        screen_name=TERMS)
         return Ask(text, apply)
 
     @menu.watch_screen(TERM_GROUP)
@@ -1348,7 +1478,7 @@ def register(d: Dispatcher) -> Menu:
             f"{group.label} of {source_title(view.source)} Watch '{view.name}'\n\n"
             + "\n".join(lines),
             [[(f"{f.short} ▸", watch_button(TERMS, view, f.code)) for f in group.fields],
-             [back_button(CARD, view.source, view.token)]])
+             footer(CARD, view.source, view.token)])
 
     @menu.screen_section(MATCH, order=5)
     def _match_terms(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
@@ -1382,9 +1512,11 @@ def register(d: Dispatcher) -> Menu:
         if view is None:
             _show_stale(ctx)
             return
-        offered = menu.take_offer(_arg(args, 2))
-        ctx.delete(ctx.message_id)
-        _ask_city(menu, ctx, view, offered[1] if offered else None)
+        menu.take_offer(_arg(args, 2))
+        # the suggestions turn back into the card, which asks again: Cancel then leaves a card
+        ctx.screen = _screen_key(CARD, [view.source, view.token])
+        _show(ctx, menu.card(ctx, view.source, view.name))
+        _ask_city(menu, ctx, view, ctx.message_id)
 
     @menu.action(LOCATION_PICK)
     def _location_pick(ctx: AdminContext, args: Sequence[str]) -> None:
@@ -1403,7 +1535,7 @@ def register(d: Dispatcher) -> Menu:
             rows = _radius_rows(field, lambda km: watch_button(
                 LOCATION_RADIUS, view, args[2], args[3], str(km)))
             ctx.show(f"How far around {place.label} for '{view.name}'?",
-                     [*rows, [("Cancel", encode_callback(PROMPT_CANCEL))]])
+                     [*rows, [("Cancel", watch_button(CARD, view))]])
             return
         _finish_place(menu, ctx, view, place, radius, offered[1])
 
@@ -1433,7 +1565,7 @@ def register(d: Dispatcher) -> Menu:
         place = get_path(view.watch, (field.label_key,)) or "its place"
         return Screen(f"Radius around {place} for '{view.name}'\nNow: "
                       f"{f'{current} km' if current is not None else UNSET}",
-                      [*rows, [back_button(CARD, view.source, view.token)]])
+                      [*rows, footer(CARD, view.source, view.token)])
 
     @menu.watch_action(RADIUS_SET)
     def _radius_set(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> str:
@@ -1582,7 +1714,7 @@ def register(d: Dispatcher) -> Menu:
             "records them, and only new items are posted after that.",
             [[("Post current matches", watch_button(START_GO, view, "post")),
               ("Start silently", watch_button(START_GO, view, "quiet"))],
-             [back_button(CARD, view.source, view.token)]])
+             footer(CARD, view.source, view.token)])
 
     @menu.watch_action(START_GO)
     def _start_go(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> str:
@@ -1614,6 +1746,7 @@ def register(d: Dispatcher) -> Menu:
     @d.command("menu", "open the menu: buttons for the Watches and their settings")
     def _menu_command(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
         menu.open(ctx, HOME)
+        ctx.delete(message.get("message_id"))  # the command has done its job
 
     d.command("start", "")(_menu_command)  # what Telegram sends when a chat with the bot is opened
     return menu

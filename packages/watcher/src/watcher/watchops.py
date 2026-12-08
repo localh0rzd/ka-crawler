@@ -1,19 +1,23 @@
-"""What pausing, renaming, changing and "post current matches" do to a Watch, shared by the
-commands and the buttons of the Menu. Most return the sentence to tell the Admin chat."""
+"""What pausing, renaming, changing, moving to another chat, removing and "post current
+matches" do to a Watch, shared by the commands and the buttons of the Menu. Most return the
+sentence to tell the Admin chat."""
 
 from __future__ import annotations
 
 import copy
+import html
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from watchconfig import ConfigError
 
-from .adminchat import AdminContext
+from .adminchat import AdminContext, watch_yaml
 from .progress import waiting_text
-from .source import PostCurrent, Rename, Reseed, StatusMessage
+from .source import Forget, PostCurrent, Rename, Reseed, StatusMessage
 from .sources import SOURCES, source_title
+from .state import followed_count
 
 
 def get_path(watch: Mapping[str, Any], path: Sequence[str]) -> Any:
@@ -196,3 +200,102 @@ def save_settings(ctx: AdminContext, source: str, new: Mapping[str, Any]) -> str
     ctx.control.changed(source)
     when = "at its next cycle" if ctx.control.is_running(source) else "when it starts"
     return f"{source_title(source)} settings saved; they apply {when}."
+
+
+def applies_when(ctx: AdminContext, source: str) -> str:
+    """When a change to the Source's Watches takes effect."""
+    title = source_title(source)
+    if not ctx.store.is_enabled(source):
+        return f"{title} is switched off; switch it on in /list for this to take effect."
+    return ("It applies at the next cycle." if ctx.control.is_running(source)
+            else f"{title} starts now.")
+
+
+def checked_text(lines: Sequence[str]) -> str:
+    """What the network and chat checks found, as the end of a reply ("" when nothing)."""
+    return "\nChecked: " + "; ".join(lines) + "." if lines else ""
+
+
+@dataclass(frozen=True)
+class ChatMove:
+    note: str  # what to tell the user
+    changed: bool  # False: the Watch already posts there, nothing was stored
+
+
+def move_watch_chat(
+    ctx: AdminContext, source: str, old: Mapping[str, Any], choice: str
+) -> ChatMove:
+    """Move the Watch's future Posts to the Known chat `choice` (its id), or to the default chat
+    (`choice` "default": the `chat_id` key goes). Nothing is seeded or posted again. Raises
+    ConfigError, changing nothing, for a chat that is unknown or unusable or that fails the check."""
+    name = old["name"]
+    new = {k: v for k, v in old.items() if k != "chat_id"}
+    if choice == "default":
+        where = "the default chat"
+    else:
+        known = ctx.store.known_chat(int(choice)) if re.fullmatch(r"-?\d+", choice) else None
+        if known is None or not known.usable:
+            raise ConfigError("That chat is not available (unknown or not usable).")
+        new["chat_id"] = known.chat_id
+        where = f'"{known.title}"'
+    if new == dict(old):
+        return ChatMove(f"Nothing changed: '{name}' already posts to {where}.", False)
+    lines: list[str] = []
+    if "chat_id" in new:
+        try:
+            lines = ctx.control.check_watch(source, {SOURCES[source].watch_key: [dict(new)]}, name)
+        except ConfigError as exc:
+            raise ConfigError(f"Not changed: {exc}") from exc
+    ctx.store.upsert_watch(source, new)
+    ctx.control.changed(source)  # chat_id is no fetch key: no Reseed, nothing posted again
+    paused = (" It is paused: Resume it in /list for this to take effect."
+              if name in ctx.store.paused_names(source) else "")
+    return ChatMove(f"'{name}' now posts to {where}. {applies_when(ctx, source)}{paused}\n"
+                    f"Items already seen are not posted again.{checked_text(lines)}", True)
+
+
+def remove_confirmation_text(ctx: AdminContext, source: str, watch: Mapping[str, Any]) -> str:
+    """What removing the Watch deletes and keeps, to be confirmed."""
+    kept = followed_count(ctx.store.path, source, watch["name"])
+    stay = (f" {kept} Hearted item{'s' if kept != 1 else ''} stay{'' if kept != 1 else 's'} "
+            "followed (their records and Message map are kept): they are still re-checked and "
+            "their Posts edited, but never deleted for no longer matching." if kept else "")
+    return (f"Remove {source_title(source)} Watch '{watch['name']}'? Its seen "
+            "items, Message map and hearts are deleted, so a Watch with this name starts "
+            f"again like a first run. Its Posts stay in their chats.{stay} "
+            "This cannot be undone.")
+
+
+def forget_watch(ctx: AdminContext, source: str, watch: Mapping[str, Any]) -> str | None:
+    """Remove the Watch and its state (between two cycles of a running Source); what to tell
+    the user. None when it did not work: the Admin chat was told why."""
+    name = watch["name"]
+    running = ctx.control.is_running(source)
+    ctx.control.changed(source, Forget(name))
+    if not running and any(w["name"] == name for w in ctx.store.watches(source)):
+        return None
+    return (f"'{name}' is removed as soon as the current cycle of "
+            f"{source_title(source)} has ended; you get a message then."
+            if running else f"Removed '{name}' and its state. Its Posts stay in their chats.")
+
+
+def switch_source(ctx: AdminContext, source: str, on: bool) -> str:
+    """Switch a Source on or off (its Watches and state are kept); what to tell the user."""
+    ctx.store.set_enabled(source, on)
+    ctx.control.changed(source)
+    title = source_title(source)
+    if not on:
+        return (f"{title} is switched off. It stops after its current cycle; its Watches "
+                "and state are kept.")
+    if not ctx.store.watches(source):
+        return f"{title} is switched on, but has no Watches yet. It starts with the first one."
+    return f"{title} is switched on. It starts now."
+
+
+def yaml_text(source: str, watch: Mapping[str, Any]) -> str:
+    """The Watch as YAML with how to change it: Telegram HTML (a `<pre>` block)."""
+    name = watch["name"]
+    return (f"{source_title(source)} Watch '{name}', as it is now:\n"
+            f"<pre>{html.escape(watch_yaml(watch))}</pre>\nTo change it, send /edit {name} with "
+            "the complete new YAML underneath (or attached as a .yaml file). The name cannot be "
+            "changed here; /rename does that.")

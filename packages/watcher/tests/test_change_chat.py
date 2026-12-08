@@ -10,7 +10,7 @@ import pytest
 import yaml
 from tgpost.testing import FakeTelegram, TgRequest
 
-from watcher.adminchat import encode_callback, watch_token
+from watcher.adminchat import TOAST_LIMIT, encode_callback, watch_token
 from watcher.menu import menu_button
 from watcher.testing import FakeSource, wait_until
 from watcher.watchstore import WatchStore
@@ -48,7 +48,7 @@ def watch(db: Path, name: str = "tech") -> dict[str, Any]:
 
 
 def change_button(source: str, name: str) -> str:
-    return encode_callback("chgchat", source, watch_token(name))
+    return menu_button("ch", source, watch_token(name))
 
 
 def cards(tg: FakeTelegram) -> list[TgRequest]:
@@ -79,10 +79,46 @@ def test_change_chat_lists_only_usable_chats_by_title_plus_default(tg: FakeTeleg
     with Running([], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
         known_chats(tg)
         tg.press(ADMIN, change_button("mydealz", "tech"))
-        wait_until(lambda: len(texts(tg)) == 3)
-    asked = by_method(tg, "sendMessage")[-1]
-    assert [label for label, _ in buttons(asked)] == ["News", "default"]  # Deals is unusable
+        wait_until(lambda: bool(edits(tg)))
+    asked = edits(tg)[-1]  # the Chat screen replaces the card in place
+    assert [label for label, _ in buttons(asked)] == [
+        "News", "✅ default", "⬅ Back", "🏠 Menu"]  # Deals is unusable; ✅ marks the current one
     assert "tech" in asked.text
+
+
+def test_the_chat_screen_marks_the_current_chat_and_the_legacy_button_still_works(
+    tg: FakeTelegram, db: Path
+):
+    with_watches(db, tech=CH)
+    with Running([], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        known_chats(tg)
+        tg.press(ADMIN, change_button("mydealz", "tech"))
+        wait_until(lambda: bool(edits(tg)))
+        tg.press(ADMIN, encode_callback("chgchat", "mydealz", watch_token("tech")))
+        wait_until(lambda: len(texts(tg)) == 3)
+    assert [label for label, _ in buttons(edits(tg)[-1])] == [
+        "✅ News", "default", "⬅ Back", "🏠 Menu"]
+    assert "Where should 'tech' post?" in texts(tg)[-1]
+
+
+def test_choosing_a_chat_on_the_chat_screen_saves_and_shows_the_card_with_the_note(
+    tg: FakeTelegram, db: Path
+):
+    with_watches(db, tech=None)
+    src = FakeSource("mydealz")
+    with Running([src], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        known_chats(tg)
+        wait_until(lambda: src.polls >= 1)
+        tg.press(ADMIN, menu_button("cq", "mydealz", watch_token("tech"), str(CH)))
+        wait_until(lambda: bool(edits(tg)) and bool(src.applied))
+        tg.press(ADMIN, menu_button("cq", "mydealz", watch_token("tech"), "-77"), query_id="bad")
+        wait_until(lambda: len(by_method(tg, "answerCallbackQuery")) == 2)
+    assert watch(db)["chat_id"] == CH
+    [(_, changes)] = src.applied
+    assert changes == []
+    assert "'tech' now posts to" in edits(tg)[-1].text and "Chat: News" in edits(tg)[-1].text
+    assert by_method(tg, "answerCallbackQuery")[-1].json == {
+        "callback_query_id": "bad", "text": "That chat is not available (unknown or not usable)."}
 
 
 def test_choosing_a_chat_moves_future_posts_without_reseed_or_repost(tg: FakeTelegram, db: Path):
@@ -112,6 +148,25 @@ def test_the_chat_check_runs_when_a_chat_is_chosen(tg: FakeTelegram, db: Path):
         tg.press(ADMIN, encode_callback("setchat", "mydealz", watch_token("tech"), str(CH)))
         wait_until(lambda: len(texts(tg)) == 3)
     assert texts(tg)[-1].startswith("Not changed:")
+    assert "chat_id" not in watch(db)
+
+
+def test_a_long_refusal_on_the_chat_screen_is_cut_in_the_toast_and_sent_in_full(
+    tg: FakeTelegram, db: Path
+):
+    with_watches(db, tech=None)
+    with Running([], tg, db, source_builder=ChatSources()):  # type: ignore[arg-type]
+        known_chats(tg)
+        tg.members[CH] = {"status": "left"}  # the check fails with a long reason
+        tg.press(ADMIN, menu_button("cq", "mydealz", watch_token("tech"), str(CH)))
+        wait_until(lambda: bool(by_method(tg, "answerCallbackQuery")))
+        wait_until(lambda: len(texts(tg)) == 3)
+    toast = by_method(tg, "answerCallbackQuery")[-1].json["text"]  # type: ignore[index]
+    full = texts(tg)[-1]
+    assert full.startswith("Not changed:")
+    assert len(full) > TOAST_LIMIT
+    assert len(toast) == TOAST_LIMIT and toast.endswith("…")
+    assert full.startswith(toast[:-1])
     assert "chat_id" not in watch(db)
 
 

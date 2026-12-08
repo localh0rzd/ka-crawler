@@ -123,7 +123,7 @@ def test_list_marks_paused_watches_and_the_card_offers_pause_resume_and_remove(
     assert {"Resume", "Post current matches", "Chat"} <= set(tv_labels)
     assert "Pause" in [label for label, _ in buttons(shown_tech)]
     assert "⏸ paused" in shown_tv.text and "paused" not in shown_tech.text
-    assert ("Remove", encode_callback("remove", "mydealz", watch_token("tech"))) in buttons(more)
+    assert ("Remove", menu_button("rm", "mydealz", watch_token("tech"))) in buttons(more)
 
 
 def test_a_paused_watch_is_not_given_to_the_running_source_and_resume_gives_it_back(
@@ -219,10 +219,12 @@ def test_remove_asks_first_and_cancel_changes_nothing(tg: FakeTelegram, db: Path
         assert (confirm, cancel) == ("Confirm", "Cancel")
         assert sections(db) == before[0]  # asking changes nothing
         tg.press(ADMIN, no, query_id="n")
-        wait_until(lambda: len(texts(tg)) == 2)
-    assert "Cancelled" in texts(tg)[1]
-    assert (sections(db), state_rows(db, "tv")) == before
-    assert not [r for r in tg.sent if r.method in ("deleteMessage", "editMessageText")]
+        wait_until(lambda: bool(by_method(tg, "deleteMessage")))
+        wait_until(lambda: len(by_method(tg, "answerCallbackQuery")) == 2)
+    assert by_method(tg, "answerCallbackQuery")[-1].json == {
+        "callback_query_id": "n", "text": "Cancelled; nothing was changed."}
+    assert (sections(db), state_rows(db, "tv")) == before  # the confirmation message is gone
+    assert not [r for r in tg.sent if r.method == "editMessageText"]
 
 
 def test_confirmed_remove_deletes_the_watch_and_all_its_state_but_no_telegram_message(

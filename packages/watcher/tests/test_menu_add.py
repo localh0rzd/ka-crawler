@@ -129,7 +129,7 @@ def test_add_without_arguments_and_with_a_source_use_the_same_flow_as_the_button
     with running(tg, db):
         tg.message(ADMIN, "/add")
         wait_until(lambda: len(sent(tg)) == 1)
-        assert labels(sent(tg)[0]) == ["Kleinanzeigen", "mydealz", "⬅ Back"]
+        assert labels(sent(tg)[0]) == ["Kleinanzeigen", "mydealz", "⬅ Back", "🏠 Menu"]
         tg.message(ADMIN, "/add mydealz\nname: gpu\n")
         wait_until(lambda: len(sent(tg)) == 2)
     assert "Added 'gpu'" in sent(tg)[1].text

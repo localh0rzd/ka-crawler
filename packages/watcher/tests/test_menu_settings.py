@@ -62,7 +62,7 @@ def test_settings_lists_the_sources_with_settings_and_the_card_shows_values_and_
 ):
     with Running([], tg, db, source_builder=Sources()):
         card = open_source_card(tg)
-    assert labels(edits(tg)[0]) == ["Kleinanzeigen", "mydealz", "Hearted chat", "⬅ Back"]
+    assert labels(edits(tg)[0]) == ["Kleinanzeigen", "mydealz", "Hearted chat", "⬅ Back", "🏠 Menu"]
     assert "interval: 90 s" in card.text
     assert "recheck_interval: — (default 3600 s)" in card.text
     assert "expired_watch_days: — (default 30 days)" in card.text
@@ -108,7 +108,7 @@ def test_the_settings_command_without_arguments_opens_the_screen(tg: FakeTelegra
     with Running([], tg, db, source_builder=Sources()):
         tg.message(ADMIN, "/settings")
         wait_until(lambda: bool(sent(tg)))
-    assert labels(sent(tg)[0]) == ["Kleinanzeigen", "mydealz", "Hearted chat", "⬅ Back"]
+    assert labels(sent(tg)[0]) == ["Kleinanzeigen", "mydealz", "Hearted chat", "⬅ Back", "🏠 Menu"]
 
 
 @pytest.mark.parametrize(("label", "key", "reply", "value"), [

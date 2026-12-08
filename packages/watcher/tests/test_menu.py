@@ -113,7 +113,7 @@ def test_home_to_watches_to_card_to_more_and_back_edits_one_message(tg: FakeTele
     assert {r.json["message_id"] for r in edits(tg) if r.json} == {MESSAGE}
     assert edits(tg)[3].text == shown.text  # Back from More is the same card
     assert labels(edits(tg)[5]) == ["Watches", "Add Watch", "Chats", "Settings"]
-    assert labels(more) == ["Edit as YAML", "Remove", "⬅ Back"]
+    assert labels(more) == ["Edit as YAML", "Remove", "⬅ Back", "🏠 Menu"]
     assert len(by_method(tg, "answerCallbackQuery")) == 6
 
 
@@ -128,8 +128,8 @@ def test_chats_opens_the_chats_report_add_lists_the_sources_and_settings_lists_t
         wait_until(lambda: len(edits(tg)) == 2)
     assert "No known chats" in texts(tg)[0]
     add, settings = edits(tg)
-    assert labels(add) == ["Kleinanzeigen", "mydealz", "⬅ Back"]
-    assert labels(settings) == ["Kleinanzeigen", "mydealz", "Hearted chat", "⬅ Back"]
+    assert labels(add) == ["Kleinanzeigen", "mydealz", "⬅ Back", "🏠 Menu"]
+    assert labels(settings) == ["Kleinanzeigen", "mydealz", "Hearted chat", "⬅ Back", "🏠 Menu"]
 
 
 # ---- the Watches screen -------------------------------------------------------------------------
@@ -286,7 +286,7 @@ def test_a_removed_watch_turns_every_press_into_no_longer_exists(
         wait_until(lambda: bool(edits(tg)))
     [stale] = edits(tg)
     assert stale.text == "This Watch no longer exists."
-    assert buttons(stale) == [("⬅ Watches", menu_button("wl", "0"))]
+    assert buttons(stale) == [("⬅ Watches", menu_button("wl", "0")), ("🏠 Menu", menu_button("home"))]
 
 
 def test_a_renamed_watch_makes_the_old_card_stale(tg: FakeTelegram, db: Path):
@@ -304,8 +304,8 @@ def test_a_renamed_watch_makes_the_old_card_stale(tg: FakeTelegram, db: Path):
 def test_an_unknown_menu_button_is_answered(tg: FakeTelegram, db: Path):
     with Running([], tg, db):
         press(tg, "nope")
-        wait_until(lambda: bool(texts(tg)))
-    assert "no longer valid" in texts(tg)[0]
+        wait_until(lambda: bool(by_method(tg, "answerCallbackQuery")))
+    assert "no longer valid" in by_method(tg, "answerCallbackQuery")[0].json["text"]
 
 
 # ---- /list, /edit -------------------------------------------------------------------------------

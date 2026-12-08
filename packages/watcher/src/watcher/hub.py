@@ -114,13 +114,19 @@ class TelegramHub:
 
     def edit_message_text(
         self, chat_id: int | str, message_id: int, text: str, *,
-        reply_markup: dict[str, Any] | None = None,
+        reply_markup: dict[str, Any] | None = None, parse_mode: str | None = None,
     ) -> bool:
         """Edit a message in place, unpaced like `send_message`; False when it no longer exists
         (see `Poster`)."""
         with self._exclusive():
             return self._poster.edit_message_text(
-                chat_id, message_id, text, reply_markup=reply_markup, paced=False)
+                chat_id, message_id, text, reply_markup=reply_markup, paced=False,
+                parse_mode=parse_mode)
+
+    def edit_message_reply_markup(self, chat_id: int | str, message_id: int) -> None:
+        """Remove the keyboard of a message, best effort (see `Poster`)."""
+        with self._exclusive():
+            self._poster.edit_message_reply_markup(chat_id, message_id)
 
     def delete_message(self, chat_id: int | str, message_id: int) -> bool:
         """Delete a message, best effort (see `Poster.delete_message`)."""

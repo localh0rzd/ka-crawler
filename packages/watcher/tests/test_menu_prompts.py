@@ -140,7 +140,8 @@ def test_invalid_input_is_refused_with_the_error_and_a_new_prompt(tg: FakeTelegr
     assert second.text.startswith("Not changed: ") and "new regex for 'bare'" in second.text
     assert labels(second) == ["Clear", "Cancel"]
     assert "match" not in stored(db, "kleinanzeigen", "bare")
-    assert deleted(tg) == [prompt_id(first)]  # the card stays until a reply is accepted
+    # the card stays until a reply is accepted; the invalid reply is deleted with the old prompt
+    assert prompt_id(first) in deleted(tg) and len(deleted(tg)) == 2
 
 
 def test_a_negative_price_and_a_non_number_are_refused(tg: FakeTelegram, db: Path):
@@ -163,7 +164,7 @@ def test_a_reply_to_an_unknown_prompt_says_it_expired(tg: FakeTelegram, db: Path
     with running(tg, db):
         tg.message(ADMIN, "gravel", reply_to=4242)
         wait_until(lambda: bool(sent(tg)))
-    assert sent(tg)[0].text == EXPIRED
+    assert sent(tg)[0].text.startswith(EXPIRED)  # Home, with the sentence as its note
 
 
 def test_a_prompt_expires_after_an_hour(tg: FakeTelegram, db: Path):
@@ -173,7 +174,7 @@ def test_a_prompt_expires_after_an_hour(tg: FakeTelegram, db: Path):
         now[0] += 3601
         tg.message(ADMIN, "gravel", reply_to=prompt_id(prompt))
         wait_until(lambda: len(sent(tg)) == 2)
-    assert sent(tg)[1].text == EXPIRED
+    assert sent(tg)[1].text.startswith(EXPIRED)
     assert stored(db, "kleinanzeigen", "Rennrad")["term"] == "rennrad"
 
 
@@ -181,13 +182,13 @@ def test_cancel_drops_every_pending_prompt(tg: FakeTelegram, db: Path):
     with running(tg, db):
         prompt = press_field(tg, ADMIN, "kleinanzeigen", "Rennrad", "Term")
         tg.message(ADMIN, "/cancel")
-        wait_until(lambda: len(sent(tg)) == 2)
+        wait_until(lambda: prompt_id(prompt) in deleted(tg))
         tg.message(ADMIN, "/cancel")
+        wait_until(lambda: len(sent(tg)) == 2)
         tg.message(ADMIN, "gravel", reply_to=prompt_id(prompt))
-        wait_until(lambda: len(sent(tg)) == 4)
-    assert [r.text for r in sent(tg)[1:]] == [
-        "Cancelled.", "Nothing is waiting for an answer.", EXPIRED]
-    assert prompt_id(prompt) in deleted(tg)
+        wait_until(lambda: len(sent(tg)) == 3)
+    assert sent(tg)[1].text == "Nothing is waiting for an answer."  # said only when idle
+    assert sent(tg)[2].text.startswith(EXPIRED)
     assert stored(db, "kleinanzeigen", "Rennrad")["term"] == "rennrad"
 
 
@@ -196,10 +197,10 @@ def test_the_cancel_button_drops_that_prompt(tg: FakeTelegram, db: Path):
         prompt = press_field(tg, ADMIN, "kleinanzeigen", "Rennrad", "Term")
         tg.press(ADMIN, data_of(prompt, "Cancel"), message_id=prompt_id(prompt), query_id="x")
         wait_until(lambda: prompt_id(prompt) in deleted(tg))
+        assert CARD_ID not in deleted(tg)  # Cancel left the card alone
         tg.message(ADMIN, "gravel", reply_to=prompt_id(prompt))
         wait_until(lambda: len(sent(tg)) == 2)
-    assert sent(tg)[1].text == EXPIRED
-    assert CARD_ID not in deleted(tg)
+    assert sent(tg)[1].text.startswith(EXPIRED)
 
 
 # ---- plain messages -----------------------------------------------------------------------------
@@ -221,13 +222,10 @@ def test_a_plain_message_in_a_group_admin_chat_is_ignored_but_a_reply_from_any_m
     with running(tg, db, admin=GROUP):
         prompt = press_field(tg, GROUP, "kleinanzeigen", "Rennrad", "Term")
         tg.message(GROUP, "gravel", user=5)  # not a reply: ignored
-        tg.message(GROUP, "other talk", user=5, reply_to=4242)
-        wait_until(lambda: len(sent(tg)) == 2)
-        assert stored(db, "kleinanzeigen", "Rennrad")["term"] == "rennrad"
         tg.message(GROUP, "gravel", user=5, reply_to=prompt_id(prompt))  # another member
-        wait_until(lambda: len(sent(tg)) == 3)
-    assert sent(tg)[1].text == EXPIRED
-    assert stored(db, "kleinanzeigen", "Rennrad")["term"] == "gravel"
+        wait_until(lambda: stored(db, "kleinanzeigen", "Rennrad")["term"] == "gravel")
+        tg.message(GROUP, "other talk", user=5, reply_to=4242)  # expired: Home, with the note
+        wait_until(lambda: any(r.text.startswith(EXPIRED) for r in sent(tg)))
 
 
 # ---- Clear ----------------------------------------------------------------------------------------
@@ -329,7 +327,7 @@ def test_asking_again_from_the_same_card_deletes_the_older_prompt(tg: FakeTelegr
         wait_until(lambda: prompt_id(first) in deleted(tg))
         tg.message(ADMIN, "gravel", reply_to=prompt_id(first))
         wait_until(lambda: len(sent(tg)) == 3)
-    assert sent(tg)[2].text == EXPIRED
+    assert sent(tg)[2].text.startswith(EXPIRED)
     assert stored(db, "kleinanzeigen", "Rennrad")["term"] == "rennrad"
 
 

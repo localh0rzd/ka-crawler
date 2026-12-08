@@ -217,7 +217,7 @@ def test_the_settings_screen_offers_the_hearted_chat_screen_with_candidates(
         wait_until(lambda: len(texts(tg)) == 3)
     [screen] = [r for r in by_method(tg, "sendMessage")][2:]
     assert "not set" in screen.text
-    assert labels(screen) == ["News", "⬅ Back"]  # Deals cannot be chosen
+    assert labels(screen) == ["News", "⬅ Back", "🏠 Menu"]  # Deals cannot be chosen
     assert '"Deals" can\'t be it yet' in screen.text and "❤ and 💩" in screen.text
 
 
@@ -234,7 +234,7 @@ def test_choosing_and_unsetting_from_the_menu_shows_the_current_choice(tg: FakeT
         shown = [e for e in edits(tg) if e.json and e.json["message_id"] == 8000][-1]
         assert 'Hearted chat set to "News"' in edit_text(shown)
         assert "Hearted chat: " in edit_text(shown) and "News" in edit_text(shown)
-        assert labels(shown) == ["Unset", "⬅ Back"]
+        assert labels(shown) == ["Unset", "⬅ Back", "🏠 Menu"]
         tg.press(ADMIN, menu_button(HEARTED_UNSET), query_id="d", message_id=8000)
         wait_until(lambda: stored(db) is None)
         wait_until(lambda: "unset" in edit_text(
@@ -250,8 +250,9 @@ def test_a_stale_menu_button_for_a_chat_that_lost_its_rights_is_refused_with_the
                           can_post_messages=True, can_edit_messages=True)
         wait_until(lambda: bool(edits(tg)))
         tg.press(ADMIN, menu_button(HEARTED_SET, str(CH)), query_id="x", message_id=8000)
-        wait_until(lambda: len(texts(tg)) == 2)
-    assert "can't be the Hearted chat" in texts(tg)[1] and "Delete messages" in texts(tg)[1]
+        wait_until(lambda: len(edits(tg)) >= 2)  # the refusal is the note of the Hearted screen
+    assert "can't be the Hearted chat" in edit_text(edits(tg)[-1])
+    assert "Delete messages" in edit_text(edits(tg)[-1])
     assert stored(db) is None
 
 
@@ -468,14 +469,14 @@ def test_the_hearted_screen_lists_a_known_channel_once_and_an_unknown_one_by_its
         tg.message(ADMIN, "/hearted")
         wait_until(lambda: len(texts(tg)) == 2)
         [unknown_channel] = by_method(tg, "sendMessage")[1:]
-        assert labels(unknown_channel) == ['Channel of "News chat"', "⬅ Back"]
+        assert labels(unknown_channel) == ['Channel of "News chat"', "⬅ Back", "🏠 Menu"]
         assert data_of(unknown_channel, 'Channel of "News chat"') == menu_button(
             HEARTED_SET, str(GR))
         tg.my_chat_member(CH, "administrator", **FULL)
         wait_until(lambda: len(texts(tg)) == 3)
         tg.message(ADMIN, "/hearted")
         wait_until(lambda: len(texts(tg)) == 4)
-    assert labels(by_method(tg, "sendMessage")[-1]) == ["News", "⬅ Back"]  # not the group too
+    assert labels(by_method(tg, "sendMessage")[-1]) == ["News", "⬅ Back", "🏠 Menu"]  # not the group too
 
 
 @pytest.mark.parametrize("via", ["command", "menu"])
@@ -489,8 +490,8 @@ def test_a_channel_that_fails_the_hearted_checks_is_refused_with_its_reason(
             tg.message(ADMIN, f"/hearted {GR}")
         else:
             tg.press(ADMIN, menu_button(HEARTED_SET, str(GR)), query_id="a", message_id=8000)
-        wait_until(lambda: any("can't be the Hearted chat" in t for t in texts(tg)))
-    refusal = [t for t in texts(tg) if "can't be the Hearted chat" in t][0]
+        wait_until(lambda: any("can't be the Hearted chat" in t for t in texts(tg) + [edit_text(e) for e in edits(tg)]))
+    refusal = [t for t in texts(tg) + [edit_text(e) for e in edits(tg)] if "can't be the Hearted chat" in t][0]
     assert 'the channel "News"' in refusal and "Delete messages" in refusal
     assert stored(db) is None
 

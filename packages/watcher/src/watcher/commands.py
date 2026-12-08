@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import html
-import re
 import secrets
 import sqlite3
 import shlex
@@ -22,7 +21,6 @@ from .adminchat import (
     encode_callback,
     find_watch,
     watch_token,
-    watch_yaml,
 )
 from .chatreport import (
     apply_hearted, chat_label, find_known, hearted_set_text, hearted_target, list_chats,
@@ -32,10 +30,12 @@ from .chatreport import register_callbacks as register_chat_callbacks
 from .menu import ADD, HEARTED, SETTINGS, WATCHES
 from .menu import register as register_menu
 from .importplan import ImportPlan, parse_import, plan_import
-from .source import Change, Forget, Rename, Reseed
+from .source import Change, Forget, Reseed
 from .sources import SOURCES, source_title
-from .state import followed_count
-from .watchops import post_current, rename_watch, save_settings, save_watch, set_paused, source_settings
+from .watchops import (
+    applies_when, checked_text, forget_watch, move_watch_chat, post_current, remove_confirmation_text,
+    rename_watch, save_settings, save_watch, set_paused, source_settings, yaml_text,
+)
 from .watchstore import SourceImport
 
 EXPORT_FILENAME = "watcher-config.yaml"
@@ -56,8 +56,10 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
 
     @d.command("cancel", "cancel what is waiting for your answer")
     def _cancel(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
-        count = ctx.cancel_prompts()
-        ctx.say("Cancelled." if count else "Nothing is waiting for an answer.")
+        count = ctx.cancel_prompts()  # the prompts vanish: that is the answer
+        ctx.delete(message.get("message_id"))
+        if not count:
+            ctx.say("Nothing is waiting for an answer.")
 
     @d.command("addchat", "how to add the bot to a channel or group")
     def _addchat(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
@@ -84,6 +86,7 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
     @d.command("list", "the Watches of every Source, a button each: opens their card")
     def _list(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
         menu.open(ctx, WATCHES, "0")
+        ctx.delete(message.get("message_id"))
 
     @d.callback("edityaml")
     def _edit_as_yaml(ctx: AdminContext, args: Sequence[str]) -> None:
@@ -111,32 +114,12 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
         found = _button_watch(ctx, args[:2])
         if found is None:
             return
-        source, old = found
-        name = old["name"]
-        choice = args[2]
-        new = {k: v for k, v in old.items() if k != "chat_id"}
-        if choice == "default":
-            where = "the default chat"
-        else:
-            known = ctx.store.known_chat(int(choice)) if re.fullmatch(r"-?\d+", choice) else None
-            if known is None or not known.usable:
-                ctx.say("That chat is not available (unknown or not usable): press Change chat "
-                        "again to see the chats you can choose.")
-                return
-            new["chat_id"] = known.chat_id
-            where = f'"{known.title}"'
-        if new == dict(old):
-            ctx.say(f"Nothing changed: '{name}' already posts to {where}.")
-            return
-        lines = _check(ctx, source, new, "Not changed") if "chat_id" in new else []
-        if lines is None:
-            return
-        ctx.store.upsert_watch(source, new)
-        ctx.control.changed(source)  # chat_id is no fetch key: no Reseed, nothing posted again
-        paused = (" It is paused: Resume it in /list for this to take effect."
-                  if name in ctx.store.paused_names(source) else "")
-        ctx.say(f"'{name}' now posts to {where}. {_when(ctx, source)}{paused}\n"
-                f"Items already seen are not posted again.{_result(lines)}")
+        try:
+            ctx.say(move_watch_chat(ctx, found[0], found[1], args[2]).note)
+        except ConfigError as exc:
+            hint = (" Press Change chat again to see the chats you can choose."
+                    if str(exc).startswith("That chat") else "")
+            ctx.say(f"{exc}{hint}")
 
     @d.callback("pause")
     def _pause(ctx: AdminContext, args: Sequence[str]) -> None:
@@ -153,61 +136,30 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
             return
         source, watch = found
         token = args[1]
-        kept = followed_count(ctx.store.path, source, watch["name"])
-        stay = (f" {kept} Hearted item{'s' if kept != 1 else ''} stay{'' if kept != 1 else 's'} "
-                "followed (their records and Message map are kept): they are still re-checked and "
-                "their Posts edited, but never deleted for no longer matching." if kept else "")
-        ctx.say(f"Remove {source_title(source)} Watch '{watch['name']}'? Its seen "
-                "items, Message map and hearts are deleted, so a Watch with this name starts "
-                f"again like a first run. Its Posts stay in their chats.{stay} "
-                "This cannot be undone.",
+        ctx.say(remove_confirmation_text(ctx, source, watch),
                 buttons=[[("Confirm", encode_callback("rmyes", source, token)),
                           ("Cancel", encode_callback("rmno", source, token))]])
 
     @d.callback("rmno")
     def _remove_cancel(ctx: AdminContext, args: Sequence[str]) -> None:
-        ctx.answer()
-        ctx.say("Cancelled; nothing was changed.")
+        ctx.delete(ctx.message_id)  # the confirmation goes; the toast is the answer
+        ctx.answer("Cancelled; nothing was changed.")
 
     @d.callback("rmyes")
     def _remove_confirmed(ctx: AdminContext, args: Sequence[str]) -> None:
         found = _button_watch(ctx, args)
         if found is None:
             return
-        source, watch = found
-        name = watch["name"]
-        running = ctx.control.is_running(source)
-        ctx.control.changed(source, Forget(name))  # removes it and its state, between cycles
-        if not running and find_watch(ctx.store.all_sections(), source, args[1]) is not None:
-            return  # it did not work; the Admin chat was told why
-        ctx.say(f"'{name}' is removed as soon as the current cycle of "
-                f"{source_title(source)} has ended; you get a message then."
-                if running else f"Removed '{name}' and its state. Its Posts stay in their chats.")
-
-    @d.callback("source")
-    def _source_switch(ctx: AdminContext, args: Sequence[str]) -> None:
-        source, state = args
-        if source not in SOURCES or state not in ("on", "off"):
-            ctx.say("This button is no longer valid.")
-            return
-        on = state == "on"
-        ctx.store.set_enabled(source, on)
-        ctx.control.changed(source)
-        ctx.answer()
-        title = source_title(source)
-        if not on:
-            ctx.say(f"{title} is switched off. It stops after its current cycle; its Watches "
-                    "and state are kept.")
-        elif not ctx.store.watches(source):
-            ctx.say(f"{title} is switched on, but has no Watches yet. It starts with the first one.")
-        else:
-            ctx.say(f"{title} is switched on. It starts now.")
+        note = forget_watch(ctx, *found)
+        if note is not None:  # else it did not work; the Admin chat was told why
+            ctx.say(note)
 
     @d.command("settings", "show or change a Source's settings: /settings <source> [YAML]")
     def _settings(ctx: AdminContext, args: str, message: Mapping[str, Any]) -> None:
         source, block = (args.split(None, 1) + [""])[:2] if args else ("", "")
         if not args:
             menu.open(ctx, SETTINGS)
+            ctx.delete(message.get("message_id"))
             return
         if source not in SOURCES:
             ctx.say(f"Usage: /settings <source> with <source> one of {', '.join(SOURCES)}. "
@@ -246,6 +198,7 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
         ref = args.strip()
         if not ref:
             menu.open(ctx, HEARTED)
+            ctx.delete(message.get("message_id"))
             return
         if ref.casefold() in ("off", "unset", "none"):
             if ctx.store.hearted_chat() is None:
@@ -285,6 +238,7 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
         words = args.split(None, 1)
         if not words and "document" not in message:
             menu.open(ctx, ADD)  # buttons: Source, name, required fields
+            ctx.delete(message.get("message_id"))
             return
         source, block = (words[0], words[1] if len(words) > 1 else "") if words else ("", "")
         if source not in SOURCES:
@@ -305,10 +259,10 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
             return
         ctx.store.upsert_watch(source, watch)
         ctx.control.changed(source)
-        ctx.say(f"Added '{name}'. {_when(ctx, source)}\nIt starts like a first run: "
+        ctx.say(f"Added '{name}'. {applies_when(ctx, source)}\nIt starts like a first run: "
                 + ("it posts the current matches (backfill)." if watch.get("backfill")
                    else "the current items are only recorded, nothing is posted for them.")
-                + _result(lines),
+                + checked_text(lines),
                 buttons=[] if watch.get("backfill") else [_post_button(source, name)])
 
     @d.command("edit", "change a Watch: /edit <name> opens it; with YAML underneath it saves")
@@ -316,6 +270,7 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
         head, _, block = args.partition("\n")
         if not head.strip() and not block.strip() and "document" not in message:
             menu.open(ctx, WATCHES, "0")
+            ctx.delete(message.get("message_id"))
             return
         found = _find_by_name(ctx, head.strip())
         if isinstance(found, str):
@@ -325,6 +280,7 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
         name = old["name"]
         if not block.strip() and "document" not in message:
             menu.open_card(ctx, source, name)
+            ctx.delete(message.get("message_id"))
             return
         new = _read_watch(ctx, block, message, "Not changed")
         if new is None or not resolve_username(ctx, new, "Not changed"):
@@ -347,7 +303,7 @@ def build_dispatcher(clock: Callable[[], float] = time.monotonic) -> Dispatcher:
                 "Items already seen are not judged again; the new rules apply to new items.")
         paused = (" It is paused: Resume it in /list for this to take effect."
                   if name in ctx.store.paused_names(source) else "")
-        ctx.say(f"Changed '{name}'. {_when(ctx, source)}{paused}\n{what}{_result(lines)}",
+        ctx.say(f"Changed '{name}'. {applies_when(ctx, source)}{paused}\n{what}{checked_text(lines)}",
                 buttons=[_post_button(source, name)])
 
     @d.command("rename", "rename a Watch, keeping its state: /rename <old> <new> (quote names with spaces)")
@@ -556,11 +512,7 @@ def _find_by_name(ctx: AdminContext, text: str) -> tuple[str, Mapping[str, Any]]
 
 
 def _show_yaml(ctx: AdminContext, source: str, watch: Mapping[str, Any]) -> None:
-    name = watch["name"]
-    ctx.say(f"{source_title(source)} Watch '{name}', as it is now:\n"
-            f"<pre>{html.escape(watch_yaml(watch))}</pre>\nTo change it, send /edit {name} with "
-            "the complete new YAML underneath (or attached as a .yaml file). The name cannot be "
-            "changed here; /rename does that.", html_text=True)
+    ctx.say(yaml_text(source, watch), html_text=True)
 
 
 def _read_text(
@@ -621,18 +573,6 @@ def _check(
     except ConfigError as exc:
         ctx.say(f"{refusal}: {exc}")
         return None
-
-
-def _when(ctx: AdminContext, source: str) -> str:
-    title = source_title(source)
-    if not ctx.store.is_enabled(source):
-        return f"{title} is switched off; switch it on in /list for this to take effect."
-    return ("It applies at the next cycle." if ctx.control.is_running(source)
-            else f"{title} starts now.")
-
-
-def _result(lines: Sequence[str]) -> str:
-    return "\nChecked: " + "; ".join(lines) + "." if lines else ""
 
 
 def export_document(sections: Mapping[str, Mapping[str, Any]]) -> str:

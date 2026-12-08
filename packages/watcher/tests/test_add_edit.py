@@ -116,7 +116,7 @@ def test_add_without_arguments_opens_the_menus_source_buttons(tg: FakeTelegram, 
     [reply] = ask(tg, db, "/add")
     assert "Add a Watch to which Source" in reply
     [screen] = by_method(tg, "sendMessage")
-    assert [label for label, _ in buttons(screen)] == ["Kleinanzeigen", "mydealz", "⬅ Back"]
+    assert [label for label, _ in buttons(screen)] == ["Kleinanzeigen", "mydealz", "⬅ Back", "🏠 Menu"]
 
 
 @pytest.mark.parametrize("message, complaint", [

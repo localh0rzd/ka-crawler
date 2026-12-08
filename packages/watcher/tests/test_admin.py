@@ -71,7 +71,7 @@ def test_list_answers_with_one_flat_screen_of_every_watch_tagged_by_source(
     assert "Kleinanzeigen: 1 Watch" in screen.text and "mydealz: 2 Watches" in screen.text
     assert [label for label, _ in buttons(screen)] == [
         "KA · rad", "md · tech", "md · tv",
-        "Switch off Kleinanzeigen", "Switch off mydealz", "⬅ Back"]
+        "Switch off Kleinanzeigen", "Switch off mydealz", "⬅ Back", "🏠 Menu"]
     assert all(len(data.encode()) <= MAX_CALLBACK_DATA for _, data in buttons(screen))
 
 
@@ -111,10 +111,12 @@ def test_edit_as_yaml_shows_the_watch_as_yaml_and_answers_the_query(
 def test_a_button_of_a_vanished_watch_is_answered_not_crashed(tg: FakeTelegram, db: Path):
     with Running([], tg, db):
         tg.press(ADMIN, encode_callback("edityaml", "mydealz", watch_token("gone")))
-        tg.press(ADMIN, "bogus")
+        tg.press(ADMIN, "bogus", query_id="qb")
         wait_until(lambda: len(by_method(tg, "answerCallbackQuery")) == 2)
-        wait_until(lambda: len(texts(tg)) == 2)
+        wait_until(lambda: len(texts(tg)) == 1)
     assert "no longer" in texts(tg)[0]
+    [_, toast] = by_method(tg, "answerCallbackQuery")  # an unknown button is a toast, no message
+    assert toast.json == {"callback_query_id": "qb", "text": "This button is no longer valid."}
 
 
 def test_commands_from_other_chats_are_ignored_silently(

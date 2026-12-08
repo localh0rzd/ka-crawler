@@ -20,6 +20,11 @@ A handler that needs free text from the user asks with `ctx.ask(text, on_reply)`
 the prompt (with a [Cancel] button) and remembers it; the user's reply to it (or, in a private
 Admin chat, their next plain message) calls `on_reply(ctx, text)` with a context whose `prompt`
 is the Prompt and `reply_id` the user's message. See `prompts.py` and `menu.py`.
+
+The Admin chat has exactly one live Menu message (`Prompts.live`): a Menu screen sent as a new
+message (`say(..., menu=True)`) deletes the one before it, or strips its keyboard when Telegram
+will not delete it. Screens edited in place (`show`) keep the live message. Everything else the
+bot says (reports, progress, command results) is not a Menu message and is left alone.
 """
 
 from __future__ import annotations
@@ -46,6 +51,8 @@ MAX_CALLBACK_DATA = 64  # bytes, Telegram's limit for an inline button's callbac
 
 Button = tuple[str, str]  # (label, callback_data)
 EXPIRED = "That prompt expired; open the field again from /menu."
+INVALID = "This button is no longer valid."  # the toast of a button that outlived its meaning
+TOAST_LIMIT = 200  # the most characters Telegram shows in a toast (answerCallbackQuery)
 PROMPT_CANCEL = "pcancel"  # the [Cancel] button of a prompt
 
 
@@ -105,34 +112,46 @@ class AdminContext:
     reply_id: int | None = None  # the user's reply message, while one is being handled
     screen: str | None = None  # the Menu screen this press or command shows (see `show`)
     answered: bool = field(default=False, init=False)
+    _deleted: set[int] = field(default_factory=set, init=False, repr=False)  # gone in this update
 
     def say(
         self, text: str, *, html_text: bool = False, buttons: Sequence[Sequence[Button]] = (),
-        screen: str | None = None
+        screen: str | None = None, menu: bool = False
     ) -> int | None:
         """Send one message (its id). `html_text`: `text` is Telegram HTML (escape with
-        `html.escape`); `screen` names the Menu screen it shows, for prompts asked from it."""
+        `html.escape`); `screen` names the Menu screen it shows, for prompts asked from it;
+        `menu`: it is a Menu screen, so it becomes the live Menu message and the one before it
+        is deleted (its keyboard stripped when Telegram will not delete it)."""
         message_id = self.hub.send_message(
             self.chat_id, text, parse_mode="HTML" if html_text else None,
             reply_markup=keyboard(buttons) if buttons else None,
         )
         if message_id is not None and screen is not None:
             self.prompts.shown(message_id, screen)
+        if message_id is not None and menu:
+            previous, self.prompts.live = self.prompts.live, message_id
+            if previous is not None and previous != message_id and not self.delete(previous):
+                self.hub.edit_message_reply_markup(self.chat_id, previous)
         return message_id
 
-    def show(self, text: str, buttons: Sequence[Sequence[Button]] = ()) -> None:
+    def show(
+        self, text: str, buttons: Sequence[Sequence[Button]] = (), *, html_text: bool = False
+    ) -> int | None:
         """Show a Menu screen: edit the message of the pressed button in place (a new message
-        when there is none, or it is gone).
+        when there is none, or it is gone). The id of the message that shows it.
 
         This is the one place that notices the user leaving a Menu screen: a prompt asked from
         a message that now shows another `self.screen` is deleted, and a new Menu message (a
         command) deletes every pending prompt, so no stale question waits for an answer."""
         if self.message_id is not None and self.hub.edit_message_text(
-                self.chat_id, self.message_id, text, reply_markup=keyboard(buttons)):
+                self.chat_id, self.message_id, text, reply_markup=keyboard(buttons),
+                parse_mode="HTML" if html_text else None):
             self._delete_prompts(self.prompts.shown(self.message_id, self.screen))
-            return
+            if self.prompts.live is None:  # after a restart: the message that was pressed
+                self.prompts.live = self.message_id
+            return self.message_id
         self.cancel_prompts()
-        self.say(text, buttons=buttons, screen=self.screen)
+        return self.say(text, html_text=html_text, buttons=buttons, screen=self.screen, menu=True)
 
     def _delete_prompts(self, gone: Sequence[Prompt]) -> None:
         for prompt in gone:
@@ -154,12 +173,19 @@ class AdminContext:
         if message_id is not None:
             self.prompts.add(message_id, on_reply, card)
 
-    def delete(self, message_id: int | None) -> None:
-        """Delete a message of the Admin chat, best effort."""
-        if message_id is not None:
-            self.hub.delete_message(self.chat_id, message_id)
-            for prompt in self.prompts.drop_card(message_id):  # its prompts have no card left
-                self.hub.delete_message(self.chat_id, prompt.message_id)
+    def delete(self, message_id: int | None) -> bool:
+        """Delete a message of the Admin chat, best effort; whether it is gone. One that this
+        update deleted already is not asked for again."""
+        if message_id is None:
+            return False
+        gone = message_id in self._deleted or self.hub.delete_message(self.chat_id, message_id)
+        if gone:
+            self._deleted.add(message_id)
+        if self.prompts.live == message_id:
+            self.prompts.live = None
+        for prompt in self.prompts.drop_card(message_id):  # its prompts have no card left
+            self.delete(prompt.message_id)
+        return gone
 
     def cancel_prompts(self) -> int:
         """Drop every pending prompt (and delete the prompt messages); how many there were."""
@@ -173,9 +199,14 @@ class AdminContext:
 
     def answer(self, text: str | None = None) -> None:
         """Answer the pressed button (stops its spinner; `text` shows as a short toast). Done
-        automatically after the handler if it did not."""
+        automatically after the handler if it did not. Telegram refuses a toast over
+        `TOAST_LIMIT` characters: a longer `text` is cut there and sent in full as a message."""
         if self.callback_id is not None and not self.answered:
             self.answered = True
+            if text is not None and len(text) > TOAST_LIMIT:
+                self.hub.answer_callback(self.callback_id, text[:TOAST_LIMIT - 1] + "…")
+                self.say(text)
+                return
             self.hub.answer_callback(self.callback_id, text)
 
 
@@ -188,6 +219,8 @@ class Dispatcher:
         self._commands: dict[str, tuple[CommandHandler, str]] = {}
         self._callbacks: dict[str, CallbackHandler] = {PROMPT_CANCEL: self._cancel_prompt}
         self.prompts = Prompts(clock)
+        # what a reply to a prompt that is gone shows (the Menu sets it): `(ctx, sentence)`
+        self.on_expired: Callable[[AdminContext, str], None] | None = None
         self.command_order: list[str] = []  # the commands Telegram's command menu lists
 
     def command(
@@ -236,7 +269,13 @@ class Dispatcher:
         """True when `handle_message` takes this message as the answer to a prompt."""
         return self._answered(message) is not None
 
+    def _sweep(self, ctx: AdminContext) -> None:
+        """Delete the messages of the prompts that expired since the last update."""
+        for prompt in self.prompts.sweep_expired():
+            ctx.delete(prompt.message_id)
+
     def handle_message(self, ctx: AdminContext, message: Mapping[str, Any]) -> None:
+        self._sweep(ctx)
         text = str(message.get("text") or message.get("caption") or "")
         answered = self._answered(message)
         if answered is not None:
@@ -246,7 +285,13 @@ class Dispatcher:
             return
         replied = message.get("reply_to_message") or {}
         if (replied.get("from") or {}).get("is_bot") and text and not text.startswith("/"):
-            ctx.say(EXPIRED)  # a reply to one of the bot's messages, but not to a pending prompt
+            # a reply to one of the bot's messages, but not to a pending prompt: both messages go
+            ctx.delete(message.get("message_id"))
+            ctx.delete(replied.get("message_id"))
+            if self.on_expired is not None:
+                self.on_expired(ctx, EXPIRED)
+            else:
+                ctx.say(EXPIRED)
             return
         if not text.startswith("/"):
             return  # ordinary talk in the chat is not for the bot
@@ -261,9 +306,10 @@ class Dispatcher:
         entry[0](ctx, args, message)
 
     def handle_callback(self, ctx: AdminContext, data: str) -> None:
+        self._sweep(ctx)
         verb, *args = data.split(":")
         handler = self._callbacks.get(verb)
         if handler is None:
-            ctx.say("This button is no longer valid.")
+            ctx.answer(INVALID)
             return
         handler(ctx, args)

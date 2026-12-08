@@ -83,7 +83,7 @@ def test_the_match_screen_has_a_list_button_each_and_the_list_shows_its_terms(
         screen = press_button(tg, open_card(tg, "kleinanzeigen", "Rennrad"), "Match ▸")
         assert {"All ▸", "Any ▸", "None ▸"} <= set(labels(screen))
         listing = press_button(tg, screen, "Any ▸")
-    assert labels(listing) == ["❌ carbon", "❌ alu", "Add", "Clear all", "⬅ Back"]
+    assert labels(listing) == ["❌ carbon", "❌ alu", "Add", "Clear all", "⬅ Back", "↩ Card", "🏠 Menu"]
     assert "Match any" in listing.text and "carbon, alu" in listing.text
 
 
@@ -113,7 +113,7 @@ def test_after_adding_terms_the_term_list_follows_not_the_card(
         fresh = add_terms(tg, listing, reply)
     assert note in fresh.text.splitlines()[0]
     assert "Match any" in fresh.text and "Press ❌ to remove a term" in fresh.text
-    assert labels(fresh)[-3:] == ["Add", "Clear all", "⬅ Back"]
+    assert labels(fresh)[-5:] == ["Add", "Clear all", "⬅ Back", "↩ Card", "🏠 Menu"]
     assert "Match ▸" not in labels(fresh)
 
 
@@ -135,7 +135,7 @@ def test_an_empty_reply_is_refused_with_a_new_prompt(tg: FakeTelegram, db: Path)
 def test_adding_to_an_unset_list_creates_the_block(tg: FakeTelegram, db: Path):
     with running(tg, db):
         listing = match_list(tg, "mydealz", "tv", "None ▸")
-        assert labels(listing) == ["Add", "⬅ Back"]
+        assert labels(listing) == ["Add", "⬅ Back", "↩ Card", "🏠 Menu"]
         add_terms(tg, listing, "gebraucht")
     assert stored(db, "mydealz", "tv")["match"] == {"none": ["gebraucht"]}
 
@@ -148,7 +148,7 @@ def test_removing_a_term_stays_on_the_list_and_the_last_one_removes_the_key(
         assert labels(listing)[0] == "❌ bohnen"
         after = press_button(tg, listing, "❌ bohnen")
     assert "match" not in stored(db, "mydealz", "Kaffee")  # the empty match block goes too
-    assert labels(after) == ["Add", "⬅ Back"] and after.text.startswith("Removed 'bohnen'.")
+    assert labels(after) == ["Add", "⬅ Back", "↩ Card", "🏠 Menu"] and after.text.startswith("Removed 'bohnen'.")
 
 
 def test_removing_one_of_several_keeps_the_others(tg: FakeTelegram, db: Path):

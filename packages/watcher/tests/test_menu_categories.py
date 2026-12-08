@@ -75,18 +75,18 @@ def test_the_screen_lists_the_ids_with_names_and_a_remove_button_each(
     with running(tg, db, src):
         screen = categories(tg, "Rennrad")
     assert labels(screen) == ["❌ Include: Fahrräder (217)", "❌ Exclude: Auto, Rad & Boot (1)",
-                              "Browse", "Add by id", "Clear all", "⬅ Back"]
+                              "Browse", "Add by id", "Clear all", "⬅ Back", "🏠 Menu"]
     assert "Include: Fahrräder (217)" in screen.text and "Exclude: Auto, Rad & Boot (1)" in screen.text
 
 
 def test_browsing_down_two_levels_and_including(tg: FakeTelegram, db: Path, src: FakeSource):
     with running(tg, db, src):
         screen = press_button(tg, categories(tg, "bare"), "Browse")
-        assert labels(screen) == ["Freizeit, Hobby", "Auto, Rad & Boot", "⬅ Back"]
+        assert labels(screen) == ["Freizeit, Hobby", "Auto, Rad & Boot", "⬅ Back", "↩ Card", "🏠 Menu"]
         screen = press_button(tg, screen, "Freizeit, Hobby")
-        assert labels(screen) == ["Fahrräder", "Include", "Exclude", "⬅ Back"]
+        assert labels(screen) == ["Fahrräder", "Include", "Exclude", "⬅ Back", "↩ Card", "🏠 Menu"]
         screen = press_button(tg, screen, "Fahrräder")
-        assert labels(screen) == ["Rennräder", "Include", "Exclude", "⬅ Back"]
+        assert labels(screen) == ["Rennräder", "Include", "Exclude", "⬅ Back", "↩ Card", "🏠 Menu"]
         assert "Freizeit, Hobby ▸ Fahrräder (217)" in screen.text
         done = press_button(tg, screen, "Include")
         wait_until(lambda: bool(src.applied))

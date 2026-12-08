@@ -3,6 +3,12 @@
 
 Kept in memory only, keyed by the prompt's message id; a prompt expires after an hour and does not
 survive a restart. Only the listener thread touches them.
+
+This is also the state of the Menu that every `AdminContext` shares: what each Menu message
+shows (`shown`) and `live`, the one live Menu message of the Admin chat. A Menu screen sent as a
+new message becomes the live one and retires the previous live message (see `AdminContext.say`).
+An expired prompt is not only forgotten: it is kept for `sweep_expired`, so the Dispatcher can
+delete its message.
 """
 
 from __future__ import annotations
@@ -31,6 +37,8 @@ class Prompts:
         self._clock, self._ttl = clock, ttl
         self._pending: dict[int, Prompt] = {}  # in the order they were asked
         self._screens: dict[int, str] = {}  # Menu message -> the screen it shows (newest 500)
+        self._expired: list[Prompt] = []  # dropped for their age, their messages not deleted yet
+        self.live: int | None = None  # the live Menu message of the Admin chat
 
     def add(
         self, message_id: int, on_reply: Callable[[AdminContext, str], None],
@@ -86,7 +94,14 @@ class Prompts:
         self._pending.clear()
         return gone
 
+    def sweep_expired(self) -> list[Prompt]:
+        """The prompts that expired since the last sweep (they are gone from the pending ones):
+        the caller deletes their messages."""
+        self._drop_expired()
+        gone, self._expired = self._expired, []
+        return gone
+
     def _drop_expired(self) -> None:
         now = self._clock()
         for key in [k for k, p in self._pending.items() if p.expires <= now]:
-            del self._pending[key]
+            self._expired.append(self._pending.pop(key))

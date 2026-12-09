@@ -147,7 +147,7 @@ class Orchestrator:
             hub = TelegramHub(
                 self._http, self._token, self._sleep, self._clock, PostStore(db),
                 [*SOURCES, *(s.name for s in self._sources)],  # hearts of a Source that is off wait
-                hearted_chat=self._hearted_chat_id,
+                hearted_chat=self._hearted_chat_id, on_dismissed=self._source_dismissed,
             )
             hub.discover(u.chat_id for u in chats if u.target)
             self._hub = hub
@@ -188,6 +188,23 @@ class Orchestrator:
             threads = list(self._threads)
         for t in threads:
             t.join()
+
+    def _source_dismissed(self, name: str) -> None:
+        """A 💩 dismissed a Post of the Source (called from the hub with its lock held): the
+        Source's thread wakes to delete it now, instead of at its next due cycle. A Source with no
+        thread (no Watch, nothing followed) is started by `changed`, in a thread of its own: it
+        takes locks that must not be taken under the hub's."""
+        with self._runners_lock:
+            runner = self._runners.get(name)
+            if runner is not None:
+                runner.wake.set()
+                return
+            if self._stop.is_set():
+                return
+            thread = threading.Thread(
+                target=self.changed, args=(name,), name=f"dismissed-{name}", daemon=True)
+            self._threads.append(thread)
+            thread.start()
 
     def _launch(self, source: Source, *, prepared: bool) -> None:
         """Start the thread of `source` (caller holds `_runners_lock`)."""
@@ -564,11 +581,13 @@ class Orchestrator:
                 if self._stop.is_set() or runner.off.is_set():
                     return  # between cycles
                 self._apply_pending(runner, session)
+                # 💩 on a Post: it goes at once (a 💩 wakes the thread), not at the next due
+                # cycle, and in a due cycle before that cycle looks at it
+                hub.end_dismissed(source.name)
                 wait = session.due_at() - self._clock()
                 if wait > 0:
                     self._idle(runner, min(wait, MAX_IDLE))
                     continue
-                hub.end_dismissed(source.name)  # 💩 on a Post: it goes before the cycle looks at it
                 self._hand_over_hearts(hub, source, session)
                 session.poll()
                 if not should_stop():  # else the change comes first

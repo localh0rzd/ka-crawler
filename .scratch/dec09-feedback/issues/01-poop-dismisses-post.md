@@ -12,6 +12,7 @@
 ## Notes (review fixes)
 
 - A heart on a dismissed Post is ignored; finishing a dismissal reports an item that is no longer hearted and stops its copy.
-- A channel 💩 dismisses only on a rise of its total (`messages.poo_seen`; NULL for rows from before the column: first count only records). A count on the unmapped discussion forward still dismisses on any 💩 total above 0.
+- A channel 💩 dismisses only on a rise of its total (`messages.poo_seen`; NULL for rows from before the column is read as 0: the first 💩 on an old Post dismisses). A count on the unmapped discussion forward still dismisses on any 💩 total above 0.
 - `forget_watch` keeps pending dismissals: the Post and its messages move under the removed-Watch name and the Source deletes it; finished rows are dropped.
 - `TelegramHub.end_dismissed` takes the lock per Post (`Poster.end_dismissed(source, only)`).
+- A dismissal wakes the owning Source's thread (`Poster.on_dismissed` → hub → `Orchestrator._source_dismissed`); `_serve` runs `end_dismissed` on every loop pass before the due check, so the delete does not wait for the poll interval. A Source without a thread is started through `changed`.

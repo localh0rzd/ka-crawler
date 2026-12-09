@@ -8,7 +8,7 @@ import sqlite3
 import httpx
 
 from tgpost import DISMISSED_TEXT, HeartedCopies, Post, PostKey, Poster, PostStore, forget_watch, rename_watch
-from tgpost.testing import FakeTelegram
+from tgpost.testing import TOKEN, FakeClock, FakeTelegram
 
 from .conftest import SOURCE
 
@@ -260,7 +260,7 @@ def test_finishing_a_dismissal_reports_that_the_item_stopped_being_hearted(
     assert not store.is_item_hearted(SOURCE, ITEM) and copies.has_stopped(HEARTED)
 
 
-def test_an_old_poo_count_does_not_dismiss_until_it_rises(
+def test_a_poo_on_a_row_from_before_the_total_was_kept_dismisses(
     poster: Poster, tg: FakeTelegram, store: PostStore, db: sqlite3.Connection
 ):
     tg.add_channel(CHANNEL, GROUP)
@@ -269,12 +269,32 @@ def test_an_old_poo_count_does_not_dismiss_until_it_rises(
     album = next(r for r in store.messages(A) if r.role == "album")
     db.execute("UPDATE messages SET poo_seen = NULL")  # a row from before the total was kept
     db.commit()
-    poo_count(tg, CHANNEL, album.message_id, hearts=1)  # an old 💩 and a new ❤
+    poo_count(tg, CHANNEL, album.message_id, hearts=1, poos=0)  # no 💩 yet: a ❤ only
     poster.poll_reactions()
     assert not store.is_dismissed(A)
-    poo_count(tg, CHANNEL, album.message_id, poos=2)
+    db.execute("UPDATE messages SET poo_seen = NULL")
+    db.commit()
+    poo_count(tg, CHANNEL, album.message_id, poos=1)  # unknown total counts as 0
     poster.poll_reactions()
     assert store.is_dismissed(A)
+
+
+def test_a_dismissal_is_reported_through_on_dismissed(
+    tg: FakeTelegram, clock: FakeClock, store: PostStore
+):
+    seen: list[PostKey] = []
+    poster = Poster(tg.client, TOKEN, clock.sleep, clock, store, download=tg.download,
+                    on_dismissed=seen.append)
+    tg.add_channel(CHANNEL, GROUP)
+    poster.discover([CHANNEL])
+    poster.send_post(CHANNEL, A, post(1))
+    album = next(r for r in store.messages(A) if r.role == "album")
+    poo_count(tg, CHANNEL, album.message_id)
+    poster.poll_reactions()
+    assert seen == [A]
+    poo_count(tg, CHANNEL, album.message_id, poos=2)  # already dismissed: no second notice
+    poster.poll_reactions()
+    assert seen == [A]
 
 
 def test_a_poo_total_that_falls_and_rises_again_dismisses(

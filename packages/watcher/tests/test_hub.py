@@ -235,6 +235,21 @@ def test_a_poo_dismisses_a_post_and_only_its_sources_turn_deletes_it() -> None:
     assert len(tg.sent) == sent + rows
 
 
+def test_a_poo_tells_the_owning_source_at_once() -> None:
+    tg, clock = FakeTelegram(), FakeClock()
+    told: list[str] = []
+    db = sqlite3.connect(":memory:", check_same_thread=False)
+    hub = TelegramHub(tg.client, TOKEN, clock.sleep, clock, PostStore(db), ("a", "b"),
+                      on_dismissed=told.append)
+    hub.set_download("a", tg.download)
+    key = PostKey("a", "w", "1")
+    hub.view("a").send_post(CHAT, key, post())
+    first = hub._poster.store.messages(key)[0]  # noqa: SLF001
+    tg.heart(CHAT, first.message_id, emoji="💩", user=5)
+    hub.poll_updates(0)
+    assert told == ["a"]
+
+
 def test_ending_dismissed_posts_takes_the_lock_once_per_post() -> None:
     tg, clock = FakeTelegram(), FakeClock()
     hub = make_hub(tg, clock)

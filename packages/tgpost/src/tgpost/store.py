@@ -368,8 +368,8 @@ class PostStore:
     def poo_rose(self, chat_id: int, message_id: int, total: int) -> bool:
         """Remember the 💩 total a channel reports for a mapped message; True when it is above the
         one seen before. A message whose total was never seen (its row is from before the total
-        was kept) only records it: a 💩 that was there already does not count as new. Unmapped
-        messages report True when the total is above 0 (nothing was seen of them)."""
+        was kept, NULL) counts as 0 seen, so its first 💩 is new. Unmapped messages report True
+        when the total is above 0 (nothing was seen of them)."""
         row = self._db.execute(
             "SELECT poo_seen FROM messages WHERE chat_id = ? AND message_id = ?",
             (chat_id, message_id)).fetchone()
@@ -379,7 +379,7 @@ class PostStore:
             "UPDATE messages SET poo_seen = ? WHERE chat_id = ? AND message_id = ?",
             (total, chat_id, message_id))
         self._db.commit()
-        return row[0] is not None and total > row[0]
+        return total > (row[0] or 0)
 
     def set_user_heart(
         self, chat_id: int, message_id: int, user_id: int, hearted: bool
@@ -496,6 +496,10 @@ class PostStore:
         """The message belongs to a Watch's Post (not a Hearted copy): mapped, or the automatic
         forward of a mapped channel post."""
         return self._post_row(chat_id, message_id) is not None
+
+    def post_key(self, chat_id: int, message_id: int) -> PostKey | None:
+        """The key of the Watch's Post the message belongs to, None when it is none."""
+        return self._post_row(chat_id, message_id)
 
     def _post_row(self, chat_id: int, message_id: int) -> PostKey | None:
         row = self._db.execute(

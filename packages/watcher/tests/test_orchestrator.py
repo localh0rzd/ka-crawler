@@ -147,6 +147,31 @@ def test_hearts_reach_only_the_source_the_post_belongs_to(tg: FakeTelegram, db: 
         assert not a.hearts[1].hearted
 
 
+def test_a_poo_while_the_source_idles_deletes_the_post_without_waiting_for_its_cycle(
+    tg: FakeTelegram, db: Path
+):
+    key = PostKey("a", "watch", "1")
+    a = FakeSource("a", interval=3600, on_poll=post_once(CHAT, key))  # next cycle in an hour
+    with Running([a], tg, db):
+        wait_until(lambda: any(r.method == "sendMessage" and r.chat_id == CHAT for r in tg.sent))
+        wait_until(lambda: a.polls == 1)
+        tg.heart(CHAT, 501, emoji="💩")
+        wait_until(lambda: any(r.method == "deleteMessage" for r in tg.sent))
+        assert a.polls == 1  # deleted without running the cycle early
+
+
+def test_a_poo_on_a_post_of_a_source_without_a_thread_starts_it_to_delete_the_post(
+    tg: FakeTelegram, db: Path
+):
+    key = PostKey("a", "watch", "1")
+    a = FakeSource("a", interval=3600, on_poll=post_once(CHAT, key))
+    with Running([a], tg, db) as run:
+        wait_until(lambda: a.polls == 1)
+        wait_until(lambda: any(r.method == "sendMessage" and r.chat_id == CHAT for r in tg.sent))
+        run.orchestrator._source_dismissed("nobody")  # noqa: SLF001 - no such thread: no crash
+        assert not run.orchestrator.is_running("nobody")
+
+
 def test_posts_of_all_sources_go_through_one_paced_bot(tg: FakeTelegram, db: Path):
     sleeps: list[float] = []
     sources = [

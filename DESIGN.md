@@ -296,15 +296,15 @@ Change notices show prices unformatted.
   group) dismisses the item for that Watch: `PostStore.dismiss_post` records the intent in the
   `dismissed` table (`source, watch, item_id, done`; created in place for old files), clears the
   Post's hearts and stops the copy when the item is no longer hearted overall. The Source's turn
-  deletes the Post later (`TelegramHub.end_dismissed` via `call_as`, at cycle start;
+  deletes the Post later (`TelegramHub.end_dismissed` via `call_as`, on every pass of the Source's loop before the due check: `Poster` reports a new dismissal through `on_dismissed(key)` → the hub → `Orchestrator._source_dismissed`, which wakes the Source's thread (or starts a Source that has no thread, through `changed`), so the delete does not wait for the poll interval;
   `Poster.end_dismissed`: the whole Post, else a marker where Telegram refuses; the hub takes
   its lock one Post at a time) and keeps the row, so the item is never posted, rechecked, edited
   or announced again for that Watch. Other Watches' Posts of the item are untouched. A heart on
   a dismissed Post is ignored (`set_hearted` / `set_user_heart`); `finish_dismissal` reports
   the item as un-hearted (and stops its copy) if it still carried one. A channel count dismisses
   only when its 💩 total rises above the last one seen for that message (`messages.poo_seen`,
-  0 for new rows, NULL for rows from before it: the first count only records it), so a 💩 that
-  was there before the feature does not dismiss an old Post. `rename_watch` renames the rows;
+  0 for new rows, NULL for rows from before it, read as 0: the first 💩 on an old Post dismisses
+  it; a 💩 left on a Post before the column existed counts as the user's own). `rename_watch` renames the rows;
   `forget_watch` drops the finished ones, but a Post dismissed and not yet deleted moves with
   its messages under the reserved removed name, so its Source still deletes it. No
   rights-check change: the Hearted checks already report a missing delete right or 💩; a Watch

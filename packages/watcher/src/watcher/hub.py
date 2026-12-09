@@ -61,7 +61,9 @@ class TelegramHub:
         store: PostStore,
         sources: Iterable[str],
         hearted_chat: Callable[[], int | None] | None = None,
+        on_dismissed: Callable[[str], None] = lambda source: None,
     ) -> None:
+        self._on_dismissed_source = on_dismissed  # told the Source whose Post a 💩 dismissed
         self._cond = threading.Condition(threading.Lock())
         self._held = False  # the lock is taken (guarded by `_cond`)
         self._holder: int | None = None  # thread id of the holder
@@ -78,7 +80,7 @@ class TelegramHub:
         self._poster = Poster(
             http, token, self._sleep, clock, store, download=self._download,
             on_hearted=self._on_hearted, on_update=self._updates.put,
-            hearted_chat=hearted_chat,
+            on_dismissed=self._on_dismissed, hearted_chat=hearted_chat,
         )
 
     # ---- what the Orchestrator does --------------------------------------------------------
@@ -285,6 +287,10 @@ class TelegramHub:
         download = self._downloads[source]
         with self._unlocked():
             return download(url)
+
+    def _on_dismissed(self, key: PostKey) -> None:
+        # runs inside the Poster's call, hub lock held: only a flag is set for the Source
+        self._on_dismissed_source(key.source)
 
     def _on_hearted(self, key: PostKey, hearted: bool) -> None:
         with self._hearts_lock:

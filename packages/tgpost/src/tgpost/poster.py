@@ -97,7 +97,8 @@ class Poster:
     every reaction on a mapped message, with whether its item is Hearted now (a message of any
     Post of the item carries a ❤: Hearted belongs to the item, not to one Post); it runs before
     the update is confirmed, so an error in it (e.g. a storage error) leaves the update to be
-    redelivered.
+    redelivered. `on_dismissed(key)` is called when a 💩 dismisses a Post (the Post is deleted
+    later, by `end_dismissed`): it lets the owner of the Post's Source act without waiting.
     """
 
     def __init__(
@@ -110,6 +111,7 @@ class Poster:
         download: Callable[[str], bytes],
         on_hearted: Callable[[PostKey, bool], None] = lambda key, hearted: None,
         on_update: Callable[[dict[str, Any]], None] = lambda update: None,
+        on_dismissed: Callable[[PostKey], None] = lambda key: None,
         hearted_chat: Callable[[], int | None] | None = None,
     ) -> None:
         self._http = http
@@ -120,6 +122,7 @@ class Poster:
         self._download = download
         self._on_hearted = on_hearted
         self._on_update = on_update
+        self._on_dismissed = on_dismissed
         self._hearted_chat = hearted_chat  # None: every chat's copies count (no Hearted chat known)
         self._last_send_end: float | None = None
         self._comments: dict[int | str, CommentTarget] = {}
@@ -303,6 +306,9 @@ class Poster:
             poos = sum(int(r.get("total_count", 0)) for r in count.get("reactions", [])
                        if _is_reaction(r.get("type"), STOP_REACTION))
             rose = self._store.poo_rose(int(count["chat"]["id"]), int(count["message_id"]), poos)
+            if poos > 0 and not rose:
+                log.debug("💩 total %d on %s/%s ignored: not rising", poos,
+                          count["chat"]["id"], count["message_id"])
             if poos > 0:
                 stopped = self._stop_copy(int(count["chat"]["id"]), int(count["message_id"]))
                 if stopped is not None:  # any message of a Hearted copy: stop following
@@ -351,8 +357,16 @@ class Poster:
         (the Post is deleted later, by `end_dismissed`, in the Source's own turn). Reports the
         hearts it took off. True when the message belongs to a Post (even a dismissed one)."""
         known = self._store.has_post_message(chat_id, message_id)
+        if not known:
+            log.debug("💩 on %s/%s ignored: not a Post message", chat_id, message_id)
+            return False
+        key = self._store.post_key(chat_id, message_id)
+        fresh = key is not None and not self._store.is_dismissed(key)
         self._report(self._store.dismiss_post(chat_id, message_id))
-        return known
+        if key is not None and fresh:
+            log.info("💩 dismisses the Post %s", key)
+            self._on_dismissed(key)
+        return True
 
     def end_dismissed(self, source: str, only: PostKey | None = None) -> None:
         """Delete every Post of the Source that was dismissed with a 💩 and is not deleted yet
@@ -376,6 +390,7 @@ class Poster:
                 except TelegramError as again:
                     log.warning("could not mark the dismissed Post %s either: %s", key, again)
             self._report(self._store.finish_dismissal(key, was_hearted=was_hearted))
+            log.info("deleted the dismissed Post %s", key)
 
     def _report(self, result: tuple[PostKey, bool] | None) -> None:
         if result is not None:

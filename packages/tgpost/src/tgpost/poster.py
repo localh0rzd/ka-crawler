@@ -433,7 +433,7 @@ class Poster:
         dismissed = self._store.is_dismissed(key)
         if query["data"] == BUTTON_DELETE:
             if not dismissed:
-                self._dismiss(chat_id, message_id)
+                self._dismiss(chat_id, message_id, cause="🗑 Löschen")
             # gone with the press, not at the Source's next turn: deleting needs no download
             self.end_dismissed(key.source, only=key)
             return "Gelöscht", False
@@ -518,10 +518,11 @@ class Poster:
             log.info("💩 seen earlier dismisses the Post %s", key)
             self._report(news)
 
-    def _dismiss(self, chat_id: int, message_id: int) -> bool:
-        """A 💩 on a message of a Watch's Post: record that the item is dismissed for the Watch
-        (the Post is deleted later, by `end_dismissed`, in the Source's own turn). Reports the
-        hearts it took off. True when the message belongs to a Post (even a dismissed one)."""
+    def _dismiss(self, chat_id: int, message_id: int, cause: str = "💩") -> bool:
+        """A 💩 (or `cause`, e.g. the 🗑 button) on a message of a Watch's Post: record that the
+        item is dismissed for the Watch (the Post is deleted later, by `end_dismissed`, in the
+        Source's own turn; the 🗑 button calls it at once). `cause` names it in the log. Reports
+        the hearts it took off. True when the message belongs to a Post (even a dismissed one)."""
         known = self._store.has_post_message(chat_id, message_id)
         if not known:
             log.debug("💩 on %s/%s ignored: not a Post message", chat_id, message_id)
@@ -530,7 +531,7 @@ class Poster:
         fresh = key is not None and not self._store.is_dismissed(key)
         self._report(self._store.dismiss_post(chat_id, message_id))
         if key is not None and fresh:
-            log.info("💩 dismisses the Post %s", key)
+            log.info("%s dismisses the Post %s", cause, key)
             self._on_dismissed(key)
         return True
 

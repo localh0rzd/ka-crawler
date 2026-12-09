@@ -600,3 +600,10 @@ def test_a_failing_press_is_answered_and_does_not_raise(
     monkeypatch.setattr(env.store, "button_post", boom)
     env.press("post:heart")
     assert env.answers() == [{"callback_query_id": "q1", "text": "Nicht mehr da"}]
+
+
+def test_the_trash_button_logs_itself_as_the_cause_not_a_poo(env: Env, caplog: pytest.LogCaptureFixture):
+    env.poster.send_post(CHAT, A, post())
+    with caplog.at_level("INFO"):
+        env.press("post:del")
+    assert "🗑 Löschen dismisses the Post" in caplog.text and "💩" not in caplog.text

@@ -226,5 +226,9 @@ def test_watcher_discovers_channels_and_posts_comments(
     seeded(store)
     run_watcher(channel_cfg(), db_path, w, clock, seconds=100)
     posts = [r for r in w.sent if r.method != "setMyCommands"]
-    assert [r.method for r in posts] == ["sendMediaGroup", "sendMessage"]
-    assert posts[1].chat_id == GROUP
+    # the channel post, its buttons (silent), the forward of the buttons deleted from the
+    # discussion group, the description comment
+    assert [r.method for r in posts] == [
+        "sendMediaGroup", "sendMessage", "deleteMessage", "sendMessage"]
+    assert posts[1].json is not None and posts[1].json["disable_notification"] is True
+    assert posts[3].chat_id == GROUP

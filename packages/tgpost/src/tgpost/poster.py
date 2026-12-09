@@ -26,7 +26,7 @@ from .post import (
     marked_caption,
     split_text,
 )
-from .store import PostStore
+from .store import PostStore, is_copy_watch
 from .telegram import (
     API,
     ChatLookupError,
@@ -50,6 +50,14 @@ HEART = "❤"
 STOP_REACTION = "💩"  # on a Hearted copy: stop following the item; on a Post: dismiss it
 DISMISSED_TEXT = "💩 Ausgeblendet"  # what a dismissed Post's message that cannot be deleted shows
 MAX_FILE_BYTES = 256 * 1024  # largest file `download_file` accepts by default
+# The button message after a Post: its text (must not be empty), callback data, labels.
+BUTTONS_TEXT = "⬆"
+BUTTON_DELETE = "post:del"
+BUTTON_HEART = "post:heart"
+BUTTON_LABEL_DELETE = "🗑 Löschen"
+BUTTON_LABEL_HEART = {False: "❤ Merken", True: "❤ Gemerkt"}
+MEMBER_CACHE_S = 60.0  # how long an Admin chat membership answer (getChatMember) is believed
+MEMBER_STATUSES = frozenset({"creator", "administrator", "member", "restricted"})
 
 
 @dataclass(frozen=True)
@@ -99,6 +107,11 @@ class Poster:
     the update is confirmed, so an error in it (e.g. a storage error) leaves the update to be
     redelivered. `on_dismissed(key)` is called when a 💩 dismisses a Post (the Post is deleted
     later, by `end_dismissed`): it lets the owner of the Post's Source act without waiting.
+
+    `admin_chat()` is the id of the Admin chat (None while there is none); giving it switches the
+    button messages on (see `_send_buttons`): without it no button message is sent and every
+    callback query goes to `on_update`. Only members of the Admin chat may press the buttons (a
+    private Admin chat: its one user).
     """
 
     def __init__(
@@ -113,6 +126,7 @@ class Poster:
         on_update: Callable[[dict[str, Any]], None] = lambda update: None,
         on_dismissed: Callable[[PostKey], None] = lambda key: None,
         hearted_chat: Callable[[], int | None] | None = None,
+        admin_chat: Callable[[], int | None] | None = None,
     ) -> None:
         self._http = http
         self._token = token
@@ -124,6 +138,12 @@ class Poster:
         self._on_update = on_update
         self._on_dismissed = on_dismissed
         self._hearted_chat = hearted_chat  # None: every chat's copies count (no Hearted chat known)
+        # None: no button messages (nobody could be allowed to press them); else the id of the
+        # Admin chat now, None while there is none
+        self._admin_chat = admin_chat
+        # (Admin chat, user) -> (asked at, is a member)
+        self._members: dict[tuple[int, int], tuple[float, bool]] = {}
+        self._labels: dict[tuple[int, int], bool] = {}  # button message -> the Hearted label shown
         self._last_send_end: float | None = None
         self._comments: dict[int | str, CommentTarget] = {}
         self._offset = 0  # getUpdates offset: every update below it is confirmed
@@ -267,12 +287,20 @@ class Poster:
                 next_offset = int(update["update_id"]) + 1
             except (KeyError, TypeError, ValueError):
                 continue  # not even an id: nothing to confirm
+            previous = self._offset
+            if next_offset <= previous:
+                continue  # a poll nested in an earlier update's retry sleep handled it already
+            # Confirmed BEFORE it is recorded: recording makes requests, whose retry sleeps let
+            # another thread poll with the old offset and handle the same update again.
+            self._offset = next_offset
             try:
                 self._record_update(update)
             except (KeyError, TypeError, ValueError, AttributeError):
                 log.warning("skipping malformed update %s", next_offset - 1)
-            # a storage error (sqlite3.Error) propagates here, leaving the update unconfirmed
-            self._offset = max(self._offset, next_offset)
+            except Exception:  # a storage error, a failing handler: unconfirmed, delivered again
+                if self._offset == next_offset:  # unless a nested poll went on past it meanwhile
+                    self._offset = previous
+                raise
             confirmed += 1
         return confirmed
 
@@ -293,12 +321,23 @@ class Poster:
         if msg and msg.get("is_automatic_forward"):
             origin = msg["forward_origin"]
             if origin.get("type") == "channel":
+                if self._store.button_post(int(origin["chat"]["id"]), int(origin["message_id"])):
+                    # the forward of a button message is noise in the comments: delete it
+                    if not self.delete_message(msg["chat"]["id"], int(msg["message_id"])):
+                        log.warning("could not delete the forward %s/%s of a button message",
+                                    msg["chat"]["id"], msg["message_id"])
+                    return
                 self._store.save_forward(
                     origin["chat"]["id"], origin["message_id"],
                     msg["chat"]["id"], msg["message_id"],
                 )
             return
-        if msg or update.get("callback_query") or update.get("my_chat_member"):
+        query = update.get("callback_query")
+        if query and self._admin_chat is not None and str(query.get("data")) in (
+                BUTTON_DELETE, BUTTON_HEART):
+            self._button_pressed(query)
+            return
+        if msg or query or update.get("my_chat_member"):
             self._on_update(update)  # the Orchestrator's business; confirmed once it took it
             return
         count = update.get("message_reaction_count")
@@ -337,6 +376,124 @@ class Poster:
                 self._report(self._store.set_user_heart(
                     int(change["chat"]["id"]), int(change["message_id"]), int(who.get("id", 0)), now
                 ))
+
+    # ---- the button message of a Post --------------------------------------------------------
+    def _may_press(self, user_id: int) -> bool:
+        """Only people allowed to administer the watcher: the Admin chat's members (its one user
+        when it is a private chat, whose id is the user's). A group's membership is asked of
+        Telegram (getChatMember) and believed for MEMBER_CACHE_S. Any failure refuses."""
+        admin = self._admin_chat() if self._admin_chat is not None else None
+        if admin is None:
+            return False
+        if admin > 0:
+            return user_id == admin
+        known = self._members.get((admin, user_id))
+        if known is not None and self._clock() - known[0] < MEMBER_CACHE_S:
+            return known[1]
+        try:
+            member = self._call(
+                "getChatMember", payload={"chat_id": admin, "user_id": user_id}, paced=False
+            ).json()["result"]
+            allowed = member["status"] in MEMBER_STATUSES and (
+                member["status"] != "restricted" or bool(member.get("is_member", True)))
+        except (TelegramError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            log.warning("cannot tell whether user %s is in the Admin chat: %s", user_id, exc)
+            return False
+        self._members[(admin, user_id)] = (self._clock(), allowed)
+        return allowed
+
+    def _button_pressed(self, query: dict[str, Any]) -> None:
+        """A tap on 🗑 or ❤ under a button message: always answered ("Nicht mehr da" when the
+        press cannot be handled), and never raises: neither a malformed query nor a failing
+        store nor Telegram's errors may keep the update unconfirmed (it would be handled again)."""
+        try:
+            text, alert = self._press(query)
+        except Exception:  # noqa: BLE001 - answered, not redelivered
+            log.exception("could not handle the button press %s", query.get("id"))
+            text, alert = "Nicht mehr da", False
+        try:
+            self.answer_callback(str(query["id"]), text, show_alert=alert)
+        except (TelegramError, KeyError) as exc:
+            log.warning("could not answer the button press %s: %s", query.get("id"), exc)
+
+    def _press(self, query: dict[str, Any]) -> tuple[str, bool]:
+        """What the press does; the answer's text and whether it is an alert."""
+        user = int(query["from"]["id"])
+        if not self._may_press(user):
+            log.info("button press by user %s refused: not in the Admin chat", user)
+            return "Nicht erlaubt", True
+        message = query.get("message") or {}
+        chat_id, message_id = int(message["chat"]["id"]), int(message["message_id"])
+        key = self._store.button_post(chat_id, message_id)
+        if key is None:
+            return "Nicht mehr da", False
+        dismissed = self._store.is_dismissed(key)
+        if query["data"] == BUTTON_DELETE:
+            if not dismissed:
+                self._dismiss(chat_id, message_id)
+            return "Gelöscht", False
+        if dismissed:  # the Post is about to be deleted: a heart on it would count for nothing
+            return "Nicht mehr da", False
+        if self._store.is_item_hearted(key.source, key.item_id):
+            self._report(self._store.clear_hearts(key))
+            return "Nicht mehr gemerkt", False
+        self._report(self._store.set_button_heart(chat_id, message_id))
+        return "Gemerkt", False
+
+    @staticmethod
+    def _keyboard(hearted: bool) -> dict[str, Any]:
+        return {"inline_keyboard": [[
+            {"text": BUTTON_LABEL_DELETE, "callback_data": BUTTON_DELETE},
+            {"text": BUTTON_LABEL_HEART[hearted], "callback_data": BUTTON_HEART},
+        ]]}
+
+    def _send_buttons(self, chat_id: int | str, key: PostKey) -> None:
+        """The small silent message after a Post that carries its 🗑 / ❤ buttons, mapped as role
+        "buttons" (so every deletion of the Post deletes it too, a reaction on it counts for the
+        Post, and edits of the Post leave it alone). Not for a Hearted copy, nor without an
+        Admin chat (nobody may press), nor twice for one Post."""
+        if (self._admin_chat is None or self._admin_chat() is None or is_copy_watch(key.watch)
+                or any(r.role == "buttons" for r in self._store.messages(key))):
+            return
+        hearted = self._store.is_item_hearted(key.source, key.item_id)
+        try:
+            resp = self._call("sendMessage", payload={
+                "chat_id": chat_id, "text": BUTTONS_TEXT, "disable_notification": True,
+                "reply_markup": self._keyboard(hearted),
+            })
+        except TelegramError as exc:  # the Post is complete without them: not worth a retry
+            log.warning("could not send the buttons of the Post %s: %s", key, exc)
+            return
+        sent = [SentMessage(c, m, "buttons", 0, None, BUTTONS_TEXT)
+                for c, m in self._sent_messages(resp, chat_id)]
+        self._store.add_messages(key, sent)
+        for row in sent:
+            self._labels[(row.chat_id, row.message_id)] = hearted
+
+    def _sync_buttons(self, key: PostKey) -> None:
+        """The Hearted state of the item changed: every live Post of it shows it in its ❤ label.
+        Best effort: a failed or pointless edit (message gone, not modified) is only logged."""
+        hearted = self._store.is_item_hearted(key.source, key.item_id)
+        for post_key in self._store.posts_of_item(key.source, key.item_id):
+            if self._store.is_dismissed(post_key):
+                continue
+            for row in self._store.messages(post_key):
+                if row.role != "buttons" or self._labels.get((row.chat_id, row.message_id)) == hearted:
+                    continue
+                try:
+                    self._call("editMessageReplyMarkup", paced=False, payload={
+                        "chat_id": row.chat_id, "message_id": row.message_id,
+                        "reply_markup": self._keyboard(hearted)})
+                    self._labels[(row.chat_id, row.message_id)] = hearted
+                except TelegramError as exc:
+                    if exc.status_code == 400 and "message is not modified" in _description(exc):
+                        # already as wanted (e.g. after a restart forgot what was shown)
+                        log.debug("buttons %s/%s already show the label",
+                                  row.chat_id, row.message_id)
+                        self._labels[(row.chat_id, row.message_id)] = hearted
+                        continue
+                    log.warning("could not update the buttons %s/%s: %s",
+                                row.chat_id, row.message_id, exc)
 
     def _stop_copy(self, chat_id: int, message_id: int) -> tuple[PostKey, bool] | None:
         """A 💩 on a copy stops it only in the current Hearted chat (when the Poster knows it):
@@ -399,6 +556,8 @@ class Poster:
     def _report(self, result: tuple[PostKey, bool] | None) -> None:
         if result is not None:
             self._on_hearted(*result)
+            if self._admin_chat is not None:
+                self._sync_buttons(result[0])
 
     def _find_forward(self, target: CommentTarget, post_ids: tuple[int, ...]) -> int:
         """Message id, in the discussion group, of the forward of this post (the first album
@@ -577,11 +736,16 @@ class Poster:
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise TelegramError("getMe: malformed response from Telegram") from exc
 
-    def answer_callback(self, query_id: str, text: str | None = None) -> None:
-        """Stop the spinner of a pressed button (optionally with a short toast)."""
+    def answer_callback(
+        self, query_id: str, text: str | None = None, *, show_alert: bool = False
+    ) -> None:
+        """Stop the spinner of a pressed button (optionally with a short toast, or a dialog the
+        user must close: `show_alert`)."""
         payload: dict[str, object] = {"callback_query_id": query_id}
         if text is not None:
             payload["text"] = text
+        if show_alert:
+            payload["show_alert"] = True
         self._call("answerCallbackQuery", payload=payload, paced=False)
 
     def _download_photos(self, post: Post, tmp: str) -> list[tuple[str, bytes, str]]:
@@ -621,6 +785,7 @@ class Poster:
             on_progress(new)
             return replace(new, sent=())
 
+        sent_any = False  # this call sent a message: the Post is new, not an old one finishing
         with tempfile.TemporaryDirectory(prefix="tgpost-") as tmp:
             # Once anything was sent, the delivery mode (album vs text-only) is fixed.
             fresh = not progress.album_sent and progress.chunks_sent == 0
@@ -648,6 +813,7 @@ class Poster:
                 progress = confirmed(replace(
                     progress, album_sent=True, post_ids=post_ids, sent=sent
                 ))
+                sent_any = True
         if target is not None and fresh and not progress.album_sent:
             # comments mode without photos: the header alone is the channel post
             header = header_text(post)
@@ -660,6 +826,9 @@ class Poster:
                 progress, album_sent=True, post_ids=self._message_ids(resp),
                 sent=sent,
             ))
+            sent_any = True
+        if target is not None and fresh:  # comments mode: the buttons follow the channel post
+            self._send_buttons(chat_id, key)
         if progress.album_sent:
             text = post.text
         else:
@@ -687,6 +856,9 @@ class Poster:
                 for c, m in self._sent_messages(resp, dest)
             )
             progress = confirmed(replace(progress, chunks_sent=i + 1, sent=sent))
+            sent_any = True
+        if target is None and sent_any:
+            self._send_buttons(chat_id, key)
 
     # ---- keeping posts up to date --------------------------------------------------------
     def _edit(self, row: SentMessage, method: str, **kw: Any) -> bool:
@@ -701,10 +873,25 @@ class Poster:
             if exc.status_code == 400 and "message to edit not found" in text:
                 log.warning("message %s/%s no longer exists; dropped from the map",
                             row.chat_id, row.message_id)
-                self._store.delete_message(row.chat_id, row.message_id)
+                self._forget(row)
                 return False
             raise
         return True
+
+    def _forget(self, row: SentMessage) -> None:
+        """Drop a message that is gone from the map. When that was the last content message of
+        its Post, the Post is gone: its button message is deleted too (it would only keep a Post
+        that must be sent again looking posted)."""
+        key = self._store.post_key(row.chat_id, row.message_id)
+        self._store.delete_message(row.chat_id, row.message_id)
+        if key is None or self._store.is_posted(key):
+            return
+        for button in [r for r in self._store.messages(key) if r.role == "buttons"]:
+            try:
+                self._delete(button)
+            except TelegramError as exc:
+                log.warning("could not delete the buttons %s/%s: %s",
+                            button.chat_id, button.message_id, exc)
 
     def _edit_text(self, row: SentMessage, text: str) -> None:
         done = self._edit(row, "editMessageText", payload={
@@ -769,6 +956,9 @@ class Poster:
     def _neutralise(self, row: SentMessage, text: str) -> None:
         """Best effort: replace what a message that cannot be deleted shows. Failures are ignored."""
         payload: dict[str, object]
+        if row.role == "buttons":  # its text means nothing: only the buttons must go
+            self.edit_message_reply_markup(row.chat_id, row.message_id)
+            return
         if row.role in ("album", "extra"):
             method, payload = "editMessageCaption", {"caption": text}
         else:
@@ -790,7 +980,7 @@ class Poster:
             self._store.delete_forward(row.chat_id, row.message_id)
         if self._try_delete(row.chat_id, row.message_id) == "undeletable" and stale_text is not None:
             self._neutralise(row, stale_text)
-        self._store.delete_message(row.chat_id, row.message_id)
+        self._forget(row)
 
     def _delete_keeping_map(self, row: SentMessage) -> bool:
         """Delete one mapped message; False (nothing touched, row stays in the map) when Telegram
@@ -802,7 +992,7 @@ class Poster:
         if forward is not None:
             self._try_delete(*forward)
             self._store.delete_forward(row.chat_id, row.message_id)
-        self._store.delete_message(row.chat_id, row.message_id)
+        self._forget(row)
         return True
 
     def delete_post(self, key: PostKey, stale_text: str) -> None:
@@ -826,6 +1016,12 @@ class Poster:
                 self._edit_caption(first, marked_caption(old, marker))
             else:
                 self._edit_text(first, (marker + old)[:MESSAGE_LIMIT])
+        for row in [r for r in rows if r.role == "buttons"]:  # the buttons of a gone Post: no use
+            try:
+                self._delete(row, marker)
+            except TelegramError as exc:
+                log.warning("could not delete the buttons %s/%s: %s",
+                            row.chat_id, row.message_id, exc)
         self._store.delete_messages(key)
 
     def mark_post(self, key: PostKey, marker: str) -> None:
@@ -853,7 +1049,7 @@ class Poster:
         channel post in comments mode. `in_channel`: in comments mode reply to the channel
         post itself, not in the comment thread (a Change notice that must be seen in the
         channel). Does nothing for a Post that is not tracked."""
-        rows = self._store.messages(key)
+        rows = self._content(key)
         if not rows:
             return
         target = None if in_channel else self._comment_target(chat_id)
@@ -868,6 +1064,11 @@ class Poster:
                     f"{exc}: the bot may not write into discussion group {dest}", exc.status_code
                 ) from exc
             raise
+
+    def _content(self, key: PostKey) -> list[SentMessage]:
+        """The messages of the Post that are its content (not its button message): what edits,
+        replies and "is it posted" go by."""
+        return [r for r in self._store.messages(key) if r.role != "buttons"]
 
     def _planned_texts(self, kind: str, post: Post) -> list[tuple[str, int, str]]:
         """(role, pos, text) of every text message the post should consist of."""
@@ -894,7 +1095,7 @@ class Poster:
         unconfirmed part for the next call.
         """
         store = self._store
-        rows = store.messages(key)
+        rows = self._content(key)
         if not rows:
             return
         target = self._comment_target(chat_id)

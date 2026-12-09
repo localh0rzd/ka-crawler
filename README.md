@@ -160,6 +160,17 @@ React with **❤** to a Post (the bot must be admin of the chat to see reactions
 re-checked regularly: the Post is edited when the title, price, photos or description change,
 and a reply notifies you of price changes, reservations, expiry and removal.
 
+**Buttons.** Right after each Post (not after a Hearted copy) the bot sends a small silent
+message `⬆` with two buttons, so one tap does what a reaction does, at once (channel reactions
+reach the bot minutes late): **🗑 Löschen** deletes the Post like a 💩 (the Watch never posts
+the item again), **❤ Merken** hearts the Post and then reads **❤ Gemerkt**; tapping again stops
+following (a ❤ reaction still on a channel post does not heart it again until you remove it).
+Only members of the Admin chat may use the buttons; anyone else sees "Nicht erlaubt". The
+button message is deleted with its Post. For a channel with a discussion group, Telegram
+forwards it there too: the bot deletes that forward, so it must be allowed to delete messages
+in the discussion group. Posts sent before this feature have no buttons; the reactions still
+work everywhere.
+
 **Hearted chat** (optional): one chat that collects every Hearted item. Hearting a Post copies
 the item there and follows the copy; put **💩** on the copy to stop following it.
 Put **💩** on a Post itself to dismiss it: the Post (with its description comments) is deleted

@@ -54,7 +54,9 @@ class SentMessage:
     """One Telegram message of a Post, as stored in the Message map.
 
     `role` is "album" (photo slot `pos`), "header" (text header / first text chunk),
-    "desc" (body chunk `pos`) or "extra" (extra photo `pos`). `photo_url` is the Post photo
+    "desc" (body chunk `pos`), "extra" (extra photo `pos`) or "buttons" (the small message after
+    the Post that carries the 🗑 / ❤ buttons: never edited with the Post, deleted with it).
+    `photo_url` is the Post photo
     the message shows (album / extra), `text` the caption or text sent.
     """
 

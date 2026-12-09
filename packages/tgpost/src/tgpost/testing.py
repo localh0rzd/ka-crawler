@@ -105,6 +105,8 @@ class FakeTelegram:
         self.webhook_url = ""
         # getChatMember answers; default: administrator (a channel: with post rights)
         self.members: dict[int | str, dict[str, Any]] = {}
+        # getChatMember about a user other than the bot: (chat, user) -> member; default "left"
+        self.chat_members: dict[tuple[int | str, int], dict[str, Any]] = {}
         self.action_errors: dict[int | str, tuple[int, str]] = {}  # sendChatAction failures
         self.left: list[int | str] = []  # chats the bot left (leaveChat)
         self.file_names: dict[str, str] = {}  # file id -> file name
@@ -338,7 +340,11 @@ class FakeTelegram:
                 }})
             chat_id = rec.json["chat_id"]
             if method == "getChatMember":
-                assert rec.json["user_id"] == self.bot_id
+                if rec.json["user_id"] != self.bot_id:
+                    user = rec.json["user_id"]
+                    return httpx.Response(200, json={"ok": True, "result": {
+                        "user": {"id": user},
+                        **self.chat_members.get((chat_id, user), {"status": "left"})}})
                 chat_type = self.chats.get(chat_id, {}).get("type", "private")
                 member = self.members.get(chat_id) or (
                     {"status": "administrator", "can_post_messages": True,

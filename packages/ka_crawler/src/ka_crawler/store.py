@@ -384,7 +384,7 @@ class Store:
                 SELECT 1 FROM messages m WHERE m.source = ? AND m.item_id = ka_hearted.ad_id
             ) AND NOT EXISTS (
                 SELECT 1 FROM messages m WHERE m.source = ? AND m.item_id = ka_hearted.ad_id
-                AND m.hearted = 1
+                AND (m.hearted = 1 OR m.button_heart = 1)
             ) AND NOT EXISTS (  -- a Hearted copy keeps the item followed, whatever the originals show
                 SELECT 1 FROM messages c WHERE {copy_message_sql("c")} AND c.item_id = ka_hearted.ad_id
             )
@@ -396,7 +396,7 @@ class Store:
             INSERT OR IGNORE INTO ka_hearted (ad_id)
             SELECT DISTINCT l.ad_id FROM listings l WHERE EXISTS (
                 SELECT 1 FROM messages m WHERE m.source = ? AND m.item_id = l.ad_id
-                AND m.hearted = 1
+                AND (m.hearted = 1 OR m.button_heart = 1)
             )
             """,
             (SOURCE,),

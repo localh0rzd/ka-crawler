@@ -9,7 +9,11 @@ What a watcher wants shown in a chat for one item: photos, caption, body text an
 _Avoid_: notification, message (a Post is usually several Telegram messages)
 
 **Message map**:
-The record of which Telegram messages make up a Post, so the Post can be edited or deleted later.
+The record of which Telegram messages make up a Post (photos, header, body chunks, extra photos, the Button message), so the Post can be edited or deleted later.
+
+**Button message**:
+The small silent message (`⬆`) right after a Post, with the inline buttons 🗑 Löschen and ❤ Merken / ❤ Gemerkt; a role of the Message map (`buttons`) of its own, so it goes with the Post when the Post is deleted and is never edited with it. Not sent for Hearted copies or old Posts. Only members of the Admin chat may press the buttons; 🗑 dismisses the Post, ❤ hearts it or, when the item is Hearted, takes its hearts off. In Comments mode its automatic forward in the discussion group is deleted.
+_Avoid_: keyboard message
 
 **Hearted**:
 A Post's item is hearted (followed) from the moment one of the Post's messages gets a ❤ reaction until it is stopped: the ❤ is removed from the original, a 💩 is put on its Hearted copy, or the item is gone. Its item is re-checked, its Post (or Hearted copy) kept up to date, and changes that matter get a Change notice. Hearting again after a stop starts afresh. Hearted belongs to the item within its Source, not to one Post: hearting a second Post of the same item (from another Watch) changes nothing but a marker. An item stays hearted when it no longer matches, and when its Watch is paused or removed.

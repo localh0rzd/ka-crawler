@@ -313,6 +313,54 @@ Change notices show prices unformatted.
   its messages under the reserved removed name, so its Source still deletes it. No
   rights-check change: the Hearted checks already report a missing delete right or 💩; a Watch
   chat without 💩 allowed simply cannot be reacted to.
+  **Buttons (the main way; reactions stay the fallback).** Channel reaction updates arrive
+  minutes late, callback queries at once. Right after each Watch's Post in its target chat (not
+  after a Hearted copy; old Posts get none) the Poster sends one silent message (`⬆`,
+  `disable_notification`) with an inline keyboard `🗑 Löschen` (`post:del`) and `❤ Merken`
+  (`post:heart`; `❤ Gemerkt` while the item is Hearted). It is a Message map row of role
+  `buttons`, so every deletion of the Post (dismissal, filter mismatch, `mark_gone`) deletes it,
+  a reaction on it counts for the Post, and `update_post` / `reply_to_post` (which only walk
+  album, header, desc and extra rows: `Poster._content`) never edit it. A Post counts as posted
+  only through its content rows (`PostStore.is_posted`, used by the Kleinanzeigen cycle and
+  `_followed_by`): a leftover button row never keeps a Post from being sent again, and when the
+  last content row is dropped (`_forget`: a message found gone on an edit, or deleted) the
+  button message is deleted with it. It is sent in `send_post` only by a call that sent something,
+  at the end, or in comments mode right after the channel post (the description comments in the
+  discussion group follow). A send failure is logged, not raised. Comments mode: Telegram
+  forwards the button message into the discussion group; `_record_update` deletes that forward
+  when it sees it (the origin is a `buttons` row; no `forwards` row is kept; a failure is
+  logged) while the forward of the main post is recorded as before; the bot needs the delete
+  right there. Callbacks: the Poster handles `callback_query` with the data `post:del` /
+  `post:heart` (it needs `admin_chat`, given by the Orchestrator through the hub; without it no
+  buttons are sent and every callback goes to `on_update` as before) and passes all others on to
+  `on_update` (the Admin chat menu). Authorization: only members of the Admin chat
+  (`Poster._may_press`; the Orchestrator's live `admin_chat_id`): a private Admin chat has the
+  user's id, so the user must equal it; for a group `getChatMember` is asked and the answer kept
+  60 s per (Admin chat, user), so moving the Admin chat takes effect at once (a failure refuses). Others get `answerCallbackQuery` "Nicht erlaubt" with
+  `show_alert` and nothing happens. Every query is answered, even a malformed one or one whose
+  handling failed ("Nicht mehr da"; the failure is logged): the press handling never raises out of
+  `_record_update`. `_poll_updates` moves the offset past an update before recording it (the
+  recording makes requests whose retry sleeps release the hub lock, so another poll could
+  otherwise handle the same press again) and puts it back only when the recording fails with
+  an exception (a storage error: the update is delivered again).
+  🗑 is the 💩 dismissal on the button message (`_dismiss`: record, `on_dismissed` wake, the
+  Source deletes the whole Post at once) and answers "Gelöscht" (on an already dismissed Post it
+  only answers). ❤ toggles: when the item is
+  not Hearted the button heart is recorded (`PostStore.set_button_heart`: the `button_heart`
+  column of the button row, apart from the reaction state `hearted` / `heart_users`, so a
+  reaction total or a user removing their own ❤ on the ⬆ message cannot take it off;
+  `is_item_hearted` and the Sources' `resync_hearts` count either), reported through
+  `on_hearted` like a reaction; on a dismissed Post it does nothing and answers "Nicht mehr da";
+  when the item is Hearted (by any message of any Post of the
+  item) `PostStore.clear_hearts` takes every heart off the item (stopping its copy), marks the
+  messages that carried one `heart_stale`, and reports `(key, False)`. A reaction total still
+  showing on the channel post therefore does not heart it again until it was 0 (a user's ❤ in a
+  group does). `_report` also syncs the labels (`editMessageReplyMarkup`, one edit per Post of
+  the item whose label differs from the remembered one; the remembered label is set only after a successful edit, or on "message is not modified"
+  (success, debug log); other failures are logged and tried again at the next change) after every heart news from any path. Everything runs inline in the
+  listener's hub call (lock held), like reactions: only requests and store writes, no Source
+  work. A Hearted state that changes inside a Source (item gone, stopped there) does not edit the
+  labels; the next tap or reaction does.
   **Stopping.** A 💩 on any message of the copy (channel count `message_reaction_count`, or a
   user's `message_reaction` in a group; `PostStore.stop_copy`) clears every heart of the item and
   marks the copy's row `stopped`; taking the last heart off the originals does the same

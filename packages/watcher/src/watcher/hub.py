@@ -62,6 +62,7 @@ class TelegramHub:
         sources: Iterable[str],
         hearted_chat: Callable[[], int | None] | None = None,
         on_dismissed: Callable[[str], None] = lambda source: None,
+        admin_chat: Callable[[], int | None] | None = None,
     ) -> None:
         self._on_dismissed_source = on_dismissed  # told the Source whose Post a 💩 dismissed
         self._cond = threading.Condition(threading.Lock())
@@ -80,7 +81,7 @@ class TelegramHub:
         self._poster = Poster(
             http, token, self._sleep, clock, store, download=self._download,
             on_hearted=self._on_hearted, on_update=self._updates.put,
-            on_dismissed=self._on_dismissed, hearted_chat=hearted_chat,
+            on_dismissed=self._on_dismissed, hearted_chat=hearted_chat, admin_chat=admin_chat,
         )
 
     # ---- what the Orchestrator does --------------------------------------------------------

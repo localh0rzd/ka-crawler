@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from .housekeeping import limit_wal
 from .post import PostKey, SendProgress, SentMessage, shown_match_reason
 
-_ROLE_ORDER = "CASE role WHEN 'header' THEN 0 WHEN 'album' THEN 1 WHEN 'desc' THEN 2 ELSE 3 END"
+_ROLE_ORDER = "CASE role WHEN 'header' THEN 0 WHEN 'album' THEN 1 WHEN 'desc' THEN 2 WHEN 'extra' THEN 3 ELSE 4 END"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS posts (
@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS messages (
     hearted INTEGER NOT NULL DEFAULT 0,
     heart_stale INTEGER NOT NULL DEFAULT 0,
     poo_seen INTEGER,
+    button_heart INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (chat_id, message_id)
 );
 CREATE TABLE IF NOT EXISTS heart_users (
@@ -156,6 +157,9 @@ class PostStore:
                 "ALTER TABLE messages ADD COLUMN heart_stale INTEGER NOT NULL DEFAULT 0")
         if "poo_seen" not in self._columns("messages"):  # NULL: a total nobody saw yet
             self._db.execute("ALTER TABLE messages ADD COLUMN poo_seen INTEGER")
+        if "button_heart" not in self._columns("messages"):  # from before the ❤ button
+            self._db.execute(
+                "ALTER TABLE messages ADD COLUMN button_heart INTEGER NOT NULL DEFAULT 0")
         self._db.commit()
 
     def _columns(self, table: str) -> set[str]:
@@ -253,6 +257,14 @@ class PostStore:
             (key.source, key.watch, key.item_id),
         ).fetchall()
         return [SentMessage(*row) for row in rows]
+
+    def is_posted(self, key: PostKey) -> bool:
+        """The Post has a content message in the Message map (album, header, desc or extra). Its
+        button message alone does not make it posted."""
+        return self._db.execute(
+            "SELECT 1 FROM messages WHERE source = ? AND watch = ? AND item_id = ? "
+            "AND role != 'buttons' LIMIT 1", (key.source, key.watch, key.item_id)
+        ).fetchone() is not None
 
     def update_message(
         self, chat_id: int, message_id: int, *, photo_url: str | None = None, text: str | None = None
@@ -358,7 +370,7 @@ class PostStore:
             (source, item_id))
         self._db.execute(
             "UPDATE messages SET heart_stale = CASE WHEN hearted = 1 THEN 1 ELSE heart_stale END, "
-            "hearted = 0 WHERE source = ? AND item_id = ?", (source, item_id))
+            "hearted = 0, button_heart = 0 WHERE source = ? AND item_id = ?", (source, item_id))
         self._db.execute(
             "UPDATE hearted_copies SET stopped = 1 WHERE source = ? AND item_id = ? AND chat_id = ?",
             (source, item_id, copy_chat))
@@ -413,6 +425,21 @@ class PostStore:
         ).fetchone() is not None
         return self.set_hearted(chat_id, message_id, any_left)
 
+    def set_button_heart(self, chat_id: int, message_id: int) -> tuple[PostKey, bool] | None:
+        """The ❤ button of a Post's button message was pressed: the item is Hearted. The heart is
+        kept on the button row apart from reactions (`button_heart`), so a reaction total or a
+        user removing their own ❤ on that message does not take it off; only `clear_hearts` (the
+        button again) and a 💩 do. Returns the Post's key and True, None for a message that is
+        not the button message of a Post, or of a dismissed Post."""
+        key = self.button_post(chat_id, message_id)
+        if key is None or self.is_dismissed(key):
+            return None
+        self._db.execute(
+            "UPDATE messages SET button_heart = 1 WHERE chat_id = ? AND message_id = ?",
+            (chat_id, message_id))
+        self._db.commit()
+        return key, True
+
     def _is_copy_message(self, chat_id: int, message_id: int) -> bool:
         row = self._db.execute(
             "SELECT watch FROM messages WHERE chat_id = ? AND message_id = ?",
@@ -429,10 +456,11 @@ class PostStore:
         return int(row[0]) if row else None
 
     def is_hearted(self, key: PostKey) -> bool:
-        """True while at least one message of this Post carries a heart (see `is_item_hearted`
-        for whether the item is Hearted)."""
+        """True while at least one message of this Post carries a heart (a reaction, or the ❤
+        button) (see `is_item_hearted` for whether the item is Hearted)."""
         return self._db.execute(
-            "SELECT 1 FROM messages WHERE source = ? AND watch = ? AND item_id = ? AND hearted = 1",
+            "SELECT 1 FROM messages WHERE source = ? AND watch = ? AND item_id = ? "
+            "AND (hearted = 1 OR button_heart = 1)",
             (key.source, key.watch, key.item_id),
         ).fetchone() is not None
 
@@ -440,7 +468,8 @@ class PostStore:
         """True while at least one message of any Post of the item carries a heart: the item is
         Hearted."""
         return self._db.execute(
-            "SELECT 1 FROM messages WHERE source = ? AND item_id = ? AND hearted = 1",
+            "SELECT 1 FROM messages WHERE source = ? AND item_id = ? "
+            "AND (hearted = 1 OR button_heart = 1)",
             (source, item_id),
         ).fetchone() is not None
 
@@ -489,7 +518,8 @@ class PostStore:
         was_hearted = self.is_hearted(key)
         self._db.execute(f"DELETE FROM heart_users WHERE (chat_id, message_id) IN {mine}", args)
         self._db.execute(
-            "UPDATE messages SET hearted = 0 WHERE source = ? AND watch = ? AND item_id = ?", args)
+            "UPDATE messages SET hearted = 0, button_heart = 0 "
+            "WHERE source = ? AND watch = ? AND item_id = ?", args)
         item_hearted = self.is_item_hearted(key.source, key.item_id)
         if was_hearted and not item_hearted:  # the last heart went: stop following its copies
             self._db.execute(
@@ -497,6 +527,39 @@ class PostStore:
                 (key.source, key.item_id))
         self._db.commit()
         return (key, item_hearted) if was_hearted else None
+
+    def button_post(self, chat_id: int, message_id: int) -> PostKey | None:
+        """The key of the Watch's Post when the message is its button message (role "buttons"),
+        else None."""
+        row = self._db.execute(
+            "SELECT source, watch, item_id FROM messages "
+            "WHERE chat_id = ? AND message_id = ? AND role = 'buttons'",
+            (chat_id, message_id)).fetchone()
+        if row is None or is_copy_watch(row[1]):
+            return None
+        return PostKey(row[0], row[1], row[2])
+
+    def clear_hearts(self, key: PostKey) -> tuple[PostKey, bool] | None:
+        """Take every heart off the item of the Post (all messages of all its Posts, users' hearts
+        too), as the ❤ button does when it un-hearts. A message that carried a heart is
+        `heart_stale`, so a reaction total still showing in a channel does not heart it again
+        until it has been 0. Returns (key, False) when a heart went (the news for `on_hearted`;
+        the item's Hearted copies stop), else None."""
+        was_hearted = self.is_item_hearted(key.source, key.item_id)
+        self._db.execute(
+            "DELETE FROM heart_users WHERE (chat_id, message_id) IN "
+            "(SELECT chat_id, message_id FROM messages WHERE source = ? AND item_id = ?)",
+            (key.source, key.item_id))
+        self._db.execute(
+            "UPDATE messages SET heart_stale = CASE WHEN hearted = 1 THEN 1 ELSE heart_stale END, "
+            "hearted = 0, button_heart = 0 WHERE source = ? AND item_id = ?",
+            (key.source, key.item_id))
+        if was_hearted:
+            self._db.execute(
+                "UPDATE hearted_copies SET stopped = 1 WHERE source = ? AND item_id = ?",
+                (key.source, key.item_id))
+        self._db.commit()
+        return (key, False) if was_hearted else None
 
     def has_post_message(self, chat_id: int, message_id: int) -> bool:
         """The message belongs to a Watch's Post (not a Hearted copy): mapped, or the automatic

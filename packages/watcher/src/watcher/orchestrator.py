@@ -148,6 +148,7 @@ class Orchestrator:
                 self._http, self._token, self._sleep, self._clock, PostStore(db),
                 [*SOURCES, *(s.name for s in self._sources)],  # hearts of a Source that is off wait
                 hearted_chat=self._hearted_chat_id, on_dismissed=self._source_dismissed,
+                admin_chat=lambda: numeric_chat_id(self._admin),
             )
             hub.discover(u.chat_id for u in chats if u.target)
             hub.repair_dismissals()  # before the Sources start: they see the pending deletions

@@ -111,8 +111,10 @@ def admin_texts(world: Any) -> list[str]:
 
 
 def posts(world: Any) -> list[Any]:
+    """What was posted: not the Admin chat's messages, not the button messages after the Posts."""
     return [r for r in world.sent if r.method != "setMyCommands"
-            and (r.method != "sendMessage" or str(r.chat_id) != str(ADMIN))]
+            and (r.method != "sendMessage" or (
+                str(r.chat_id) != str(ADMIN) and "reply_markup" not in (r.json or {})))]
 
 
 def stored(db: Path) -> Any:

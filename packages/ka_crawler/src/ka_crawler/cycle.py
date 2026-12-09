@@ -349,7 +349,7 @@ class _Runner:
         A Watch whose original is there counts through its heart (or has none yet)."""
         records = self.store.followers(ad_id) if followers is None else followers
         return [r.search_name for r in records
-                if not self.store.posts.messages(post_key(r.search_name, ad_id))]
+                if not self.store.posts.is_posted(post_key(r.search_name, ad_id))]
 
     def copies_pending(self) -> bool:
         """Some followed item has a Hearted copy to send or to bring up to date with a heart
@@ -811,7 +811,7 @@ class _Runner:
         desc_hash = _hash(listing.title, listing.description, listing.price_text)
         is_match = matches(search, listing, check_category=False)  # hearted: the category rule is waived
         key = post_key(search.name, ad_id)
-        mapped = self.store.posts.messages(key)
+        mapped = self.store.posts.is_posted(key)  # its button message alone is not a Post
         if rec.notified and not mapped:
             # Marked as sent, but no message is mapped any more (deleted by hand, or a crash
             # between the deletes and clear_post): the old send progress is meaningless.

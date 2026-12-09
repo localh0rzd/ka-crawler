@@ -370,12 +370,13 @@ class Store:
         self._db.execute(  # a Hearted copy keeps the Thread followed, whatever the originals show
             "UPDATE md_hearted SET hearted = 0 WHERE hearted = 1 AND NOT EXISTS ("
             "SELECT 1 FROM messages m WHERE m.source = ? "
-            "AND m.item_id = md_hearted.thread_id AND m.hearted = 1) AND NOT EXISTS ("
+            "AND m.item_id = md_hearted.thread_id AND (m.hearted = 1 OR m.button_heart = 1)) AND NOT EXISTS ("
             f"SELECT 1 FROM messages c WHERE {copy_message_sql('c')} "
             "AND c.item_id = md_hearted.thread_id)", (SOURCE, SOURCE, COPY_WATCH_PREFIX))
         self._db.execute(
             "INSERT INTO md_hearted (thread_id, hearted) "
-            "SELECT DISTINCT item_id, 1 FROM messages WHERE source = ? AND hearted = 1 "
+            "SELECT DISTINCT item_id, 1 FROM messages WHERE source = ? "
+            "AND (hearted = 1 OR button_heart = 1) "
             "ON CONFLICT (thread_id) DO UPDATE SET hearted = 1",
             (SOURCE,),
         )

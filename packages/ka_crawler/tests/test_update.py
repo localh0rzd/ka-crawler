@@ -950,6 +950,20 @@ def test_notified_listing_without_mapped_messages_is_posted_fresh_when_it_matche
     assert len(scene.rows()) == 4 and scene.rec().notified and scene.rec().watched
 
 
+def test_a_leftover_buttons_row_does_not_keep_a_deleted_post_from_being_posted_again(scene: Scene):
+    from tgpost import SentMessage
+    scene.watch()
+    key = post_key("rad", scene.ad)
+    chat = scene.store.posts.chat_of(key)
+    assert chat is not None
+    scene.store.posts.delete_messages(key)  # the user deleted the Post by hand ...
+    scene.store.posts.add_messages(key, [SentMessage(chat, 9999, "buttons", 0, None, "⬆")])
+    n = len(scene.w.sent)
+    scene.cycle()  # ... only its button message is left
+    assert methods(scene.since(n)) == ["sendMediaGroup", "sendMessage"]
+    assert scene.store.posts.is_posted(key) and scene.rec().notified
+
+
 def test_notified_listing_without_mapped_messages_is_reset_when_it_stops_matching(
     store: Store, clock: FakeClock
 ):

@@ -160,6 +160,66 @@ def test_a_poo_while_the_source_idles_deletes_the_post_without_waiting_for_its_c
         assert a.polls == 1  # deleted without running the cycle early
 
 
+def _answers(tg: FakeTelegram) -> list[dict[str, Any]]:
+    return [r.json for r in tg.sent if r.method == "answerCallbackQuery" and r.json]
+
+
+def test_the_trash_button_of_the_admin_deletes_the_post_and_its_buttons_at_once(
+    tg: FakeTelegram, db: Path
+):
+    key = PostKey("a", "watch", "1")
+    a = FakeSource("a", interval=3600, on_poll=post_once(CHAT, key))
+    with Running([a], tg, db):
+        wait_until(lambda: any(r.method == "sendMessage" and "reply_markup" in (r.json or {})
+                               for r in tg.sent))
+        buttons = next(r for r in tg.sent if r.method == "sendMessage"
+                       and "reply_markup" in (r.json or {}))
+        assert buttons.chat_id == CHAT and buttons.json["disable_notification"] is True  # type: ignore[index]
+        tg.press(CHAT, "post:del", user=ADMIN, message_id=buttons.result_id or 0)
+        wait_until(lambda: {r.json["message_id"] for r in tg.sent  # type: ignore[index]
+                            if r.method == "deleteMessage"} == {501, buttons.result_id})
+        assert a.polls == 1  # deleted without running the cycle early
+        assert _answers(tg) == [{"callback_query_id": "q1", "text": "Gelöscht"}]
+
+
+def test_a_stranger_pressing_the_buttons_is_refused_and_nothing_happens(
+    tg: FakeTelegram, db: Path
+):
+    key = PostKey("a", "watch", "1")
+    a = FakeSource("a", interval=3600, on_poll=post_once(CHAT, key))
+    with Running([a], tg, db):
+        wait_until(lambda: any("reply_markup" in (r.json or {}) for r in tg.sent
+                               if r.method == "sendMessage"))
+        button = next(r for r in tg.sent if r.method == "sendMessage"
+                      and "reply_markup" in (r.json or {})).result_id or 0
+        tg.press(CHAT, "post:del", user=5, message_id=button)
+        tg.press(CHAT, "post:heart", user=5, message_id=button, query_id="q2")
+        wait_until(lambda: len(_answers(tg)) == 2)
+        assert {a["text"] for a in _answers(tg)} == {"Nicht erlaubt"}
+        assert not any(r.method == "deleteMessage" for r in tg.sent) and a.hearts == []
+
+
+def test_the_heart_button_hearts_the_post_for_its_source_and_toggles_it_off(
+    tg: FakeTelegram, db: Path
+):
+    key = PostKey("a", "watch", "1")
+    a = FakeSource("a", on_poll=post_once(CHAT, key))
+    with Running([a], tg, db):
+        wait_until(lambda: any("reply_markup" in (r.json or {}) for r in tg.sent
+                               if r.method == "sendMessage"))
+        button = next(r for r in tg.sent if r.method == "sendMessage"
+                      and "reply_markup" in (r.json or {})).result_id or 0
+        tg.press(CHAT, "post:heart", user=ADMIN, message_id=button)
+        wait_until(lambda: bool(a.hearts))
+        assert a.hearts[0].key == key and a.hearts[0].hearted
+        tg.press(CHAT, "post:heart", user=ADMIN, message_id=button, query_id="q2")
+        wait_until(lambda: len(a.hearts) == 2)
+        assert not a.hearts[1].hearted
+        labels = [r.json["reply_markup"]["inline_keyboard"][0][1]["text"]  # type: ignore[index]
+                  for r in tg.sent if r.method == "editMessageReplyMarkup"]
+        assert labels == ["❤ Gemerkt", "❤ Merken"]
+
+
 def test_a_poo_on_a_post_of_a_source_without_a_thread_starts_it_to_delete_the_post(
     tg: FakeTelegram, db: Path
 ):

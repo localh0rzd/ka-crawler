@@ -88,6 +88,11 @@ class TelegramHub:
         with self._exclusive():
             self._poster.discover(chat_ids)
 
+    def repair_dismissals(self) -> None:
+        """Dismiss the Posts whose 💩 an older rule swallowed (see `Poster.repair_swallowed_poos`)."""
+        with self._exclusive():
+            self._poster.repair_swallowed_poos()
+
     def poll_updates(self, timeout: int) -> None:
         """One getUpdates call, waiting up to `timeout` seconds, with the lock held (so it also
         blocks sends; keep it short). Hearts are queued for the Source their Post belongs to,

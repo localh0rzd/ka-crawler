@@ -305,17 +305,13 @@ class Poster:
         if count:  # channels: anonymous totals per reaction
             poos = sum(int(r.get("total_count", 0)) for r in count.get("reactions", [])
                        if _is_reaction(r.get("type"), STOP_REACTION))
-            rose = self._store.poo_rose(int(count["chat"]["id"]), int(count["message_id"]), poos)
-            if poos > 0 and not rose:
-                log.debug("💩 total %d on %s/%s ignored: not rising", poos,
-                          count["chat"]["id"], count["message_id"])
+            self._store.record_poo(int(count["chat"]["id"]), int(count["message_id"]), poos)
             if poos > 0:
                 stopped = self._stop_copy(int(count["chat"]["id"]), int(count["message_id"]))
                 if stopped is not None:  # any message of a Hearted copy: stop following
                     self._report(stopped)
                     return
-                # only a 💩 that is new dismisses: one that was there before is not news
-                if rose and self._dismiss(int(count["chat"]["id"]), int(count["message_id"])):
+                if self._dismiss(int(count["chat"]["id"]), int(count["message_id"])):
                     return
             hearted = any(
                 _is_heart(r.get("type")) and int(r.get("total_count", 0)) > 0
@@ -351,6 +347,14 @@ class Poster:
         if current is None:
             return None
         return self._store.stop_copy(chat_id, message_id, current_chat=current)
+
+    def repair_swallowed_poos(self) -> None:
+        """Once at start: dismiss the Posts that carry a recorded 💩 but were never dismissed
+        (an older rule only dismissed on a rising total). Their Sources delete them as for any
+        dismissal; the hearts taken off are reported."""
+        for key, news in self._store.dismiss_poo_seen():
+            log.info("💩 seen earlier dismisses the Post %s", key)
+            self._report(news)
 
     def _dismiss(self, chat_id: int, message_id: int) -> bool:
         """A 💩 on a message of a Watch's Post: record that the item is dismissed for the Watch

@@ -312,6 +312,45 @@ def test_a_poo_total_that_falls_and_rises_again_dismisses(
     assert store.is_dismissed(A)
 
 
+def test_a_poo_total_that_stays_the_same_still_dismisses(
+    poster: Poster, tg: FakeTelegram, store: PostStore, db: sqlite3.Connection
+):
+    tg.add_channel(CHANNEL, GROUP)
+    poster.discover([CHANNEL])
+    poster.send_post(CHANNEL, A, post(1))
+    album = next(r for r in store.messages(A) if r.role == "album")
+    db.execute("UPDATE messages SET poo_seen = 1")  # the 💩 was recorded earlier, nothing rises
+    db.commit()
+    poo_count(tg, CHANNEL, album.message_id, poos=1)
+    poster.poll_reactions()
+    assert store.is_dismissed(A)
+
+
+def test_swallowed_poos_are_dismissed_by_the_repair(
+    poster: Poster, tg: FakeTelegram, store: PostStore, db: sqlite3.Connection
+):
+    hearted_log: list[tuple[PostKey, bool]] = []
+    poster._on_hearted = lambda key, hearted: hearted_log.append((key, hearted))  # noqa: SLF001
+    tg.add_channel(CHANNEL, GROUP)
+    poster.discover([CHANNEL])
+    poster.send_post(CHANNEL, A, post(1))
+    poster.send_post(CHANNEL, B, post(1))
+    album = next(r for r in store.messages(A) if r.role == "album")
+    tg.heart_count(CHANNEL, album.message_id, 1)
+    poster.poll_reactions()
+    assert hearted_log == [(A, True)]
+    db.execute("UPDATE messages SET poo_seen = 1 WHERE item_id = ? AND watch = 'a'", (ITEM,))
+    db.commit()
+    poster.repair_swallowed_poos()
+    assert store.is_dismissed(A) and not store.is_dismissed(B)
+    assert store.pending_dismissals(SOURCE) == [A]
+    assert hearted_log == [(A, True), (A, False)]
+    poster.repair_swallowed_poos()  # once is enough: nothing is left to repair
+    assert hearted_log == [(A, True), (A, False)]
+    poster.end_dismissed(SOURCE)
+    assert (str(CHANNEL), album.message_id) in deleted(tg)
+
+
 def test_the_poo_total_column_is_added_in_place_and_old_rows_are_unknown():
     db = sqlite3.connect(":memory:")
     store = PostStore(db)

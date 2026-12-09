@@ -150,6 +150,7 @@ class Orchestrator:
                 hearted_chat=self._hearted_chat_id, on_dismissed=self._source_dismissed,
             )
             hub.discover(u.chat_id for u in chats if u.target)
+            hub.repair_dismissals()  # before the Sources start: they see the pending deletions
             self._hub = hub
             self._log_setup_code(hub)
             admin = numeric_chat_id(self._admin)

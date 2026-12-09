@@ -301,10 +301,14 @@ Change notices show prices unformatted.
   its lock one Post at a time) and keeps the row, so the item is never posted, rechecked, edited
   or announced again for that Watch. Other Watches' Posts of the item are untouched. A heart on
   a dismissed Post is ignored (`set_hearted` / `set_user_heart`); `finish_dismissal` reports
-  the item as un-hearted (and stops its copy) if it still carried one. A channel count dismisses
-  only when its 💩 total rises above the last one seen for that message (`messages.poo_seen`,
-  0 for new rows, NULL for rows from before it, read as 0: the first 💩 on an old Post dismisses
-  it; a 💩 left on a Post before the column existed counts as the user's own). `rename_watch` renames the rows;
+  the item as un-hearted (and stops its copy) if it still carried one. Any 💩 present on a
+  channel Post (a `message_reaction_count` with a 💩 total above 0 on one of its messages)
+  dismisses it: the total is not compared with an earlier one, because Telegram groups count
+  updates and a removed-and-re-added 💩 may never show as a rise. We accept that a stray old 💩
+  dismisses the Post at its next reaction update. The last total is still kept
+  (`messages.poo_seen`). At start, before the Sources launch, `Poster.repair_swallowed_poos`
+  dismisses every undismissed Post with a message whose `poo_seen` is above 0 (swallowed by an
+  older rising-only rule; logged per Post, hearts reported), so the Sources delete them. `rename_watch` renames the rows;
   `forget_watch` drops the finished ones, but a Post dismissed and not yet deleted moves with
   its messages under the reserved removed name, so its Source still deletes it. No
   rights-check change: the Hearted checks already report a missing delete right or 💩; a Watch

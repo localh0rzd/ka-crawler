@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 import tgpost.poster as poster_module
-from tgpost import AdminWarner, PostKey
+from tgpost import AdminWarner, PostKey, PostStore, SentMessage
 import httpx
 from tgpost.testing import TOKEN, FakeTelegram, TgRequest
 
@@ -170,6 +170,21 @@ def test_a_poo_on_a_post_of_a_source_without_a_thread_starts_it_to_delete_the_po
         wait_until(lambda: any(r.method == "sendMessage" and r.chat_id == CHAT for r in tg.sent))
         run.orchestrator._source_dismissed("nobody")  # noqa: SLF001 - no such thread: no crash
         assert not run.orchestrator.is_running("nobody")
+
+
+def test_a_swallowed_poo_is_dismissed_at_start_and_its_source_deletes_the_post(
+    tg: FakeTelegram, db: Path
+):
+    key = PostKey("a", "watch", "1")
+    conn = sqlite3.connect(str(db))
+    store = PostStore(conn)
+    store.add_messages(key, [SentMessage(CHAT, 701, "album", 0, None, "Title")])
+    conn.execute("UPDATE messages SET poo_seen = 1")  # recorded by the old rule, never dismissed
+    conn.commit()
+    conn.close()
+    a = FakeSource("a", interval=3600)
+    with Running([a], tg, db):
+        wait_until(lambda: any(r.method == "deleteMessage" and r.chat_id == CHAT for r in tg.sent))
 
 
 def test_posts_of_all_sources_go_through_one_paced_bot(tg: FakeTelegram, db: Path):

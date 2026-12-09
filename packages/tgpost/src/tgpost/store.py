@@ -365,21 +365,27 @@ class PostStore:
         self._db.commit()
         return PostKey(source, watch, item_id), False
 
-    def poo_rose(self, chat_id: int, message_id: int, total: int) -> bool:
-        """Remember the 💩 total a channel reports for a mapped message; True when it is above the
-        one seen before. A message whose total was never seen (its row is from before the total
-        was kept, NULL) counts as 0 seen, so its first 💩 is new. Unmapped messages report True
-        when the total is above 0 (nothing was seen of them)."""
-        row = self._db.execute(
-            "SELECT poo_seen FROM messages WHERE chat_id = ? AND message_id = ?",
-            (chat_id, message_id)).fetchone()
-        if row is None:
-            return total > 0
+    def record_poo(self, chat_id: int, message_id: int, total: int) -> None:
+        """Remember the 💩 total a channel reports for a mapped message (`messages.poo_seen`)."""
         self._db.execute(
             "UPDATE messages SET poo_seen = ? WHERE chat_id = ? AND message_id = ?",
             (total, chat_id, message_id))
         self._db.commit()
-        return total > (row[0] or 0)
+
+    def dismiss_poo_seen(self) -> list[tuple[PostKey, tuple[PostKey, bool] | None]]:
+        """Repair for Posts a 💩 was recorded on (`poo_seen` above 0) but that were never
+        dismissed (an older rule only dismissed on a rising total): dismiss them. Each result is
+        the Post's key and what `dismiss_post` reported about its hearts."""
+        rows = self._db.execute(
+            "SELECT chat_id, message_id FROM messages WHERE poo_seen > 0 "
+            "ORDER BY chat_id, message_id").fetchall()
+        done: list[tuple[PostKey, tuple[PostKey, bool] | None]] = []
+        for chat_id, message_id in rows:
+            key = self._post_row(chat_id, message_id)
+            if key is None or self.is_dismissed(key):
+                continue
+            done.append((key, self.dismiss_post(chat_id, message_id)))
+        return done
 
     def set_user_heart(
         self, chat_id: int, message_id: int, user_id: int, hearted: bool

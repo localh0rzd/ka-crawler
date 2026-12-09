@@ -145,6 +145,36 @@ def test_shipping_sits_beside_private_only_in_the_filters_row(tg: FakeTelegram, 
     assert ["⬜ Private only", "Shipping: any"] in rows
 
 
+# ---- the Ad type cycle button -------------------------------------------------------------------
+def test_the_ad_type_button_cycles_any_offer_seek_any(tg: FakeTelegram, db: Path):
+    with running(tg, db):
+        shown = open_card(tg, "kleinanzeigen", "Rennrad")
+        assert "Ad type: any" in labels(shown) and "Ad type: any (default)" in shown.text
+        offer = press_button(tg, shown, "Ad type: any")
+        assert stored(db, "kleinanzeigen", "Rennrad")["ad_type"] == "offer"
+        seek = press_button(tg, offer, "Ad type: offer")
+        assert stored(db, "kleinanzeigen", "Rennrad")["ad_type"] == "seek"
+        back = press_button(tg, seek, "Ad type: seek")
+    assert "ad_type" not in stored(db, "kleinanzeigen", "Rennrad")  # any: the key is removed
+    assert "Ad type: any" in labels(back) and "Ad type: any (default)" in back.text
+
+
+def test_the_ad_type_is_a_fetch_key_so_the_watch_is_reseeded(tg: FakeTelegram, db: Path):
+    seed(db, "kleinanzeigen", "bare")
+    src = FakeSource("kleinanzeigen")
+    with running(tg, db, src):
+        shown = open_card(tg, "kleinanzeigen", "bare")
+        press_button(tg, shown, "Ad type: any")
+        wait_until(lambda: bool(src.applied))
+    assert Reseed("bare") in src.applied[-1][1]
+
+
+def test_mydealz_has_no_ad_type_button(tg: FakeTelegram, db: Path):
+    with running(tg, db):
+        shown = open_card(tg, "mydealz", "tv")
+    assert not any(label.startswith("Ad type") for label in labels(shown))
+
+
 def test_mydealz_has_no_shipping_button(tg: FakeTelegram, db: Path):
     with running(tg, db):
         shown = open_card(tg, "mydealz", "tv")

@@ -231,7 +231,7 @@ def test_a_poo_from_a_user_in_a_group_stops_the_copy(
     assert hearted_log == [(key, False)] and copies.has_stopped(HEARTED)
 
 
-def test_a_poo_on_an_original_changes_nothing(
+def test_a_poo_on_an_original_dismisses_it_and_stops_the_copy(
     copies: HeartedCopies, poster: Poster, store: PostStore, tg: FakeTelegram,
     hearted_log: list[tuple[object, bool]],
 ):
@@ -242,7 +242,8 @@ def test_a_poo_on_an_original_changes_nothing(
             {"type": {"type": "emoji", "emoji": "❤"}, "total_count": 1},
             {"type": {"type": "emoji", "emoji": "💩"}, "total_count": 1}]}})
     poster.poll_reactions()
-    assert not copies.has_stopped(HEARTED) and store.is_item_hearted(SOURCE, ITEM)
+    assert store.is_dismissed(A) and not store.is_item_hearted(SOURCE, ITEM)
+    assert copies.has_stopped(HEARTED)  # the copy is stopped with the last heart (see test_dismiss)
 
 
 def test_a_heart_on_the_copy_is_not_a_heart_on_any_post(
@@ -555,7 +556,7 @@ def test_the_plain_line_is_used_only_for_one_line_and_one_named_watch(
 
 def test_bold_markers_become_entities_counted_in_utf16_units():
     from tgpost import bold
-    from tgpost.post import bold_entities
+    from tgpost.post import entities as bold_entities
 
     text, entities = bold_entities(f"🎯 Treffer: Bal{bold('anc')}e · {bold('')}x")
     assert text == "🎯 Treffer: Balance · x"

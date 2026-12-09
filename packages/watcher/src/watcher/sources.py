@@ -221,6 +221,7 @@ _KLEINANZEIGEN_FIELDS = (
     *_MATCH_FIELDS,
     CardField("Private only", ("private_only",), default="no"),
     CardField("Shipping", ("shipping",), default="any"),
+    CardField("Ad type", ("ad_type",), default="any"),
     CardField("Backfill", ("backfill",), default="no"),
 )
 
@@ -398,7 +399,7 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
     SourceSpec(
         name="kleinanzeigen", title="Kleinanzeigen", tag="KA",
         card_fields=_KLEINANZEIGEN_FIELDS, watch_key="searches",
-        fetch_keys=("term", "location", "location_id", "radius_km", "categories"),
+        fetch_keys=("term", "location", "location_id", "radius_km", "categories", "ad_type"),
         value_fields=(ValueField("term", "Term", ("term",), "text", "search", required=True),
                       *_MATCH_VALUES),
         toggle_fields=(ToggleField("po", "Private only", ("private_only",), "filters"),
@@ -406,7 +407,10 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         multi_fields=(),
         choice_fields=(ChoiceField("sh", "Shipping", ("shipping",),
                                    (("any", "any"), ("shippable", "shippable"),
-                                    ("pickup_only", "pickup only")), "any"),),
+                                    ("pickup_only", "pickup only")), "any"),
+                      ChoiceField("at", "Ad type", ("ad_type",),
+                                  (("any", "any"), ("offer", "offer"), ("seek", "seek")),
+                                  "any")),
         term_fields=_MATCH_TERMS, term_groups=(),
         parse=_parse_kleinanzeigen, build=_build_kleinanzeigen,
         forget=_forget_kleinanzeigen, followed=_followed_kleinanzeigen, rename=_rename_kleinanzeigen,

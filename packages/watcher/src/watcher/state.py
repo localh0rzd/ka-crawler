@@ -90,6 +90,17 @@ def stopped_copies(db_path: Path, source: str, chat_id: int) -> int:
     return _read(db_path, lambda db: _copy_rows(db, source, chat_id, 1))
 
 
+def pending_dismissals(db_path: Path, source: str) -> int:
+    """How many Posts of the Source a 💩 dismissed and that still have to be deleted."""
+    def count(db: sqlite3.Connection) -> int:
+        has = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dismissed'")
+        if has.fetchone() is None:
+            return 0
+        return int(db.execute("SELECT COUNT(*) FROM dismissed WHERE source = ? AND done = 0",
+                              (source,)).fetchone()[0])
+    return _read(db_path, count)
+
+
 def copy_backlog(db_path: Path, chat_id: int) -> int:
     """How many Hearted items still have to be copied into the Hearted chat `chat_id`: the
     followed items of every Source that have no copy there yet (one that is begun counts as

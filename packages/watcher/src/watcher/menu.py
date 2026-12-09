@@ -43,7 +43,10 @@ so is an invalid or expired reply. Home lists a line per Source (Watches, paused
 default and Hearted chats. Every screen below Home ends with one `footer` row: [⬅ Back] to the
 parent, [↩ Card] on screens deeper than the card (unless Back goes there), [🏠 Menu] to Home.
 Screens: Chat (✅ on the current choice), Remove (confirm, then a result) and Edit as YAML are
-in place too; an invalid or outdated button answers with a toast.
+in place too; an invalid or outdated button answers with a toast. [Chats] on Home sends the chat
+list (one message per Known chat, `chatreport.list_chats`) below Home, which stays the live Menu
+message; the list is deleted by the next list, a new Menu message or the next Menu screen edited
+in place (pressing a button on a list entry keeps it).
 
 A button is `menu_button("screen", *args)` (`m:<screen>:<args>`, within the 64 bytes of
 `callback_data`); a Watch's button is `watch_button("screen", source, name, *args)`. A watch

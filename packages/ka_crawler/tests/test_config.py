@@ -280,3 +280,16 @@ def test_source_settings_are_read_from_the_section():
 def test_invalid_source_settings_are_refused(key: str, value: object, message: str):
     with pytest.raises(ConfigError, match=message):
         parse_section(**{key: value})
+
+
+def test_ad_type_defaults_to_any_and_accepts_the_three_values():
+    assert parse_text(BASE, ENV).searches[0].ad_type == "any"
+    for value in ("any", "offer", "seek"):
+        cfg = parse_text(BASE + f"    ad_type: {value}\n", ENV)
+        assert cfg.searches[0].ad_type == value
+
+
+@pytest.mark.parametrize("value", ["wanted", "true", "''", "1", "Offer"])
+def test_invalid_ad_type_names_the_allowed_values(value: str):
+    msg = bad(BASE + f"    ad_type: {value}\n")
+    assert "ad_type" in msg and "any, offer, seek" in msg and "'x'" in msg

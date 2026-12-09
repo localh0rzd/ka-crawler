@@ -405,3 +405,15 @@ def test_confirm_refuses_when_stored_watches_changed_but_the_counts_are_the_same
         file_changed = sections(db)
         reply = chat.press(chat.buttons()["Confirm"])
     assert "changed since" in reply and sections(db) == file_changed
+
+
+def test_an_ad_type_survives_import_and_export(tg: FakeTelegram, db: Path):
+    with run(tg, db):
+        chat = Chat(tg)
+        chat.say("/import\n" + doc({"kleinanzeigen": {"searches": [
+            {"name": "gesuch", "term": "rennrad", "ad_type": "seek"}]}}))
+        chat.press(chat.buttons()["Confirm"])
+    with WatchStore(db) as store:
+        exported = yaml.safe_load(export_document(store.export_sections()))
+    watch = next(w for w in exported["kleinanzeigen"]["searches"] if w["name"] == "gesuch")
+    assert watch["ad_type"] == "seek"

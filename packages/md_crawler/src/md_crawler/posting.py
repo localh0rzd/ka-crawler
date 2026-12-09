@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from tgpost import ChatUse, Post, PostKey, match_reason_line
+from tgpost import ChatUse, Post, PostKey, match_reason_line, strike
 
 from .config import Config
 from .models import Thread
@@ -33,15 +33,16 @@ def price_text(price: float | None) -> str:
 
 
 def price_line(thread: Thread) -> str | None:
+    """`19,99 € ~~29,99 €~~ -33 %`: the price, the Streichpreis (the Thread's `next_best_price`,
+    struck through; 0 means none) and the discount."""
     if thread.price is None:
         return None
-    line = price_text(thread.price)
-    extras = []
-    if thread.next_best_price is not None:
-        extras.append(f"vorher {_euro(thread.next_best_price)}")
+    parts = [price_text(thread.price)]
+    if thread.next_best_price:
+        parts.append(strike(_euro(thread.next_best_price)))
     if thread.percentage:
-        extras.append(f"-{thread.percentage:g} %")
-    return f"{line} ({', '.join(extras)})" if extras else line
+        parts.append(f"-{thread.percentage:g} %")
+    return " ".join(parts)
 
 
 def shipping_line(thread: Thread) -> str | None:

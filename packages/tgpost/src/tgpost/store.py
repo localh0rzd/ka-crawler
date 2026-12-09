@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS messages (
     text TEXT,
     hearted INTEGER NOT NULL DEFAULT 0,
     heart_stale INTEGER NOT NULL DEFAULT 0,
+    poo_seen INTEGER,
     PRIMARY KEY (chat_id, message_id)
 );
 CREATE TABLE IF NOT EXISTS heart_users (
@@ -62,6 +63,13 @@ CREATE TABLE IF NOT EXISTS hearted_copies (
     done INTEGER NOT NULL DEFAULT 0,
     stopped INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (source, item_id, chat_id)
+);
+CREATE TABLE IF NOT EXISTS dismissed (
+    source TEXT NOT NULL,
+    watch TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (source, watch, item_id)
 );
 CREATE INDEX IF NOT EXISTS messages_by_post ON messages (source, watch, item_id);
 CREATE INDEX IF NOT EXISTS messages_by_item ON messages (source, item_id);
@@ -146,6 +154,8 @@ class PostStore:
         if "heart_stale" not in self._columns("messages"):  # from before a 💩 stop was remembered
             self._db.execute(
                 "ALTER TABLE messages ADD COLUMN heart_stale INTEGER NOT NULL DEFAULT 0")
+        if "poo_seen" not in self._columns("messages"):  # NULL: a total nobody saw yet
+            self._db.execute("ALTER TABLE messages ADD COLUMN poo_seen INTEGER")
         self._db.commit()
 
     def _columns(self, table: str) -> set[str]:
@@ -224,7 +234,7 @@ class PostStore:
         for m in messages:
             self._db.execute(
                 "INSERT INTO messages (chat_id, message_id, source, watch, item_id, role, pos, "
-                "photo_url, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "photo_url, text, poo_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0) "
                 "ON CONFLICT (chat_id, message_id) DO UPDATE SET source = excluded.source, "
                 "watch = excluded.watch, item_id = excluded.item_id, role = excluded.role, "
                 "pos = excluded.pos, photo_url = excluded.photo_url, text = excluded.text",
@@ -297,6 +307,8 @@ class PostStore:
         ).fetchone()
         if row is None or is_copy_watch(row[1]):
             return None
+        if self.is_dismissed(PostKey(row[0], row[1], row[2])):
+            return None  # a dismissed Post is deleted soon: hearts on it do not count
         if hearted and from_count and row[4]:
             return None
         key = PostKey(row[0], row[1], row[2])
@@ -353,6 +365,22 @@ class PostStore:
         self._db.commit()
         return PostKey(source, watch, item_id), False
 
+    def poo_rose(self, chat_id: int, message_id: int, total: int) -> bool:
+        """Remember the 💩 total a channel reports for a mapped message; True when it is above the
+        one seen before. A message whose total was never seen (its row is from before the total
+        was kept) only records it: a 💩 that was there already does not count as new. Unmapped
+        messages report True when the total is above 0 (nothing was seen of them)."""
+        row = self._db.execute(
+            "SELECT poo_seen FROM messages WHERE chat_id = ? AND message_id = ?",
+            (chat_id, message_id)).fetchone()
+        if row is None:
+            return total > 0
+        self._db.execute(
+            "UPDATE messages SET poo_seen = ? WHERE chat_id = ? AND message_id = ?",
+            (total, chat_id, message_id))
+        self._db.commit()
+        return row[0] is not None and total > row[0]
+
     def set_user_heart(
         self, chat_id: int, message_id: int, user_id: int, hearted: bool
     ) -> tuple[PostKey, bool] | None:
@@ -361,6 +389,9 @@ class PostStore:
         result is as for `set_hearted`: whether the item is Hearted now."""
         if self._is_copy_message(chat_id, message_id):
             return None  # hearts are not kept on a Hearted copy
+        post = self._post_row(chat_id, message_id)
+        if post is not None and self.is_dismissed(post):
+            return None  # a dismissed Post is deleted soon: hearts on it do not count
         if hearted:
             self._db.execute(
                 "INSERT OR IGNORE INTO heart_users (chat_id, message_id, user_id) VALUES (?, ?, ?)",
@@ -429,6 +460,90 @@ class PostStore:
         if first is None:
             return ""
         return shown_match_reason(first.text or "")
+
+    # ---- dismissed items (💩 on a Post) ----------------------------------------------------
+    def dismiss_post(self, chat_id: int, message_id: int) -> tuple[PostKey, bool] | None:
+        """A 💩 on a message of a Watch's Post (its channel post, a photo, the automatic forward
+        in the discussion group or a description comment): the item is dismissed for that Watch.
+        The intent is recorded (`pending_dismissals`: the Post is deleted later, by the Source's
+        own thread) and the hearts of the Post are taken off; when that leaves the item un-hearted
+        its Hearted copies are stopped. Returns the Post's key and whether the item is Hearted
+        now when a heart went (the news for `on_hearted`), else None. Also None for a message
+        that is not in the Message map, one of a Hearted copy (that is `stop_copy`), and a Post
+        that is dismissed already."""
+        key = self._post_row(chat_id, message_id)
+        if key is None or self.is_dismissed(key):
+            return None
+        self._db.execute(
+            "INSERT INTO dismissed (source, watch, item_id) VALUES (?, ?, ?)",
+            (key.source, key.watch, key.item_id))
+        mine = ("(SELECT chat_id, message_id FROM messages "
+                "WHERE source = ? AND watch = ? AND item_id = ?)")
+        args = (key.source, key.watch, key.item_id)
+        was_hearted = self.is_hearted(key)
+        self._db.execute(f"DELETE FROM heart_users WHERE (chat_id, message_id) IN {mine}", args)
+        self._db.execute(
+            "UPDATE messages SET hearted = 0 WHERE source = ? AND watch = ? AND item_id = ?", args)
+        item_hearted = self.is_item_hearted(key.source, key.item_id)
+        if was_hearted and not item_hearted:  # the last heart went: stop following its copies
+            self._db.execute(
+                "UPDATE hearted_copies SET stopped = 1 WHERE source = ? AND item_id = ?",
+                (key.source, key.item_id))
+        self._db.commit()
+        return (key, item_hearted) if was_hearted else None
+
+    def has_post_message(self, chat_id: int, message_id: int) -> bool:
+        """The message belongs to a Watch's Post (not a Hearted copy): mapped, or the automatic
+        forward of a mapped channel post."""
+        return self._post_row(chat_id, message_id) is not None
+
+    def _post_row(self, chat_id: int, message_id: int) -> PostKey | None:
+        row = self._db.execute(
+            "SELECT source, watch, item_id FROM messages WHERE chat_id = ? AND message_id = ?",
+            (chat_id, message_id)).fetchone()
+        if row is None:  # the forward in the discussion group is not a mapped message
+            row = self._db.execute(
+                "SELECT m.source, m.watch, m.item_id FROM forwards f JOIN messages m "
+                "ON m.chat_id = f.channel_id AND m.message_id = f.channel_msg_id "
+                "WHERE f.discussion_id = ? AND f.discussion_msg_id = ?",
+                (chat_id, message_id)).fetchone()
+        if row is None or is_copy_watch(row[1]):
+            return None
+        return PostKey(row[0], row[1], row[2])
+
+    def is_dismissed(self, key: PostKey) -> bool:
+        """The item was dismissed (💩) for the Watch: it never posts it again."""
+        return self._db.execute(
+            "SELECT 1 FROM dismissed WHERE source = ? AND watch = ? AND item_id = ?",
+            (key.source, key.watch, key.item_id)).fetchone() is not None
+
+    def pending_dismissals(self, source: str) -> list[PostKey]:
+        """The Posts of the Source dismissed but not deleted yet, by Watch and item id."""
+        rows = self._db.execute(
+            "SELECT watch, item_id FROM dismissed WHERE source = ? AND done = 0 "
+            "ORDER BY watch, item_id", (source,)).fetchall()
+        return [PostKey(source, r[0], r[1]) for r in rows]
+
+    def finish_dismissal(
+        self, key: PostKey, *, was_hearted: bool = False
+    ) -> tuple[PostKey, bool] | None:
+        """The dismissed Post was deleted: forget its messages and send progress; the item stays
+        dismissed. `was_hearted`: the item was Hearted before the deletion began (its messages
+        go one by one, so only the caller can tell). When that leaves a heart-less item (a heart
+        that reached the Post after it was dismissed, in a state file from before those were
+        ignored), its Hearted copies stop and the result is (key, False), as for `dismiss_post`; else None."""
+        self.delete_messages(key)
+        stopped = was_hearted and not self.is_item_hearted(key.source, key.item_id)
+        if stopped:
+            self._db.execute(
+                "UPDATE hearted_copies SET stopped = 1 WHERE source = ? AND item_id = ?",
+                (key.source, key.item_id))
+        self.clear_progress(key, commit=False)
+        self._db.execute(
+            "UPDATE dismissed SET done = 1 WHERE source = ? AND watch = ? AND item_id = ?",
+            (key.source, key.watch, key.item_id))
+        self._db.commit()
+        return (key, False) if stopped else None
 
     # ---- Hearted copies ------------------------------------------------------------------
     def copy(self, source: str, item_id: str, chat_id: int) -> CopyRecord | None:
@@ -528,6 +643,20 @@ def forget_watch(
     name, so a new Watch of the same name does not meet them."""
     if not _table_exists(db, "messages"):
         return
+    if _table_exists(db, "dismissed"):  # a new Watch of the same name dismissed nothing
+        db.execute("DELETE FROM dismissed WHERE source = ? AND watch = ? AND done = 1",
+                   (source, watch))
+        # a Post dismissed but not deleted yet is still deleted by its Source: it moves, with
+        # its messages, under the reserved name
+        reserved = removed_watch(watch)
+        for (item_id,) in db.execute(
+                "SELECT item_id FROM dismissed WHERE source = ? AND watch = ?",
+                (source, watch)).fetchall():
+            db.execute("DELETE FROM dismissed WHERE source = ? AND watch = ? AND item_id = ?",
+                       (source, reserved, item_id))
+            db.execute("UPDATE dismissed SET watch = ? WHERE source = ? AND watch = ? "
+                       "AND item_id = ?", (reserved, source, watch, item_id))
+            _move_post(db, source, watch, reserved, item_id)
     if keep_hearted:
         reserved = removed_watch(watch)
         kept = ("SELECT DISTINCT m.item_id FROM messages m WHERE m.source = ? AND m.watch = ? "
@@ -582,8 +711,9 @@ def rename_watch(db: sqlite3.Connection, source: str, old: str, new: str) -> Non
     records hang on message ids and need no change). Does not commit."""
     if not _table_exists(db, "messages"):
         return
-    for table in ("messages", "posts"):
-        db.execute(f"UPDATE {table} SET watch = ? WHERE source = ? AND watch = ?",
-                   (new, source, old))
+    for table in ("messages", "posts", "dismissed"):
+        if _table_exists(db, table):
+            db.execute(f"UPDATE {table} SET watch = ? WHERE source = ? AND watch = ?",
+                       (new, source, old))
     if _table_exists(db, "hearted_copies"):  # the copies name their Watches
         _rename_in_copies(db, source, old, new)

@@ -42,18 +42,28 @@ def _slug(text: str) -> str:
                   .replace("ü", "ue").replace("ß", "ss")).strip("-")
 
 
+_AD_TYPE_SEGMENTS = {"offer": "anzeige:angebote", "seek": "anzeige:gesuche"}
+
+
 def search_url(search: Search, page: int = 1) -> str:
     """Nationwide: /s-<term>/k0; with a location id: /s-<city>/<term>/k0l<id>r<radius>, or
-    /s-<term>/k0l<id>r<radius> when no city name is known; page n > 1 adds a seite:n segment
-    before the term (after the city, if any). When Kleinanzeigen filters one category for us
-    (`categories.url_id`), `k0` becomes `k0c<id>`."""
+    /s-<term>/k0l<id>r<radius> when no city name is known. `ad_type` offer / seek adds an
+    `anzeige:angebote` / `anzeige:gesuche` segment after the city, before the term; page n > 1
+    adds `seite:n` right after it (/s-<city>/anzeige:gesuche/seite:2/<term>/k0...; without a city
+    the first segment is `s-anzeige:gesuche` or `s-seite:n`, then the other follows). When
+    Kleinanzeigen filters one category for us (`categories.url_id`), `k0` becomes `k0c<id>`."""
     slug = _slug(search.location or search.location_label or "")
     term = quote(re.sub(r"\s+", "-", search.term.strip().lower()), safe="-")
-    seite = f"seite:{page}"
+    filters = [
+        *([_AD_TYPE_SEGMENTS[search.ad_type]] if search.ad_type != "any" else []),
+        *([f"seite:{page}"] if page > 1 else []),
+    ]
     if slug:
-        segments = [f"s-{slug}", *([seite] if page > 1 else []), term]
-    else:  # no city slug: "s-" joins directly with the term, or with the page segment
-        segments = [f"s-{seite}", term] if page > 1 else [f"s-{term}"]
+        segments = [f"s-{slug}", *filters, term]
+    elif filters:  # no city slug: "s-" joins directly with the first filter segment
+        segments = [f"s-{filters[0]}", *filters[1:], term]
+    else:
+        segments = [f"s-{term}"]
     path = "/".join(segments)
     url_id = search.categories.url_id  # a single included category: filtered by the site
     area = "k0" if url_id is None else f"k0c{url_id}"

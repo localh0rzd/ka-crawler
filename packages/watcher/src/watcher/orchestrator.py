@@ -32,7 +32,7 @@ from .setupcode import SetupCodes
 from .source import (
     Backfill, Change, CategoryNode, Forget, Place, Reseed, Rename, Source, SourceBuilder, SourceContext, SourceSession,
 )
-from .state import StateError, followed_count, stopped_copies, forget_watch_state, rename_watch_state, reseed_watch_state
+from .state import StateError, followed_count, pending_dismissals, stopped_copies, forget_watch_state, rename_watch_state, reseed_watch_state
 from .sources import SOURCES
 from .watchstore import HEARTED_CHAT_KEY, HeartedChat, WatchStore, numeric_chat_id
 
@@ -279,6 +279,8 @@ class Orchestrator:
         to end."""
         if section.get(SOURCES[source].watch_key) or followed_count(self._db_path, source) > 0:
             return True
+        if pending_dismissals(self._db_path, source) > 0:
+            return True  # a Post a 💩 dismissed is still to be deleted
         chat = self._hearted_chat_id()
         return chat is not None and stopped_copies(self._db_path, source, chat) > 0
 
@@ -566,6 +568,7 @@ class Orchestrator:
                 if wait > 0:
                     self._idle(runner, min(wait, MAX_IDLE))
                     continue
+                hub.end_dismissed(source.name)  # 💩 on a Post: it goes before the cycle looks at it
                 self._hand_over_hearts(hub, source, session)
                 session.poll()
                 if not should_stop():  # else the change comes first

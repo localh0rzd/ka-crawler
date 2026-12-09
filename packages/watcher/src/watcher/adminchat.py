@@ -23,7 +23,10 @@ is the Prompt and `reply_id` the user's message. See `prompts.py` and `menu.py`.
 
 The Admin chat has exactly one live Menu message (`Prompts.live`): a Menu screen sent as a new
 message (`say(..., menu=True)`) deletes the one before it, or strips its keyboard when Telegram
-will not delete it. Screens edited in place (`show`) keep the live message. Everything else the
+will not delete it. Screens edited in place (`show`) keep the live message. The messages of a chat
+list (`/chats`, Menu [Chats]; `Prompts.chat_list`) are kept like one Menu: a new list, a new Menu
+message or a Menu screen edited in place retires the old list the same way, while the buttons on
+a list entry edit that entry and keep the list. Everything else the
 bot says (reports, progress, command results) is not a Menu message and is left alone.
 """
 
@@ -129,6 +132,7 @@ class AdminContext:
         if message_id is not None and screen is not None:
             self.prompts.shown(message_id, screen)
         if message_id is not None and menu:
+            self.retire_chat_list()
             previous, self.prompts.live = self.prompts.live, message_id
             if previous is not None and previous != message_id and not self.delete(previous):
                 self.hub.edit_message_reply_markup(self.chat_id, previous)
@@ -147,11 +151,20 @@ class AdminContext:
                 self.chat_id, self.message_id, text, reply_markup=keyboard(buttons),
                 parse_mode="HTML" if html_text else None):
             self._delete_prompts(self.prompts.shown(self.message_id, self.screen))
+            self.retire_chat_list()  # the user moved on in the Menu
             if self.prompts.live is None:  # after a restart: the message that was pressed
                 self.prompts.live = self.message_id
             return self.message_id
         self.cancel_prompts()
         return self.say(text, html_text=html_text, buttons=buttons, screen=self.screen, menu=True)
+
+    def retire_chat_list(self) -> None:
+        """Delete the messages of the current chat list, best effort; one Telegram will not delete
+        loses its keyboard instead."""
+        old, self.prompts.chat_list = self.prompts.chat_list, []
+        for message_id in old:
+            if not self.delete(message_id):
+                self.hub.edit_message_reply_markup(self.chat_id, message_id)
 
     def _delete_prompts(self, gone: Sequence[Prompt]) -> None:
         for prompt in gone:

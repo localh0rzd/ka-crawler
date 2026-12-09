@@ -14,8 +14,8 @@ import httpx
 
 from .post import (
     ALBUM_LIMIT,
-    BOLD_START,
-    bold_entities,
+    entities,
+    has_markers,
     MESSAGE_LIMIT,
     Post,
     PostKey,
@@ -47,7 +47,8 @@ ALLOWED_UPDATES = [
     "message", "message_reaction", "message_reaction_count", "callback_query", "my_chat_member",
 ]
 HEART = "❤"
-STOP_REACTION = "💩"  # on a Hearted copy: stop following the item
+STOP_REACTION = "💩"  # on a Hearted copy: stop following the item; on a Post: dismiss it
+DISMISSED_TEXT = "💩 Ausgeblendet"  # what a dismissed Post's message that cannot be deleted shows
 MAX_FILE_BYTES = 256 * 1024  # largest file `download_file` accepts by default
 
 
@@ -172,8 +173,8 @@ class Poster:
         paced: bool = True,
     ) -> httpx.Response:
         url = f"{API}/bot{self._token}/{method}"
-        payload = _with_bold(payload) if payload is not None else None
-        data = _with_bold_data(data) if data is not None else None
+        payload = _with_formatting(payload) if payload is not None else None
+        data = _with_formatting_data(data) if data is not None else None
         return send_with_retries(
             lambda: self._post(url, data, files, payload, paced), method, self._sleep
         )
@@ -299,11 +300,16 @@ class Poster:
             return
         count = update.get("message_reaction_count")
         if count:  # channels: anonymous totals per reaction
-            if any(_is_reaction(r.get("type"), STOP_REACTION) and int(r.get("total_count", 0)) > 0
-                   for r in count.get("reactions", [])):
+            poos = sum(int(r.get("total_count", 0)) for r in count.get("reactions", [])
+                       if _is_reaction(r.get("type"), STOP_REACTION))
+            rose = self._store.poo_rose(int(count["chat"]["id"]), int(count["message_id"]), poos)
+            if poos > 0:
                 stopped = self._stop_copy(int(count["chat"]["id"]), int(count["message_id"]))
                 if stopped is not None:  # any message of a Hearted copy: stop following
                     self._report(stopped)
+                    return
+                # only a 💩 that is new dismisses: one that was there before is not news
+                if rose and self._dismiss(int(count["chat"]["id"]), int(count["message_id"])):
                     return
             hearted = any(
                 _is_heart(r.get("type")) and int(r.get("total_count", 0)) > 0
@@ -319,6 +325,8 @@ class Poster:
                 stopped = self._stop_copy(int(change["chat"]["id"]), int(change["message_id"]))
                 if stopped is not None:
                     self._report(stopped)
+                    return
+                if self._dismiss(int(change["chat"]["id"]), int(change["message_id"])):
                     return
             now = any(_is_heart(r) for r in change.get("new_reaction", []))
             before = any(_is_heart(r) for r in change.get("old_reaction", []))
@@ -337,6 +345,37 @@ class Poster:
         if current is None:
             return None
         return self._store.stop_copy(chat_id, message_id, current_chat=current)
+
+    def _dismiss(self, chat_id: int, message_id: int) -> bool:
+        """A 💩 on a message of a Watch's Post: record that the item is dismissed for the Watch
+        (the Post is deleted later, by `end_dismissed`, in the Source's own turn). Reports the
+        hearts it took off. True when the message belongs to a Post (even a dismissed one)."""
+        known = self._store.has_post_message(chat_id, message_id)
+        self._report(self._store.dismiss_post(chat_id, message_id))
+        return known
+
+    def end_dismissed(self, source: str, only: PostKey | None = None) -> None:
+        """Delete every Post of the Source that was dismissed with a 💩 and is not deleted yet
+        (the messages, in comments mode the forward and the description comments too), or only
+        `only` when given (if it is pending). A message Telegram refuses to delete shows
+        `DISMISSED_TEXT`; a failure that may pass (network, 5xx) leaves the Post pending for
+        the next call. Raises nothing."""
+        for key in self._store.pending_dismissals(source):
+            if only is not None and key != only:
+                continue
+            was_hearted = self._store.is_item_hearted(key.source, key.item_id)
+            try:
+                self.delete_post(key, DISMISSED_TEXT)
+            except TelegramError as exc:
+                if exc.status_code not in (400, 403):
+                    log.warning("deleting the dismissed Post %s failed: %s", key, exc)
+                    continue
+                log.warning("could not delete the dismissed Post %s (%s); marking it", key, exc)
+                try:
+                    self.mark_gone(key, DISMISSED_TEXT + "\n")
+                except TelegramError as again:
+                    log.warning("could not mark the dismissed Post %s either: %s", key, again)
+            self._report(self._store.finish_dismissal(key, was_hearted=was_hearted))
 
     def _report(self, result: tuple[PostKey, bool] | None) -> None:
         if result is not None:
@@ -995,38 +1034,38 @@ class Poster:
 _ENTITY_KEYS = {"text": "entities", "caption": "caption_entities"}
 
 
-def _with_bold(payload: dict[str, object]) -> dict[str, object]:
-    """The payload with bold markers in its text or caption (and the captions of its media)
-    turned into bold entities; unchanged when there are none."""
+def _with_formatting(payload: dict[str, object]) -> dict[str, object]:
+    """The payload with formatting markers (bold, strikethrough) in its text or caption (and the
+    captions of its media) turned into entities; unchanged when there are none."""
     out = dict(payload)
     for key, entity_key in _ENTITY_KEYS.items():
         value = out.get(key)
-        if isinstance(value, str) and BOLD_START in value:
-            out[key], entities = bold_entities(value)
-            if entities:
-                out[entity_key] = entities
+        if isinstance(value, str) and has_markers(value):
+            out[key], found = entities(value)
+            if found:
+                out[entity_key] = found
     media = out.get("media")
     if isinstance(media, list):
-        out["media"] = [_with_bold(m) if isinstance(m, dict) else m for m in media]
+        out["media"] = [_with_formatting(m) if isinstance(m, dict) else m for m in media]
     elif isinstance(media, dict):
-        out["media"] = _with_bold(media)
+        out["media"] = _with_formatting(media)
     return out
 
 
-def _with_bold_data(data: dict[str, str]) -> dict[str, str]:
-    """`_with_bold` for a multipart request: its `media` is JSON (where a marker is escaped),
+def _with_formatting_data(data: dict[str, str]) -> dict[str, str]:
+    """`_with_formatting` for a multipart request: its `media` is JSON (where a marker is escaped),
     its entities are JSON too."""
     out = dict(data)
     if "media" in out:
         media = json.loads(out["media"])
-        bolded = _with_bold({"media": media})["media"]
-        if bolded != media:
-            out["media"] = json.dumps(bolded)
-    if BOLD_START in out.get("caption", ""):
-        caption, entities = bold_entities(out["caption"])
+        formatted = _with_formatting({"media": media})["media"]
+        if formatted != media:
+            out["media"] = json.dumps(formatted)
+    if has_markers(out.get("caption", "")):
+        caption, found = entities(out["caption"])
         out["caption"] = caption
-        if entities:
-            out["caption_entities"] = json.dumps(entities)
+        if found:
+            out["caption_entities"] = json.dumps(found)
     return out
 
 

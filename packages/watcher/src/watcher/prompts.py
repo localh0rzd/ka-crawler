@@ -7,6 +7,8 @@ survive a restart. Only the listener thread touches them.
 This is also the state of the Menu that every `AdminContext` shares: what each Menu message
 shows (`shown`) and `live`, the one live Menu message of the Admin chat. A Menu screen sent as a
 new message becomes the live one and retires the previous live message (see `AdminContext.say`).
+`chat_list` holds the messages of the current chat list (`/chats`, Menu [Chats]); the next list or
+Menu message retires them (see `AdminContext.retire_chat_list`).
 An expired prompt is not only forgotten: it is kept for `sweep_expired`, so the Dispatcher can
 delete its message.
 """
@@ -39,6 +41,7 @@ class Prompts:
         self._screens: dict[int, str] = {}  # Menu message -> the screen it shows (newest 500)
         self._expired: list[Prompt] = []  # dropped for their age, their messages not deleted yet
         self.live: int | None = None  # the live Menu message of the Admin chat
+        self.chat_list: list[int] = []  # the messages of the current `/chats` list, in order
 
     def add(
         self, message_id: int, on_reply: Callable[[AdminContext, str], None],

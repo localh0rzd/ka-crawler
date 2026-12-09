@@ -736,14 +736,19 @@ def show_entry(ctx: AdminContext, known: KnownChat, message_id: int | None) -> N
 
 
 def list_chats(ctx: AdminContext) -> None:
-    """`/chats`: one message per Known chat, each with its own buttons."""
+    """`/chats`: one message per Known chat, each with its own buttons. The list before it is
+    retired first; the new one is retired in turn by the next list, a new Menu message or a Menu
+    screen edited in place (not by the buttons on its entries, which edit the entry)."""
+    ctx.retire_chat_list()
     chats = ctx.store.known_chats()
     if not chats:
         ctx.say("No known chats yet. /addchat explains how to add the bot to a channel or group.")
         return
     for known in chats:
         text, rows = render_entry(known, users_of(ctx.store, known.chat_id))
-        ctx.say(text, buttons=rows)
+        sent = ctx.say(text, buttons=rows)
+        if sent is not None:
+            ctx.prompts.chat_list.append(sent)
 
 
 def register_callbacks(d: Dispatcher) -> None:

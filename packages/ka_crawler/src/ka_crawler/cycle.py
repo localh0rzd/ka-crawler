@@ -192,7 +192,13 @@ def run_cycle(
         config, store, ka, poster, clock, state, dry_run, out, should_stop,
         None if dry_run else progress, stop_reason, None if dry_run else hearted_chat(),
     )
-    read_hearts = poster.poll_reactions if poll_hearts and isinstance(poster, Poster) else None
+    read_hearts: Callable[[], None] | None = None
+    if poll_hearts and isinstance(poster, Poster):
+        own = poster
+
+        def read_hearts() -> None:  # the reactions, then the Posts a 💩 dismissed go
+            own.poll_reactions()
+            own.end_dismissed(SOURCE)
     reports: list[SearchReport] = []
     runner.hearted_due = not dry_run and clock() >= state.hearted.next_due
     if read_hearts is not None and (runner.hearted_due or any(
@@ -518,6 +524,8 @@ class _Runner:
         """Process one stub. Returns False when the search should stop (Telegram down).
         `force`: judge it again even if the teaser (or the description) is unchanged; what
         has a Post stays as it is."""
+        if self.store.posts.is_dismissed(post_key(search.name, stub.ad_id)):
+            return True  # 💩 on its Post: this search never posts the item again
         teaser_hash = _hash(stub.title, stub.teaser)
         rec = self.store.get(search.name, stub.ad_id)
         if rec is not None and rec.watched and not self.dry_run:

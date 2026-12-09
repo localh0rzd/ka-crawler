@@ -115,13 +115,13 @@ match:
 | Screen | Buttons |
 | ------ | ------- |
 | Home | Watches, Add Watch, Chats, Settings |
-| Watch card | Pause / Resume / ▶ Start, Post current matches, Name, Chat, toggles (Private only, Backfill, Free only, Exclude local), Shipping (cycles), Types, Match ▸ (All / Any / None, Regex, Price min / max), Location and Radius, Categories ▸ (Browse, Add by id), Groups ▸ and Merchants ▸, Min temperature, More ▸ (Edit as YAML, Remove) |
+| Watch card | Pause / Resume / ▶ Start, Post current matches, Name, Chat, toggles (Private only, Backfill, Free only, Exclude local), Shipping and Ad type (each cycles), Types, Match ▸ (All / Any / None, Regex, Price min / max), Location and Radius, Categories ▸ (Browse, Add by id), Groups ▸ and Merchants ▸, Min temperature, More ▸ (Edit as YAML, Remove) |
 | Settings | per-Source intervals and limits, Hearted chat |
-| Chats | Set default, Forget |
+| Chats | Set default, Forget (one message per chat below Home; the next list, Menu message or screen replaces them) |
 
 YAML keys of a Watch (`match` as above; all but `name` and `term` optional):
 
-- kleinanzeigen: `name`, `term`, `location`, `location_id`, `radius_km`, `chat_id`, `private_only`, `shipping`, `backfill`, `match`, `categories: {include, exclude}`
+- kleinanzeigen: `name`, `term`, `location`, `location_id`, `radius_km`, `chat_id`, `private_only`, `shipping`, `ad_type` (`any` default, `offer` = Angebote, `seek` = Gesuche), `backfill`, `match`, `categories: {include, exclude}`
 - mydealz: `name`, `chat_id`, `match`, `backfill`, `min_temperature`, `groups`, `merchants` (each `{include, exclude}`), `types`, `free_only`, `exclude_local`
 - `/settings`: kleinanzeigen `interval`, `hearted_interval`, `max_pages`, `seed_pages`, `backoff_max`; mydealz `interval`, `recheck_interval`, `expired_watch_days`
 
@@ -161,7 +161,9 @@ re-checked regularly: the Post is edited when the title, price, photos or descri
 and a reply notifies you of price changes, reservations, expiry and removal.
 
 **Hearted chat** (optional): one chat that collects every Hearted item. Hearting a Post copies
-the item there and follows the copy; put **💩** on the copy to stop following it. The chat needs
+the item there and follows the copy; put **💩** on the copy to stop following it.
+Put **💩** on a Post itself to dismiss it: the Post (with its description comments) is deleted
+and that Watch never posts the item again; other Watches' Posts of it stay. The chat needs
 the bot as admin with Post, Edit and Delete rights, and ❤ and 💩 as allowed reactions. Set it
 with `/hearted`. Keep it unmuted and mute the Watch chats: Telegram does not notify on edits.
 

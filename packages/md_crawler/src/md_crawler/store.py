@@ -296,11 +296,23 @@ class Store:
             "SELECT 1 FROM md_threads WHERE thread_id = ?", (thread_id,)
         ).fetchone() is not None
 
+    def dismissed(self, watch_name: str, thread_id: str) -> bool:
+        """A 💩 on the Watch's Post dismissed the Thread for it: it never posts it again."""
+        return self.posts.is_dismissed(PostKey(SOURCE, watch_name, thread_id))
+
+    def live_posts(self, thread_id: str) -> list[PostKey]:
+        """The Posts of the Thread in the Message map, those a 💩 dismissed left out (they are
+        deleted, not followed or edited)."""
+        return [k for k in self.posts.posts_of_item(SOURCE, thread_id)
+                if not self.posts.is_dismissed(k)]
+
     def handled(self, watch_name: str, thread_id: str) -> bool:
         """The Watch has made its final decision about this Thread: posted it, recorded it
         silently, or turned it down on its `match` rule. A Thread that failed a list-page rule
         (price, temperature, ...) is not handled: its data changes, so it is judged again each
-        time it is seen."""
+        time it is seen. A dismissed Thread (💩 on its Post) counts as handled."""
+        if self.dismissed(watch_name, thread_id):
+            return True
         return self._db.execute(
             "SELECT 1 FROM md_thread_watch WHERE watch_name = ? AND thread_id = ? "
             "AND (matched = 1 OR notified = 1)",
@@ -308,7 +320,9 @@ class Store:
         ).fetchone() is not None
 
     def posted(self, watch_name: str, thread_id: str) -> bool:
-        """The Watch has sent a Post for this Thread."""
+        """The Watch has sent a Post for this Thread (or it was dismissed: nothing to send)."""
+        if self.dismissed(watch_name, thread_id):
+            return True
         return self._db.execute(
             "SELECT 1 FROM md_thread_watch WHERE watch_name = ? AND thread_id = ? "
             "AND notified = 1", (watch_name, thread_id),

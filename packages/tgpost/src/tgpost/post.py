@@ -10,10 +10,14 @@ CAPTION_LIMIT = 1024
 MESSAGE_LIMIT = 4096
 ALBUM_LIMIT = 10
 MATCH_REASON_PREFIX = "🎯 "  # starts every line of a Post's Match reason
-# Bold in a Post's text: kept in the text (and the Message map) between these two control
-# characters; the Poster sends the text without them and with bold entities instead.
+# Formatting in a Post's text: kept in the text (and the Message map) between these control
+# characters; the Poster sends the text without them and with entities instead.
 BOLD_START = "\x0e"
 BOLD_END = "\x0f"
+STRIKE_START = "\x10"
+STRIKE_END = "\x11"
+MARKERS = (BOLD_START, BOLD_END, STRIKE_START, STRIKE_END)
+_SPANS = {BOLD_START: ("bold", BOLD_END), STRIKE_START: ("strikethrough", STRIKE_END)}
 
 
 @dataclass(frozen=True)
@@ -95,32 +99,51 @@ def match_reason_line(hits: Sequence[str], watch: str | None = None) -> str:
 
 
 def bold(text: str) -> str:
-    """`text` marked bold (see `BOLD_START`); a marker inside it is dropped."""
-    return BOLD_START + plain(text) + BOLD_END
+    """`text` marked bold (see `BOLD_START`); a bold marker inside it is dropped, a
+    strikethrough one stays (the two nest)."""
+    return BOLD_START + text.replace(BOLD_START, "").replace(BOLD_END, "") + BOLD_END
+
+
+def strike(text: str) -> str:
+    """`text` marked struck through (see `STRIKE_START`); a strikethrough marker inside it is
+    dropped, a bold one stays (the two nest)."""
+    return STRIKE_START + text.replace(STRIKE_START, "").replace(STRIKE_END, "") + STRIKE_END
 
 
 def plain(text: str) -> str:
-    """`text` without bold markers."""
-    return text.replace(BOLD_START, "").replace(BOLD_END, "")
+    """`text` without formatting markers."""
+    return text.translate(_NO_MARKERS)
 
 
-def bold_entities(text: str) -> tuple[str, list[dict[str, object]]]:
-    """`text` without bold markers, and its bold parts as Telegram entities (UTF-16 offsets)."""
+_NO_MARKERS = {ord(m): None for m in MARKERS}
+
+
+def has_markers(text: str) -> bool:
+    return any(m in text for m in MARKERS)
+
+
+def entities(text: str) -> tuple[str, list[dict[str, object]]]:
+    """`text` without formatting markers, and its bold and struck-through parts as Telegram
+    entities (UTF-16 offsets), ordered by offset. The two kinds may nest or touch; empty and
+    unclosed parts give no entity."""
     out: list[str] = []
-    entities: list[dict[str, object]] = []
+    found: list[dict[str, object]] = []
     offset = 0
-    start: int | None = None
+    open_at: dict[str, int] = {}  # the entity type -> where its open part starts
+    ends = {end: kind for kind, end in _SPANS.values()}
     for char in text:
-        if char == BOLD_START:
-            start = offset
-        elif char == BOLD_END:
+        if char in _SPANS:
+            open_at[_SPANS[char][0]] = offset
+        elif char in ends:
+            kind = ends[char]
+            start = open_at.pop(kind, None)
             if start is not None and offset > start:
-                entities.append({"type": "bold", "offset": start, "length": offset - start})
-            start = None
+                found.append({"type": kind, "offset": start, "length": offset - start})
         else:
             out.append(char)
             offset += utf16_len(char)
-    return "".join(out), entities
+    found.sort(key=lambda e: (int(str(e["offset"])), -int(str(e["length"]))))
+    return "".join(out), found
 
 
 def utf16_len(text: str) -> int:

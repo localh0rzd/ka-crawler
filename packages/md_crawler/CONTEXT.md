@@ -28,3 +28,6 @@ _Avoid_: gone, deleted (a deleted Thread no longer exists at all)
 
 **Description**:
 A Thread's full text, shown as the Post's body. mydealz ellipsizes link texts (`store.steampowered.com/app…00/`); such a link shows the URL it finally leads to after all redirections instead. Links are resolved only for a Thread that matches a Watch (the match rule sees the description as read, links unresolved), so a non-matching Thread costs no link request. That resolution is stored per link and never repeated (final URLs carry per-request affiliate parameters, which would look like a changed description); when it fails, the link's own mydealz URL is shown.
+
+**Streichpreis**:
+The old price of a Thread (mydealz's `nextBestPrice`; 0 or missing means none), shown struck through after the price in the Post: `19,99 € ~~29,99 €~~ -33 %`. Change notices do not show it.

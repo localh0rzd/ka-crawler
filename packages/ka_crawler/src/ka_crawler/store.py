@@ -37,8 +37,19 @@ PRUNE_PERIOD_S = 24 * 3600.0
 # that matched, was notified, or was notified once and had its Post deleted for no longer
 # matching). A search that only judged and rejected the listing does not follow it.
 _POSTED = "(listings.matched = 1 OR listings.notified = 1 OR listings.notified_at IS NOT NULL)"
-_FOLLOWED = (
+# A Post a 💩 dismissed for its search is not followed any more, whatever happens to the item.
+_NOT_DISMISSED = (
+    "NOT EXISTS (SELECT 1 FROM dismissed d WHERE d.source = 'kleinanzeigen' "
+    "AND d.watch = listings.search_name AND d.item_id = listings.ad_id)")
+_FOLLOWED_BASE = (
     f"(EXISTS (SELECT 1 FROM ka_hearted h WHERE h.ad_id = listings.ad_id) AND {_POSTED})")
+_FOLLOWED = f"({_FOLLOWED_BASE} AND {_NOT_DISMISSED})"
+
+
+def _followed_sql(db: sqlite3.Connection) -> str:
+    """`_FOLLOWED` for a raw connection, which may meet a state file from before dismissals
+    existed (no `dismissed` table yet: nothing is dismissed)."""
+    return _FOLLOWED if _table_exists(db, "dismissed") else _FOLLOWED_BASE
 
 
 @dataclass(frozen=True)
@@ -438,7 +449,8 @@ def followed_count(db: sqlite3.Connection, name: str | None = None) -> int:
         return 0
     where, args = ("search_name = ? AND ", (name,)) if name is not None else ("", ())
     row = db.execute(
-        f"SELECT COUNT(DISTINCT ad_id) FROM listings WHERE {where}{_FOLLOWED}", args).fetchone()
+        f"SELECT COUNT(DISTINCT ad_id) FROM listings WHERE {where}{_followed_sql(db)}",
+        args).fetchone()
     return int(row[0])
 
 
@@ -456,7 +468,7 @@ def forget_search(db: sqlite3.Connection, name: str, *, keep_followed: bool = Fa
         if keep_followed and hearted:
             db.execute(
                 f"UPDATE OR IGNORE listings SET search_name = ? WHERE search_name = ? "
-                f"AND {_FOLLOWED}", (removed_watch(name), name))
+                f"AND {_followed_sql(db)}", (removed_watch(name), name))
         posted = [] if not hearted or keep_followed else [r[0] for r in db.execute(
             "SELECT ad_id FROM listings WHERE search_name = ?", (name,))]
         db.execute("DELETE FROM listings WHERE search_name = ?", (name,))

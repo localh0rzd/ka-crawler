@@ -427,3 +427,12 @@ def test_a_watched_listing_in_an_excluded_category_is_deleted_when_another_rule_
     assert set(methods(s.since(n))) == {"deleteMessage"}
     rec = s.rec()
     assert rec.watched and not rec.notified and rec.matched is False and s.rows() == []
+
+
+def test_ad_type_combines_with_a_category_url_id_and_paging():
+    from ka_crawler.config import Categories
+
+    search = make_search(ad_type="seek", categories=Categories(include=(210,), url_id=210))
+    assert search_url(search).endswith(
+        "/s-leipzig/anzeige:gesuche/rennrad/k0c210l4233r10?sortingField=SORTING_DATE")
+    assert "/s-leipzig/anzeige:gesuche/seite:2/rennrad/k0c210l4233r10?" in search_url(search, 2)

@@ -1489,6 +1489,27 @@ def test_search_url_forms(kw: dict, page: int, path: str):
     )
 
 
+@pytest.mark.parametrize(("kw", "page", "path"), [
+    ({"ad_type": "offer"}, 1, "/s-leipzig/anzeige:angebote/rennrad/k0l4233r10"),
+    ({"ad_type": "seek"}, 1, "/s-leipzig/anzeige:gesuche/rennrad/k0l4233r10"),
+    ({"ad_type": "seek"}, 2, "/s-leipzig/anzeige:gesuche/seite:2/rennrad/k0l4233r10"),
+    ({"ad_type": "any"}, 2, "/s-leipzig/seite:2/rennrad/k0l4233r10"),
+    ({"ad_type": "seek", "location": None}, 1, "/s-anzeige:gesuche/rennrad/k0l4233r10"),
+    ({"ad_type": "offer", "location": None}, 2,
+     "/s-anzeige:angebote/seite:2/rennrad/k0l4233r10"),
+    ({"ad_type": "seek", "location": None, "location_id": None, "radius_km": None}, 1,
+     "/s-anzeige:gesuche/rennrad/k0"),
+    ({"ad_type": "seek", "location": None, "location_id": None, "radius_km": None}, 2,
+     "/s-anzeige:gesuche/seite:2/rennrad/k0"),
+])
+def test_search_url_with_an_ad_type(kw: dict, page: int, path: str):
+    from ka_crawler.client import search_url
+
+    assert search_url(make_search(**kw), page) == (
+        f"https://www.kleinanzeigen.de{path}?sortingField=SORTING_DATE"
+    )
+
+
 # ---- paging down to known listings ------------------------------------------------------
 def ads(*ids: int, top: bool = False) -> list[Item]:
     return [Item(str(i), f"title {i}", f"teaser {i}", top) for i in ids]

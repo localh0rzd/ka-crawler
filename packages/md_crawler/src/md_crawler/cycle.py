@@ -622,7 +622,7 @@ def run_recheck(
     for thread_id, _ in store.long_expired(start - config.expired_watch_days * 86400.0):
         if should_stop():
             break
-        posts = store.posts.posts_of_item(SOURCE, thread_id)
+        posts = store.live_posts(thread_id)
         _recheck_gone(config, store, poster, posts, thread_id, report, now(), expired=True,
                       copies=copies, hearted_chat=chat)
     _warn_overdue(store, state, clock(), start, config.recheck_interval)
@@ -637,7 +637,7 @@ def run_recheck(
     for thread_id, expired_since in due:
         if should_stop():
             break
-        posts = store.posts.posts_of_item(SOURCE, thread_id)
+        posts = store.live_posts(thread_id)
         if not posts and not (  # nothing of it is in the Message map, and no copy to keep up
                 copies is not None and chat is not None and copies.exists(thread_id, chat)):
             store.mark_checked(thread_id, now())

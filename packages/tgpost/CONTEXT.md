@@ -15,6 +15,10 @@ The record of which Telegram messages make up a Post, so the Post can be edited 
 A Post's item is hearted (followed) from the moment one of the Post's messages gets a ❤ reaction until it is stopped: the ❤ is removed from the original, a 💩 is put on its Hearted copy, or the item is gone. Its item is re-checked, its Post (or Hearted copy) kept up to date, and changes that matter get a Change notice. Hearting again after a stop starts afresh. Hearted belongs to the item within its Source, not to one Post: hearting a second Post of the same item (from another Watch) changes nothing but a marker. An item stays hearted when it no longer matches, and when its Watch is paused or removed.
 _Avoid_: favourite, starred
 
+**Dismissed**:
+An item a 💩 on one of a Watch's own Posts (not a Hearted copy) removed for that Watch: the Post is deleted, its hearts are cleared (the item's Hearted copy stops if no Post of it stays hearted), and the Watch never posts, rechecks or edits it again. Belongs to the (source, watch, item), so another Watch's Post of the item stays. A 💩 on a Hearted copy only stops following.
+_Avoid_: hidden, blocked
+
 **Hearted chat**:
 The one chat (a Known chat, Comments mode allowed) that Hearted Posts are copied to, so it can stay unmuted while the Watches' chats are muted. Optional: without it, Change notices are sent as replies to the original Post.
 _Avoid_: watchlist, Merkliste (as a term; fine as display text)
@@ -29,3 +33,6 @@ _Avoid_: update (too vague: every edit is an update), alert
 
 **Comments mode**:
 Posting to a channel with a linked discussion group: the caption goes into the channel post, the body into its comment thread.
+
+**Formatting markers**:
+Bold and strikethrough in a Post's caption or text are kept as control characters (`bold()`, `strike()`; `BOLD_START/END`, `STRIKE_START/END`) in the text and the Message map, and turned into Telegram entities (UTF-16 offsets, `entities()`) only when the Poster sends or edits. `plain()` strips them for display elsewhere. No `parse_mode` is used.

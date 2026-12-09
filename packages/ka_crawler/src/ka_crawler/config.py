@@ -59,6 +59,7 @@ class Search:
     location_label: str | None = None
     private_only: bool = False
     shipping: Literal["any", "shippable", "pickup_only"] = "any"
+    ad_type: Literal["any", "offer", "seek"] = "any"  # Angebote / Gesuche; filtered by the site
     backfill: bool = False
     match: MatchRule = field(default_factory=MatchRule)
     categories: Categories = field(default_factory=Categories)
@@ -120,6 +121,19 @@ def _shipping(where: str, value: Any) -> Literal["any", "shippable", "pickup_onl
     raise ConfigError(
         f"{where}: expected one of {', '.join(SHIPPING_CHOICES)}, got {value!r}"
     )
+
+
+AD_TYPE_CHOICES = ("any", "offer", "seek")
+
+
+def _ad_type(where: str, value: Any) -> Literal["any", "offer", "seek"]:
+    if value == "any":
+        return "any"
+    if value == "offer":
+        return "offer"
+    if value == "seek":
+        return "seek"
+    raise ConfigError(f"{where}: expected one of {', '.join(AD_TYPE_CHOICES)}, got {value!r}")
 
 
 def _category_ids(where: str, value: Any) -> tuple[int, ...]:
@@ -192,7 +206,7 @@ def parse_kleinanzeigen(
         check_keys(
             where, s,
             {"name", "term", "location", "location_id", "radius_km", "chat_id",
-             "private_only", "shipping", "backfill", "match", "categories"},
+             "private_only", "shipping", "ad_type", "backfill", "match", "categories"},
         )
         term = s.get("term")
         if not isinstance(term, str) or not term.strip():
@@ -236,6 +250,7 @@ def parse_kleinanzeigen(
                 location_id=location_id,
                 private_only=flag(f"{where}.private_only", s.get("private_only", False)),
                 shipping=_shipping(f"{where}.shipping", s.get("shipping", "any")),
+                ad_type=_ad_type(f"{where}.ad_type", s.get("ad_type", "any")),
                 backfill=flag(f"{where}.backfill", s.get("backfill", False)),
                 match=parse_match(f"{where}.match", s.get("match")),
                 categories=_parse_categories(f"{where}.categories", s.get("categories")),

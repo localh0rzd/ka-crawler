@@ -213,3 +213,55 @@ def test_two_sources_posts_never_interleave() -> None:
     texts = [r.json["text"] if r.json else r.method for r in tg.sent]
     assert texts[0] == "hello"
     assert [r.method for r in tg.sent[1:]] == ["sendMediaGroup", "sendMessage", "sendMessage"]
+
+
+def test_a_poo_dismisses_a_post_and_only_its_sources_turn_deletes_it() -> None:
+    tg, clock = FakeTelegram(), FakeClock()
+    hub = make_hub(tg, clock)
+    key = PostKey("a", "w", "1")
+    hub.view("a").send_post(CHAT, key, post())
+    rows = len(hub._poster.store.messages(key))  # noqa: SLF001
+    first = hub._poster.store.messages(key)[0]  # noqa: SLF001
+    tg.heart(CHAT, first.message_id, emoji="💩", user=5)
+    hub.poll_updates(0)
+    assert hub._poster.store.pending_dismissals("a") == [key]  # noqa: SLF001
+    sent = len(tg.sent)
+    hub.end_dismissed("b")  # another Source's turn deletes nothing of it
+    assert len(tg.sent) == sent
+    hub.end_dismissed("a")
+    assert [r.method for r in tg.sent[sent:]] == ["deleteMessage"] * rows
+    assert hub._poster.store.pending_dismissals("a") == []  # noqa: SLF001
+    hub.end_dismissed("a")
+    assert len(tg.sent) == sent + rows
+
+
+def test_ending_dismissed_posts_takes_the_lock_once_per_post() -> None:
+    tg, clock = FakeTelegram(), FakeClock()
+    hub = make_hub(tg, clock)
+    keys = [PostKey("a", "w", str(n)) for n in (1, 2, 3)]
+    for key in keys:
+        hub.view("a").send_post(CHAT, key, post())
+        first = hub._poster.store.messages(key)[0]  # noqa: SLF001
+        tg.heart(CHAT, first.message_id, emoji="💩", user=5)
+    hub.poll_updates(0)
+    held: list[bool] = []
+    original = hub._poster.delete_post  # noqa: SLF001
+
+    def spy(key: PostKey, stale_text: str) -> None:
+        held.append(hub._held)  # noqa: SLF001
+        original(key, stale_text)
+        held.append(hub._held)  # noqa: SLF001
+
+    hub._poster.delete_post = spy  # type: ignore[method-assign]  # noqa: SLF001
+    acquired = 0
+    acquire = hub._acquire  # noqa: SLF001
+
+    def counting(source: str | None) -> None:
+        nonlocal acquired
+        acquired += 1
+        acquire(source)
+
+    hub._acquire = counting  # type: ignore[method-assign]  # noqa: SLF001
+    hub.end_dismissed("a")
+    assert hub._poster.store.pending_dismissals("a") == []  # noqa: SLF001
+    assert acquired >= 1 + len(keys)  # one look at the pending list, one turn per Post

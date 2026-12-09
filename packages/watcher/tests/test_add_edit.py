@@ -265,6 +265,7 @@ def test_edit_changing_what_is_fetched_reseeds(tg: FakeTelegram, db: Path):
     "term: rennrad\nlocation_id: 4234\nradius_km: 10\n",
     "term: rennrad\nlocation_id: 4233\nradius_km: 20\n",
     "term: rennrad\nlocation_id: 4233\nradius_km: 10\ncategories:\n  include: [217]\n",
+    "term: rennrad\nlocation_id: 4233\nradius_km: 10\nad_type: seek\n",
 ])
 def test_every_fetch_field_reseeds(tg: FakeTelegram, db: Path, change: str):
     with WatchStore(db) as store:

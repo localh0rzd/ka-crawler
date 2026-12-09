@@ -19,7 +19,7 @@ from md_crawler.config import Config, Watch
 from md_crawler.cycle import GROUP_CHECK_MIN_THREADS, MdState, backoff_delay, run_cycle
 from md_crawler.store import Store
 
-from md_crawler.testing import CHAT, FakeMydealz, thread_json
+from md_crawler.testing import CHAT, FakeMydealz, alles_page, thread_json
 
 
 @pytest.fixture
@@ -145,7 +145,7 @@ def test_a_post_has_the_main_image_and_the_caption_details(
     ]
     assert req.media[0]["caption"] == (
         "Kopfhörer\n"
-        "19,99 € (vorher 29,99 €, -33 %)\n"
+        "19,99 € 29,99 € -33 %\n"
         "Versand: 4,50 €\n"
         "Händler: Amazon\n"
         "Temperatur: 142°\n"
@@ -153,6 +153,9 @@ def test_a_post_has_the_main_image_and_the_caption_details(
         "Gutscheincode: SPAR10\n"
         "https://www.mydealz.de/deals/deal-7-7"
     )
+    # the Streichpreis is struck through
+    assert req.media[0]["caption_entities"] == [
+        {"type": "strikethrough", "offset": len("Kopfhörer\n19,99 € "), "length": len("29,99 €")}]
 
 
 def test_a_free_deal_without_old_price_or_voucher_has_a_lean_caption(
@@ -1085,3 +1088,22 @@ def test_a_cut_cycle_says_why_and_keeps_the_pass_pending(
               state=state, progress=Progress(), should_stop=lambda: True,
               stop_reason=lambda: "settings changed")
     assert events == [("interrupted", "settings changed")] and "all" in state.post_current
+
+
+
+def test_price_line_shows_the_streichpreis_struck_through_and_a_zero_as_none():
+    from dataclasses import replace
+
+    from md_crawler.parser import parse_threads
+    from md_crawler.posting import build_post, price_line
+    from tgpost import strike
+
+    [t] = parse_threads(alles_page(thread_json(7, price=19.99, nextBestPrice=29.99, percentage=33)))
+    assert price_line(t) == f"19,99 € {strike('29,99 €')} -33 %"
+    assert price_line(replace(t, percentage=0)) == f"19,99 € {strike('29,99 €')}"
+    assert price_line(replace(t, next_best_price=0)) == "19,99 € -33 %"
+    assert price_line(replace(t, next_best_price=None, percentage=0)) == "19,99 €"
+    assert price_line(replace(t, price=0, next_best_price=4.49, percentage=0)) == (
+        f"Gratis {strike('4,49 €')}")
+    assert price_line(replace(t, price=None)) is None
+    assert build_post(t, "").caption.split("\n")[1] == price_line(t)

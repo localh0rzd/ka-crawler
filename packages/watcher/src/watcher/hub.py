@@ -179,6 +179,18 @@ class TelegramHub:
         with self._exclusive(source):
             call(self._poster)
 
+    def end_dismissed(self, source: str) -> None:
+        """Delete the Posts of `source` that a 💩 dismissed (see `Poster.end_dismissed`), in the
+        Source's own turn. Sends nothing when none is pending. The lock is taken for one Post at
+        a time, so the Admin chat is not held up by a long run of paced deletes."""
+        pending: list[PostKey] = []
+        self.call_as(source, lambda poster: pending.extend(poster.store.pending_dismissals(source)))
+        for key in pending:
+            self.call_as(source, self._end_one(source, key))
+
+    def _end_one(self, source: str, key: PostKey) -> Callable[[Poster], None]:
+        return lambda poster: poster.end_dismissed(source, key)
+
     def view(self, source: str) -> SourceTelegram:
         return SourceTelegram(self, source)
 

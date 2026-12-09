@@ -50,8 +50,10 @@ HEART = "❤"
 STOP_REACTION = "💩"  # on a Hearted copy: stop following the item; on a Post: dismiss it
 DISMISSED_TEXT = "💩 Ausgeblendet"  # what a dismissed Post's message that cannot be deleted shows
 MAX_FILE_BYTES = 256 * 1024  # largest file `download_file` accepts by default
-# The button message after a Post: its text (must not be empty), callback data, labels.
-BUTTONS_TEXT = "⬆"
+# The button message after a Post: its text (must not be empty, and wide enough: Telegram sizes
+# the buttons to the message, and a lone emoji makes a narrow bubble that cuts the labels off),
+# callback data, labels.
+BUTTONS_TEXT = "⬆ Angebot oben löschen oder merken"
 BUTTON_DELETE = "post:del"
 BUTTON_HEART = "post:heart"
 BUTTON_LABEL_DELETE = "🗑 Löschen"

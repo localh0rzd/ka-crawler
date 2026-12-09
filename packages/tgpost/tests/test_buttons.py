@@ -66,6 +66,8 @@ def test_the_button_message_follows_the_post_silently_with_two_buttons(env: Env)
     assert [r.method for r in sends] == ["sendMediaGroup", "sendMessage", "sendMessage"]
     last = sends[-1]
     assert last.chat_id == CHAT and last.text
+    # wider than both labels: a lone emoji makes a narrow bubble that cuts the labels off
+    assert len(last.text) > len("🗑 Löschen") + len("❤ Gemerkt")
     assert last.json["disable_notification"] is True  # type: ignore[index]
     assert last.json["reply_markup"] == {"inline_keyboard": [[  # type: ignore[index]
         {"text": "🗑 Löschen", "callback_data": "post:del"},

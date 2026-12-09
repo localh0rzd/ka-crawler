@@ -315,7 +315,7 @@ Change notices show prices unformatted.
   chat without 💩 allowed simply cannot be reacted to.
   **Buttons (the main way; reactions stay the fallback).** Channel reaction updates arrive
   minutes late, callback queries at once. Right after each Watch's Post in its target chat (not
-  after a Hearted copy; old Posts get none) the Poster sends one silent message (`⬆`,
+  after a Hearted copy; old Posts get none) the Poster sends one silent message (`⬆ Angebot oben löschen oder merken`,
   `disable_notification`) with an inline keyboard `🗑 Löschen` (`post:del`) and `❤ Merken`
   (`post:heart`; `❤ Gemerkt` while the item is Hearted). It is a Message map row of role
   `buttons`, so every deletion of the Post (dismissal, filter mismatch, `mark_gone`) deletes it,

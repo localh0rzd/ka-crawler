@@ -161,7 +161,7 @@ re-checked regularly: the Post is edited when the title, price, photos or descri
 and a reply notifies you of price changes, reservations, expiry and removal.
 
 **Buttons.** Right after each Post (not after a Hearted copy) the bot sends a small silent
-message `⬆` with two buttons, so one tap does what a reaction does, at once (channel reactions
+message `⬆ Angebot oben löschen oder merken` with two buttons, so one tap does what a reaction does, at once (channel reactions
 reach the bot minutes late): **🗑 Löschen** deletes the Post like a 💩 (the Watch never posts
 the item again), **❤ Merken** hearts the Post and then reads **❤ Gemerkt**; tapping again stops
 following (a ❤ reaction still on a channel post does not heart it again until you remove it).

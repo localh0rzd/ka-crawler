@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 from tgpost import COPY_MARKER, Poster, copy_key
-from tgpost.testing import FakeTelegram, TgRequest
+from tgpost.testing import FakeTelegram, TgRequest, deleted_messages
 
 from md_crawler.config import Config
 from md_crawler.cycle import run_recheck
@@ -197,8 +197,7 @@ def test_without_a_hearted_chat_the_posts_are_edited_as_before(
 
 
 def deletes(tg: FakeTelegram, n: int = 0) -> list[int]:
-    return sorted(int(r.json["message_id"]) for r in after(tg, n)  # type: ignore[index]
-                  if r.method == "deleteMessage" and r.json)
+    return sorted(m for _, m in deleted_messages(after(tg, n)))
 
 
 def break_heart(poster: Poster, store: Store, message_id: int) -> None:
@@ -254,7 +253,7 @@ def test_an_undeletable_copy_is_marked_dropped_and_never_touched_again(
     break_heart(poster, store, rows[0].message_id)
 
     def refuse(r: TgRequest, n: int) -> httpx.Response | None:
-        if r.method == "deleteMessage":
+        if r.method in ("deleteMessage", "deleteMessages"):
             return httpx.Response(400, json={
                 "ok": False, "description": "Bad Request: message can't be deleted"})
         return None

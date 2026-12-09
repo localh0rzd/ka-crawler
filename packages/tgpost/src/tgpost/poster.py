@@ -38,6 +38,7 @@ from .telegram import (
 
 log = logging.getLogger(__name__)
 
+DELETE_BATCH = 100  # most message ids one deleteMessages call takes
 TELEGRAM_MIN_GAP_S = 2.0  # min pause between the end of one Telegram send and the next start
 FORWARD_POLL_TIMEOUT_S = 5  # long-poll length of one getUpdates call while waiting for a forward
 FORWARD_WAIT_S = 60.0  # give up waiting for the automatic forward of a channel post after this
@@ -433,6 +434,8 @@ class Poster:
         if query["data"] == BUTTON_DELETE:
             if not dismissed:
                 self._dismiss(chat_id, message_id)
+            # gone with the press, not at the Source's next turn: deleting needs no download
+            self.end_dismissed(key.source, only=key)
             return "Gelöscht", False
         if dismissed:  # the Post is about to be deleted: a heart on it would count for nothing
             return "Nicht mehr da", False
@@ -998,11 +1001,60 @@ class Poster:
         return True
 
     def delete_post(self, key: PostKey, stale_text: str) -> None:
-        """Delete every message of the Post. Raises TelegramError on a failure; messages deleted
-        before it are gone from the map. Messages that cannot be deleted are edited to
-        `stale_text` and dropped from the map."""
-        for row in reversed(self._store.messages(key)):
-            self._delete(row, stale_text)
+        """Delete every message of the Post at once: one `deleteMessages` call per chat (and per
+        100 messages), unpaced, the chat the Post was sent to first (album, header, extras,
+        buttons), then the discussion group (the forwards and the description comments), so what
+        the user sees vanishes together. When Telegram refuses a call (400/403), that chat's
+        messages are deleted one by one instead: one already gone counts as deleted, one that
+        cannot be deleted is edited to `stale_text` and dropped from the map. Raises
+        TelegramError on any other failure (network, 5xx); messages deleted before it are gone
+        from the map."""
+        rows = self._store.messages(key)
+        target = list(dict.fromkeys(r.chat_id for r in rows if r.role != "desc"))
+        for chat in target:
+            mine = [r for r in rows if r.chat_id == chat]
+            if self._delete_many(chat, [r.message_id for r in mine]):
+                for r in mine:
+                    self._store.delete_message(r.chat_id, r.message_id)
+            else:
+                for r in mine:
+                    self._delete(r, stale_text)
+        # the forwards of the Post's messages (kept until now) and its description comments
+        left = [r for r in rows if r.chat_id not in target]
+        forwards: dict[int, list[tuple[int, int, int]]] = {}  # chat -> (channel, message, forward)
+        for r in rows:
+            fwd = self._store.get_forward(r.chat_id, r.message_id)
+            if fwd is not None:
+                forwards.setdefault(fwd[0], []).append((r.chat_id, r.message_id, fwd[1]))
+        for chat in dict.fromkeys([*forwards, *(r.chat_id for r in left)]):
+            mine = [r for r in left if r.chat_id == chat]
+            fwds = forwards.get(chat, [])
+            ids = [f for _, _, f in fwds] + [r.message_id for r in mine]
+            if self._delete_many(chat, ids):
+                for c, m, _ in fwds:
+                    self._store.delete_forward(c, m)
+                for r in mine:
+                    self._store.delete_message(r.chat_id, r.message_id)
+                continue
+            for c, m, f in fwds:
+                self._try_delete(chat, f)
+                self._store.delete_forward(c, m)
+            for r in mine:
+                self._delete(r, stale_text)
+
+    def _delete_many(self, chat_id: int, message_ids: list[int]) -> bool:
+        """deleteMessages in chunks of 100, unpaced. False when Telegram refuses (400/403: the
+        caller falls back to one message at a time); other failures raise TelegramError."""
+        for i in range(0, len(message_ids), DELETE_BATCH):
+            try:
+                self._call("deleteMessages", paced=False, payload={
+                    "chat_id": chat_id, "message_ids": message_ids[i:i + DELETE_BATCH]})
+            except TelegramError as exc:
+                if exc.status_code not in (400, 403):
+                    raise
+                log.warning("deleteMessages on %s refused (%s); deleting one by one", chat_id, exc)
+                return False
+        return True
 
     def mark_gone(self, key: PostKey, marker: str, replaces: str = "") -> None:
         """Put `marker` in front of the Post's caption / header, then stop tracking its messages.

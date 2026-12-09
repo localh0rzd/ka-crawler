@@ -134,7 +134,7 @@ def test_a_post_deleted_for_not_matching_is_posted_again_before_its_notice(
     s.set(price="500 €")  # no longer matches: the Post is deleted, the price change is told
     s.cycle()
     methods = [r.method for r in s.since(n)]
-    assert methods[0] == "deleteMessage"
+    assert methods[0] == "deleteMessages"
     posted = [i for i, m in enumerate(methods) if m == "sendMediaGroup"]
     told = [i for i, r in enumerate(s.since(n))
             if r.method == "sendMessage" and "reply_parameters" in json_of(r)]

@@ -161,7 +161,7 @@ def test_a_stopped_copy_in_a_former_chat_is_not_deleted(h: Hearts):
     h.w.heart(row.chat_id, row.message_id, on=False)  # stops following: the copy in OTHER goes
     h.cycle()
     assert h.touched(HEARTED, n) == []
-    assert [r for r in h.w.sent[n:] if to(r, OTHER) and r.method == "deleteMessage"]
+    assert [r for r in h.w.sent[n:] if to(r, OTHER) and r.method in ("deleteMessage", "deleteMessages")]
     assert h.store.posts.messages(copy_key(SOURCE, ADS[0], HEARTED))  # still in the old chat
 
 

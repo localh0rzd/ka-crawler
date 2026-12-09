@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from tgpost import Post, PostKey, Poster, PostStore, copy_key
-from tgpost.testing import TOKEN, FakeClock, FakeTelegram, TgRequest
+from tgpost.testing import TOKEN, FakeClock, FakeTelegram, TgRequest, deleted_messages
 
 from .conftest import SOURCE
 
@@ -135,9 +135,7 @@ def test_in_comments_mode_the_buttons_follow_the_channel_post_and_their_forward_
     assert desc.chat_id == GROUP  # the description comment is unaffected
     button_forward = env.tg.forwards[(CHANNEL, button.message_id)]
     main_forward = env.tg.forwards[(CHANNEL, album.message_id)]
-    deleted = {(r.chat_id, r.json["message_id"]) for r in env.requests("deleteMessage")  # type: ignore[index]
-               if r.json}
-    assert deleted == {(GROUP, button_forward)}
+    assert set(deleted_messages(env.tg.sent)) == {(GROUP, button_forward)}
     assert env.store.get_forward(CHANNEL, button.message_id) is None
     assert env.store.get_forward(CHANNEL, album.message_id) == (GROUP, main_forward)
 
@@ -150,7 +148,7 @@ def test_a_failing_forward_deletion_is_logged_not_raised(
     env.poster.discover([CHANNEL])
     env.tg.tg_script = lambda r, n: (httpx.Response(400, json={
         "ok": False, "description": "Bad Request: not enough rights"})
-        if r.method == "deleteMessage" else None)
+        if r.method in ("deleteMessage", "deleteMessages") else None)
     with caplog.at_level("WARNING"):  # the forward is seen while the Post waits for its own
         env.poster.send_post(CHANNEL, A, post())
         env.poster.poll_reactions()
@@ -169,8 +167,7 @@ def test_the_trash_button_of_an_admin_dismisses_and_the_source_deletes_the_whole
     assert env.answers() == [{"callback_query_id": "q1", "text": "Gelöscht"}]
     assert env.updates == []  # the Admin chat menu never sees it
     env.poster.end_dismissed(SOURCE)
-    gone = {(r.chat_id, r.json["message_id"]) for r in env.requests("deleteMessage")  # type: ignore[index]
-            if r.json}
+    gone = set(deleted_messages(env.tg.sent))
     assert {(r.chat_id, r.message_id) for r in rows} <= gone
     assert env.store.messages(A) == []
 
@@ -314,8 +311,7 @@ def test_marking_the_post_gone_deletes_the_button_message(env: Env):
     env.poster.send_post(CHAT, A, post())
     button = env.button()
     env.poster.mark_gone(A, "❌ ")
-    deleted = {r.json["message_id"] for r in env.requests("deleteMessage") if r.json}
-    assert deleted == {button.message_id}
+    assert {m for _, m in deleted_messages(env.tg.sent)} == {button.message_id}
     assert env.store.messages(A) == []
 
 
@@ -323,7 +319,7 @@ def test_deleting_the_post_deletes_the_button_message(env: Env):
     env.poster.send_post(CHAT, A, post())
     button = env.button()
     env.poster.delete_post(A, "stale")
-    assert button.message_id in {r.json["message_id"] for r in env.requests("deleteMessage") if r.json}
+    assert button.message_id in {m for _, m in deleted_messages(env.tg.sent)}
 
 
 # ---- review fixes ------------------------------------------------------------------------------
@@ -417,8 +413,7 @@ def test_when_the_last_content_message_is_found_gone_the_buttons_message_is_dele
         if r.method.startswith("edit") and r.method != "editMessageReplyMarkup" else None)
     env.poster.update_post(A, CHAT, Post(("https://img.example/p0",), "New", "new body", "u"), "x")
     assert env.store.messages(A) == []
-    deleted = [r.json["message_id"] for r in env.requests("deleteMessage") if r.json]
-    assert button.message_id in deleted
+    assert button.message_id in {m for _, m in deleted_messages(env.tg.sent)}
 
 
 def test_a_button_heart_survives_a_reaction_total_of_zero_on_the_button_message(env: Env):
@@ -446,9 +441,19 @@ def test_a_users_own_reaction_removed_from_the_button_message_keeps_the_button_h
     assert not env.store.is_item_hearted(SOURCE, "1") and env.hearted[-1] == (A, False)
 
 
-def test_a_heart_press_on_a_dismissed_post_does_nothing_and_says_so(env: Env):
+def dismissed_but_not_deleted(env: Env) -> None:
+    """Press 🗑 while Telegram's deletion fails for now: the Post stays, dismissed and pending."""
+    import httpx
     env.poster.send_post(CHAT, A, post())
+    env.tg.tg_script = lambda r, n: (httpx.Response(500, json={"ok": False, "description": "Internal"})
+                                     if r.method.startswith("deleteMessage") else None)
     env.press("post:del")
+    env.tg.tg_script = lambda r, n: None
+    assert env.store.is_dismissed(A) and env.store.messages(A)
+
+
+def test_a_heart_press_on_a_dismissed_post_does_nothing_and_says_so(env: Env):
+    dismissed_but_not_deleted(env)
     env.press("post:heart", query_id="q2")
     assert env.answers()[-1]["text"] == "Nicht mehr da"
     assert env.hearted == [] and not env.store.is_item_hearted(SOURCE, "1")
@@ -456,10 +461,53 @@ def test_a_heart_press_on_a_dismissed_post_does_nothing_and_says_so(env: Env):
 
 
 def test_a_trash_press_on_a_dismissed_post_only_answers(env: Env):
-    env.poster.send_post(CHAT, A, post())
-    env.press("post:del")
+    dismissed_but_not_deleted(env)
     env.press("post:del", query_id="q2")
     assert env.dismissed == [A] and [a["callback_query_id"] for a in env.answers()] == ["q1", "q2"]
+
+
+def test_the_trash_button_deletes_the_post_at_once_listing_and_buttons_together_in_one_call(env: Env):
+    env.tg.add_channel(CHANNEL, GROUP)
+    env.poster.discover([CHANNEL])
+    env.poster.send_post(CHANNEL, A, post(2))
+    env.poster.poll_reactions()
+    rows = env.store.messages(A)
+    forwards = [env.store.get_forward(r.chat_id, r.message_id) for r in rows]
+    assert any(forwards)
+    n = len(env.tg.sent)
+    env.press("post:del")  # no end_dismissed, no Source: the press itself deletes the Post
+    batches = [r for r in env.tg.sent[n:] if r.method.startswith("deleteMessage")]
+    assert [r.method for r in batches] == ["deleteMessages", "deleteMessages"]
+    assert batches[0].json["chat_id"] == CHANNEL  # type: ignore[index]
+    in_channel = [r for r in rows if r.chat_id == CHANNEL]
+    assert sorted(batches[0].json["message_ids"]) == sorted(r.message_id for r in in_channel)  # type: ignore[index]
+    assert any(r.role == "buttons" for r in in_channel)
+    comments = [r.message_id for r in rows if r.chat_id == GROUP]
+    assert batches[1].json["chat_id"] == GROUP  # type: ignore[index]
+    assert sorted(batches[1].json["message_ids"]) == sorted(
+        [f[1] for f in forwards if f] + comments)  # type: ignore[index]
+    assert env.store.messages(A) == [] and env.store.pending_dismissals(SOURCE) == []
+    assert env.answers()[-1]["text"] == "Gelöscht"
+
+
+def test_a_refused_batch_deletion_falls_back_to_one_by_one_and_marks_the_undeletable(env: Env):
+    import httpx
+    env.poster.send_post(CHAT, A, post(2))
+    rows = env.store.messages(A)
+    stuck = rows[0].message_id
+
+    def script(r: TgRequest, n: int) -> httpx.Response | None:
+        if r.method == "deleteMessages":
+            return httpx.Response(400, json={"ok": False, "description": "Bad Request: nope"})
+        if r.method == "deleteMessage" and r.json["message_id"] == stuck:  # type: ignore[index]
+            return httpx.Response(400, json={
+                "ok": False, "description": "Bad Request: message can't be deleted for everyone"})
+        return None
+    env.tg.tg_script = script
+    env.press("post:del")
+    assert {m for _, m in deleted_messages(env.tg.sent)} == {r.message_id for r in rows} - {stuck}
+    assert env.store.messages(A) == []
+    assert any(r.method.startswith("editMessage") for r in env.tg.sent)
 
 
 def test_a_label_edit_that_failed_is_tried_again_at_the_next_change(env: Env):

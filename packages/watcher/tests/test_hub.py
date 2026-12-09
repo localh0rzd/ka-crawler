@@ -220,7 +220,6 @@ def test_a_poo_dismisses_a_post_and_only_its_sources_turn_deletes_it() -> None:
     hub = make_hub(tg, clock)
     key = PostKey("a", "w", "1")
     hub.view("a").send_post(CHAT, key, post())
-    rows = len(hub._poster.store.messages(key))  # noqa: SLF001
     first = hub._poster.store.messages(key)[0]  # noqa: SLF001
     tg.heart(CHAT, first.message_id, emoji="💩", user=5)
     hub.poll_updates(0)
@@ -229,10 +228,10 @@ def test_a_poo_dismisses_a_post_and_only_its_sources_turn_deletes_it() -> None:
     hub.end_dismissed("b")  # another Source's turn deletes nothing of it
     assert len(tg.sent) == sent
     hub.end_dismissed("a")
-    assert [r.method for r in tg.sent[sent:]] == ["deleteMessage"] * rows
+    assert [r.method for r in tg.sent[sent:]] == ["deleteMessages"]  # one batch
     assert hub._poster.store.pending_dismissals("a") == []  # noqa: SLF001
     hub.end_dismissed("a")
-    assert len(tg.sent) == sent + rows
+    assert len(tg.sent) == sent + 1
 
 
 def test_a_poo_tells_the_owning_source_at_once() -> None:

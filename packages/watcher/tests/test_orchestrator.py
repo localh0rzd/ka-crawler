@@ -11,7 +11,7 @@ import pytest
 import tgpost.poster as poster_module
 from tgpost import AdminWarner, PostKey, PostStore, SentMessage
 import httpx
-from tgpost.testing import TOKEN, FakeTelegram, TgRequest
+from tgpost.testing import TOKEN, FakeTelegram, TgRequest, deleted_messages
 
 from md_crawler.config import Config, Watch
 from md_crawler.testing import FakeMydealz
@@ -156,7 +156,7 @@ def test_a_poo_while_the_source_idles_deletes_the_post_without_waiting_for_its_c
         wait_until(lambda: any(r.method == "sendMessage" and r.chat_id == CHAT for r in tg.sent))
         wait_until(lambda: a.polls == 1)
         tg.heart(CHAT, 501, emoji="💩")
-        wait_until(lambda: any(r.method == "deleteMessage" for r in tg.sent))
+        wait_until(lambda: any(r.method in ("deleteMessage", "deleteMessages") for r in tg.sent))
         assert a.polls == 1  # deleted without running the cycle early
 
 
@@ -176,8 +176,7 @@ def test_the_trash_button_of_the_admin_deletes_the_post_and_its_buttons_at_once(
                        and "reply_markup" in (r.json or {}))
         assert buttons.chat_id == CHAT and buttons.json["disable_notification"] is True  # type: ignore[index]
         tg.press(CHAT, "post:del", user=ADMIN, message_id=buttons.result_id or 0)
-        wait_until(lambda: {r.json["message_id"] for r in tg.sent  # type: ignore[index]
-                            if r.method == "deleteMessage"} == {501, buttons.result_id})
+        wait_until(lambda: {m for _, m in deleted_messages(tg.sent)} == {501, buttons.result_id})
         assert a.polls == 1  # deleted without running the cycle early
         assert _answers(tg) == [{"callback_query_id": "q1", "text": "Gelöscht"}]
 
@@ -196,7 +195,7 @@ def test_a_stranger_pressing_the_buttons_is_refused_and_nothing_happens(
         tg.press(CHAT, "post:heart", user=5, message_id=button, query_id="q2")
         wait_until(lambda: len(_answers(tg)) == 2)
         assert {a["text"] for a in _answers(tg)} == {"Nicht erlaubt"}
-        assert not any(r.method == "deleteMessage" for r in tg.sent) and a.hearts == []
+        assert not any(r.method in ("deleteMessage", "deleteMessages") for r in tg.sent) and a.hearts == []
 
 
 def test_the_heart_button_hearts_the_post_for_its_source_and_toggles_it_off(
@@ -244,7 +243,7 @@ def test_a_swallowed_poo_is_dismissed_at_start_and_its_source_deletes_the_post(
     conn.close()
     a = FakeSource("a", interval=3600)
     with Running([a], tg, db):
-        wait_until(lambda: any(r.method == "deleteMessage" and r.chat_id == CHAT for r in tg.sent))
+        wait_until(lambda: any(r.method in ("deleteMessage", "deleteMessages") and r.chat_id == CHAT for r in tg.sent))
 
 
 def test_posts_of_all_sources_go_through_one_paced_bot(tg: FakeTelegram, db: Path):

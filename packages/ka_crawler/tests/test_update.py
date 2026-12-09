@@ -17,6 +17,7 @@ from ka_crawler.posting import GONE_PREFIX, RESERVED_PREFIX, make_poster, post_k
 from tgpost import ALLOWED_UPDATES, CAPTION_LIMIT, Poster
 from ka_crawler.store import Store
 from tgpost import SentMessage
+from tgpost.testing import deleted_messages
 
 from .conftest import (
     fixture_text, CHAT, TOKEN, FakeClock, World, item, listing_html, listing_id, make_config, make_search,
@@ -725,8 +726,8 @@ def test_listing_that_stops_matching_has_every_message_deleted_but_stays_watched
     s.set(desc="jetzt defekt")
     s.cycle()
     sent = s.since(n)
-    assert methods(sent) == ["deleteMessage"] * 6
-    assert {json_of(r)["message_id"] for r in sent} == ids
+    assert methods(sent) == ["deleteMessages"]  # one batch: the Post vanishes together
+    assert {m for _, m in deleted_messages(sent)} == ids
     rec = s.rec()
     assert rec.watched and not rec.notified and rec.matched is False
     prog = s.store.posts.progress(post_key("rad", s.ad))
@@ -772,7 +773,8 @@ def test_failed_delete_is_retried_and_does_not_forget_the_post(store: Store, clo
     s.cycle()
     s.watch()
     s.set(desc="defekt")
-    s.w.tg_script = lambda r, n: httpx.Response(400) if r.method == "deleteMessage" else None
+    s.w.tg_script = lambda r, n: (
+        httpx.Response(400) if r.method in ("deleteMessage", "deleteMessages") else None)
     s.cycle()
     assert s.rec().notified and len(s.rows()) == 4
     s.w.tg_script = lambda r, n: None
@@ -863,12 +865,13 @@ def test_undeletable_messages_are_neutralised_and_dropped_when_the_listing_stops
 
     def script(r: Any, _: int) -> httpx.Response | None:
         sent.append(r)
-        if r.method == "deleteMessage":
+        if r.method in ("deleteMessage", "deleteMessages"):
             return CANT_DELETE
         return httpx.Response(400) if edits_fail and r.method.startswith("edit") else None
 
     s.w.tg_script = script
     s.cycle()
+    assert only("deleteMessages", sent)  # tried as a batch first, refused, then one by one
     assert {json_of(r)["message_id"] for r in only("deleteMessage", sent)} == ids
     captions = only("editMessageCaption", sent)
     texts = only("editMessageText", sent)
@@ -1090,7 +1093,7 @@ def test_deleting_a_channel_post_also_deletes_its_forward_in_the_discussion_grou
     n = len(s.w.sent)
     s.set(desc="defekt")
     s.cycle()
-    deleted = {(json_of(r)["chat_id"], json_of(r)["message_id"]) for r in s.since(n)}
+    deleted = set(deleted_messages(s.since(n)))
     assert deleted == (
         {(CHANNEL, m.message_id) for m in album}
         | {(GROUP, f) for f in forwards}
@@ -1125,7 +1128,9 @@ def test_forward_that_cannot_be_deleted_is_ignored(store: Store, clock: FakeCloc
     tried: set[int] = set()
 
     def script(r: Any, _: int) -> httpx.Response | None:
-        if r.method == "deleteMessage" and json_of(r)["chat_id"] == GROUP:
+        if r.method in ("deleteMessage", "deleteMessages") and json_of(r)["chat_id"] == GROUP:
+            if r.method == "deleteMessages":  # refused as a batch: the forwards go one by one
+                return httpx.Response(400)
             if json_of(r)["message_id"] in forwards:
                 tried.add(json_of(r)["message_id"])
                 return answer  # type: ignore[no-any-return]
@@ -1150,8 +1155,7 @@ def test_partial_send_of_a_listing_that_stops_matching_is_deleted(store: Store, 
     s.set(desc="defekt")
     n = len(s.w.sent)
     s.cycle()
-    sent = only("deleteMessage", s.since(n))
-    assert {json_of(r)["message_id"] for r in sent} == ids
+    assert {m for _, m in deleted_messages(s.since(n))} == ids
     rec = s.rec()
     assert s.rows() == [] and rec.matched is False and not rec.notified
     prog = s.store.posts.progress(post_key("rad", s.ad))

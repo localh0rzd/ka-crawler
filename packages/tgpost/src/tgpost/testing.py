@@ -376,6 +376,8 @@ class FakeTelegram:
         elif method in ("sendMessage", "sendPhoto", "sendDocument"):
             result = self._posted(rec.chat_id, 1)[0]
             rec.result_id = result["message_id"]
+        elif method == "deleteMessages":
+            result = True
         elif method == "leaveChat":
             assert rec.json is not None
             chat_id = rec.json["chat_id"]
@@ -385,3 +387,15 @@ class FakeTelegram:
         else:
             result = {}
         return httpx.Response(200, json={"ok": True, "result": result})
+
+
+def deleted_messages(requests: list[TgRequest]) -> list[tuple[Any, int]]:
+    """(chat id, message id) of every message the recorded requests deleted, one by one
+    (`deleteMessage`) or in batches (`deleteMessages`), in order."""
+    out: list[tuple[Any, int]] = []
+    for r in requests:
+        if r.method == "deleteMessage" and r.json:
+            out.append((r.json["chat_id"], int(r.json["message_id"])))
+        elif r.method == "deleteMessages" and r.json:
+            out.extend((r.json["chat_id"], int(m)) for m in r.json["message_ids"])
+    return out

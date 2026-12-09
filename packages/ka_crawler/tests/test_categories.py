@@ -422,9 +422,9 @@ def test_a_watched_listing_in_an_excluded_category_is_deleted_when_another_rule_
     s.set(desc="jetzt defekt", price="500 €" if "price" in match else "50 €")
     s.cycle()
     if "price" in match:  # the change of price is told: the Post comes back for its notice
-        assert methods(s.since(n))[0] == "deleteMessage"
+        assert methods(s.since(n))[0] == "deleteMessages"
         return
-    assert set(methods(s.since(n))) == {"deleteMessage"}
+    assert set(methods(s.since(n))) == {"deleteMessages"}
     rec = s.rec()
     assert rec.watched and not rec.notified and rec.matched is False and s.rows() == []
 

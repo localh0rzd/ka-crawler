@@ -6,7 +6,7 @@ from __future__ import annotations
 import sqlite3
 
 from tgpost import Poster
-from tgpost.testing import FakeClock, FakeTelegram
+from tgpost.testing import FakeClock, FakeTelegram, deleted_messages
 
 from md_crawler.cycle import run_cycle
 from md_crawler.posting import SOURCE, post_key
@@ -34,7 +34,7 @@ def test_a_poo_deletes_one_watchs_post_and_the_thread_is_not_posted_again(
     poo(tg, store, poster, "a")
     n = len(tg.sent)
     poster.end_dismissed(SOURCE)
-    assert {int(r.json["message_id"]) for r in after(tg, n) if r.method == "deleteMessage"} == ids
+    assert {m for _, m in deleted_messages(after(tg, n))} == ids
     assert store.posts.messages(post_key("a", "1")) == []
     assert len(store.posts.messages(post_key("b", "1"))) > 0  # the other Watch's Post stays
     n = len(tg.sent)

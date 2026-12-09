@@ -13,7 +13,7 @@ from tgpost import (
     copy_post, is_copy_watch, message_link,
 )
 from tgpost.store import rename_watch
-from tgpost.testing import FakeTelegram
+from tgpost.testing import FakeTelegram, deleted_messages
 
 from .conftest import SOURCE
 
@@ -197,8 +197,7 @@ def copied(copies: HeartedCopies, poster: Poster, store: PostStore, key: PostKey
 
 
 def deletes(tg: FakeTelegram, chat: int) -> list[int]:
-    return [r.json["message_id"] for r in tg.sent  # type: ignore[index]
-            if r.method == "deleteMessage" and str(r.chat_id) == str(chat)]
+    return [m for c, m in deleted_messages(tg.sent) if str(c) == str(chat)]
 
 
 @pytest.mark.parametrize("which", ["first", "last"])
@@ -289,7 +288,7 @@ def test_an_undeletable_copy_is_marked_and_dropped_from_the_map(
     key = copied(copies, poster, store)
     tg.tg_script = lambda r, n: (
         httpx.Response(400, json={"ok": False, "description": "Bad Request: message can't be deleted"})
-        if r.method == "deleteMessage" else None)
+        if r.method in ("deleteMessage", "deleteMessages") else None)
     store.stop_copy(store.messages(key)[0].chat_id, store.messages(key)[0].message_id)
     copies.end(ITEM, HEARTED)
     edits = [r for r in tg.sent if r.method in ("editMessageCaption", "editMessageText")
@@ -305,7 +304,7 @@ def test_a_failure_that_may_pass_keeps_the_copy_stopped_for_the_next_try(
     row = store.messages(key)[0]
     store.stop_copy(row.chat_id, row.message_id)
     tg.tg_script = lambda r, n: (
-        httpx.Response(502, json={"ok": False}) if r.method == "deleteMessage" else None)
+        httpx.Response(502, json={"ok": False}) if r.method in ("deleteMessage", "deleteMessages") else None)
     assert copies.end_stopped(HEARTED) == [ITEM]
     assert copies.has_stopped(HEARTED) and store.messages(key)
     tg.tg_script = lambda r, n: None

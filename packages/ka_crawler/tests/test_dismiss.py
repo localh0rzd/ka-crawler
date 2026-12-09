@@ -10,6 +10,8 @@ import pytest
 from ka_crawler.posting import post_key
 from ka_crawler.store import Store, followed_count, forget_search, rename_search
 
+from tgpost.testing import deleted_messages
+
 from .conftest import FakeClock
 from .test_hearted_by_item import AD, Pair
 
@@ -29,7 +31,7 @@ def test_a_poo_deletes_the_post_and_the_listing_is_not_posted_again(pair: Pair):
     n = len(pair.w.sent)
     poo(pair, "rad")
     pair.cycle()
-    gone = {int(r.json["message_id"]) for r in pair.w.sent[n:] if r.method == "deleteMessage"}
+    gone = {m for _, m in deleted_messages(pair.w.sent[n:])}
     assert gone == ids and pair.store.posts.messages(post_key("rad", AD)) == []
     assert pair.store.posts.is_dismissed(post_key("rad", AD))
     n = len(pair.w.sent)

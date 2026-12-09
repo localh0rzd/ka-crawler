@@ -12,7 +12,7 @@ from tgpost import (
     RESERVED, ChatLookupError, Post, PostKey, Poster, PostStore, SendProgress, TelegramError,
     change_notice, price_change,
 )
-from tgpost.testing import FakeClock, FakeTelegram
+from tgpost.testing import FakeClock, FakeTelegram, deleted_messages
 
 from tgpost.post import marked_caption, split_match_reason, utf16_len, with_match_reason
 
@@ -181,7 +181,7 @@ def test_an_undeletable_message_is_edited_to_the_stale_text_and_unmapped(
     poster: Poster, tg: FakeTelegram, store: PostStore
 ):
     poster.send_post(CHAT, KEY, post(3))
-    tg.tg_script = lambda r, n: httpx.Response(400, json={"ok": False, "description": "Bad Request: message can't be deleted for everyone"}) if r.method == "deleteMessage" else None
+    tg.tg_script = lambda r, n: httpx.Response(400, json={"ok": False, "description": "Bad Request: message can't be deleted for everyone"}) if r.method in ("deleteMessage", "deleteMessages") else None
     poster.delete_post(KEY, STALE)
     assert store.messages(KEY) == []  # dropped from the map like a deleted one
     edited = [r for r in tg.sent if r.method.startswith("editMessage")]
@@ -193,7 +193,8 @@ def test_delete_post_removes_every_message_and_the_map(poster: Poster, tg: FakeT
     ids = {m.message_id for m in store.messages(KEY)}
     n = len(tg.sent)
     poster.delete_post(KEY, STALE)
-    assert {body(r)["message_id"] for r in tg.sent[n:]} == ids
+    assert [r.method for r in tg.sent[n:]] == ["deleteMessages"]
+    assert {m for _, m in deleted_messages(tg.sent[n:])} == ids
     assert store.messages(KEY) == []
 
 
@@ -619,3 +620,16 @@ def test_the_store_finds_the_reason_of_a_caption_with_an_empty_location_line(
     third = PostKey(SOURCE, "w", "3")
     poster.send_post(CHAT, third, reasoned(0, caption=caption, reason="", text="🎯 not: a reason"))
     assert store.match_reason(third) == ""
+
+
+def test_delete_post_sends_at_most_100_ids_per_call_and_does_not_pace(
+    poster: Poster, tg: FakeTelegram, store: PostStore, clock: FakeClock
+):
+    from tgpost import SentMessage
+    store.add_messages(KEY, [SentMessage(CHAT, 1000 + i, "extra", i, None, "x") for i in range(150)])
+    n = len(tg.sent)
+    before = clock()
+    poster.delete_post(KEY, STALE)
+    calls = tg.sent[n:]
+    assert [len(r.json["message_ids"]) for r in calls] == [100, 50]  # type: ignore[index]
+    assert clock() == before and store.messages(KEY) == []

@@ -8,7 +8,7 @@ import sqlite3
 import httpx
 
 from tgpost import DISMISSED_TEXT, HeartedCopies, Post, PostKey, Poster, PostStore, forget_watch, rename_watch
-from tgpost.testing import TOKEN, FakeClock, FakeTelegram
+from tgpost.testing import TOKEN, FakeClock, FakeTelegram, deleted_messages
 
 from .conftest import SOURCE
 
@@ -23,8 +23,7 @@ def post(n: int = 2) -> Post:
 
 
 def deleted(tg: FakeTelegram) -> set[tuple[str, int]]:
-    return {(str(r.chat_id), int(r.json["message_id"])) for r in tg.sent  # type: ignore[index]
-            if r.method == "deleteMessage"}
+    return {(str(c), m) for c, m in deleted_messages(tg.sent)}
 
 
 def poo_count(tg: FakeTelegram, chat: int, message_id: int, hearts: int = 0, poos: int = 1) -> None:
@@ -169,7 +168,7 @@ def test_an_undeletable_message_shows_the_dismissed_text(
     poster.poll_reactions()
     tg.tg_script = lambda r, n: httpx.Response(400, json={
         "ok": False, "description": "Bad Request: message can't be deleted for everyone"
-    }) if r.method == "deleteMessage" else None
+    }) if r.method in ("deleteMessage", "deleteMessages") else None
     poster.end_dismissed(SOURCE)
     edits = [r for r in tg.sent if r.method.startswith("editMessage")]
     assert edits and all(DISMISSED_TEXT in str(r.json) for r in edits)
@@ -183,7 +182,7 @@ def test_a_failed_delete_stays_pending_for_the_next_call(
     tg.heart(CHAT, store.messages(A)[0].message_id, emoji="💩", user=5)
     poster.poll_reactions()
     tg.tg_script = lambda r, n: httpx.Response(500, json={
-        "ok": False, "description": "Internal"}) if r.method == "deleteMessage" else None
+        "ok": False, "description": "Internal"}) if r.method in ("deleteMessage", "deleteMessages") else None
     poster.end_dismissed(SOURCE)
     assert store.pending_dismissals(SOURCE) == [A]
     tg.tg_script = lambda r, n: None

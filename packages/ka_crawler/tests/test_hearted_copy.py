@@ -12,7 +12,7 @@ from ka_crawler.cycle import RuntimeState
 from ka_crawler.posting import SOURCE
 from ka_crawler.store import Store
 from tgpost import COPY_MARKER, copy_key
-from tgpost.testing import FakeClock
+from tgpost.testing import FakeClock, deleted_messages
 
 from .test_cycle import cycle, json_of  # noqa: F401
 from .test_hearted_by_item import AD, Pair
@@ -154,7 +154,7 @@ def test_an_item_that_stops_matching_keeps_its_copy(cs: CopyScene):
     assert cs.copy_rows()
     assert any(r.method.startswith("edit") and to(r, HEARTED)
                for r in cs.since(n))
-    deletes = [r for r in cs.since(n) if r.method == "deleteMessage"
+    deletes = [r for r in cs.since(n) if r.method in ("deleteMessage", "deleteMessages")
                and to(r, HEARTED)]
     assert deletes == []
 
@@ -225,8 +225,7 @@ def test_a_crash_mid_copy_leads_to_neither_duplicate_nor_loss(store: Store, cloc
 
 # ---- stopping and the end of a copy --------------------------------------------------------
 def copy_deletes(s: CopyScene, n: int = 0) -> list[int]:
-    return sorted(data(r)["message_id"] for r in s.since(n)
-                  if r.method == "deleteMessage" and to(r, HEARTED))
+    return sorted(m for c, m in deleted_messages(s.since(n)) if str(c) == str(HEARTED))
 
 
 def test_a_poo_on_any_message_of_the_copy_stops_following_and_deletes_it(cs: CopyScene):
@@ -282,7 +281,7 @@ def test_a_copy_that_cannot_be_deleted_is_marked_and_no_longer_touched(cs: CopyS
     rows = cs.copy_rows()
     cs.w.tg_script = lambda r, n: (
         httpx.Response(400, json={"ok": False, "description": "Bad Request: message can't be deleted"})
-        if r.method == "deleteMessage" and to(r, HEARTED) else None)
+        if r.method in ("deleteMessage", "deleteMessages") and to(r, HEARTED) else None)
     n = len(cs.w.sent)
     cs.heart(on=False)
     cs.cycle()

@@ -61,6 +61,7 @@ def press_button(tg: FakeTelegram, shown: TgRequest, label: str, query: str = "p
 
 @pytest.mark.parametrize(("source", "name", "label", "key", "before"), [
     ("kleinanzeigen", "Rennrad", "Private only", "private_only", True),
+    ("kleinanzeigen", "bare", "Price required", "price_required", False),
     ("kleinanzeigen", "bare", "Backfill", "backfill", False),
     ("mydealz", "tv", "Free only", "free_only", False),
     ("mydealz", "Kaffee", "Exclude local", "exclude_local", False),
@@ -137,12 +138,13 @@ def test_the_shipping_button_cycles_any_shippable_pickup_only_any(tg: FakeTelegr
     assert not by_method(tg, "sendMessage")  # edited in place
 
 
-def test_shipping_sits_beside_private_only_in_the_filters_row(tg: FakeTelegram, db: Path):
+def test_the_filter_toggles_share_a_row_and_shipping_and_ad_type_the_next(tg: FakeTelegram, db: Path):
     with running(tg, db):
         shown = open_card(tg, "kleinanzeigen", "bare")
     assert shown.json is not None
     rows = [[b["text"] for b in row] for row in shown.json["reply_markup"]["inline_keyboard"]]
-    assert ["⬜ Private only", "Shipping: any"] in rows
+    assert ["⬜ Private only", "⬜ Price required"] in rows
+    assert ["Shipping: any", "Ad type: any"] in rows
 
 
 # ---- the Ad type cycle button -------------------------------------------------------------------

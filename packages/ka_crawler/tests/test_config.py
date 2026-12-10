@@ -25,6 +25,7 @@ searches:
     location: Leipzig
     radius_km: 10
     private_only: true
+    price_required: true
     backfill: true
     match:
       all: [unbenutzt]
@@ -46,6 +47,7 @@ def test_a_full_section_parses():
     first, second = cfg.searches
     assert first.chat_id == 123 and second.chat_id == 789
     assert first.private_only and first.backfill and not second.backfill
+    assert first.price_required and not second.price_required
     assert first.match.all == ("unbenutzt",) and first.match.any == ("OVP", "originalverpackt")
     assert first.match.regex is not None and first.match.regex.search("54 CM")
     assert first.match.price is not None and first.match.price.max == 300

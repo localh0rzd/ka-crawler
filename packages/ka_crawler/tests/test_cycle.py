@@ -367,6 +367,18 @@ def test_private_only_excludes_commercial_seller():
     assert matched(name="private_vb", private_only=True)
 
 
+def test_price_required_drops_listings_without_an_amount():
+    assert not matched(name="private_vb", price="VB", price_required=True)
+    assert not matched(name="private_vb", price="", price_required=True)
+    assert matched(name="private_vb", price="150 € VB", price_required=True)
+    assert matched(name="private_vb", price="VB", price_required=False)
+
+
+def test_price_required_counts_a_giveaway_as_a_price():
+    assert matched(name="zu_verschenken", price_required=True)
+    assert matched(name="zu_verschenken", price="zu verschenken", price_required=True)
+
+
 def test_shippable_drops_pickup_only_listings_but_keeps_blank_ones():
     assert matched(name="commercial", shipping="shippable")  # Versand möglich
     assert matched(name="top", shipping="shippable")  # blank marker

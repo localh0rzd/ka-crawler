@@ -62,6 +62,7 @@ searches:
     radius_km: 10                # must be one of 5/10/20/30/50/100/150/200
     chat_id: 123456789           # optional, defaults to the default chat
     private_only: false          # optional, skip commercial sellers
+    price_required: false        # optional, skip listings whose price has no amount ("VB" alone, none; "Zu verschenken" counts as priced)
     shipping: any                # optional: any (default) | shippable | pickup_only
     ad_type: any                 # optional: any (default) | offer (Angebote) | seek (Gesuche)
     backfill: false              # optional, notify about existing matches on first run
@@ -95,7 +96,7 @@ searches:
   whitelist an id missing from the tree passes. Per search, startup logs the include and exclude
   lists and one line naming the mode (whitelist, or blacklist with or without included exceptions).
 - TOP (sponsored) and commercial listings are kept by default and run through the normal
-  filter; dedup handles repeated TOP ads. `private_only` excludes commercial sellers. `shipping` reads the listing page's
+  filter; dedup handles repeated TOP ads. `private_only` excludes commercial sellers. `price_required` excludes listings whose price has no amount ("VB" alone, empty) but keeps "Zu verschenken"; it is judged on the listing page (where the price is read), and being a filter it never reseeds. `shipping` reads the listing page's
   `.boxedarticle--details--shipping` span ("Versand möglich", "Nur Abholung", blank or absent;
   the "Versand möglich" tags of recommended ads are ignored): `shippable` drops listings that say
   "Nur Abholung", `pickup_only` keeps only those; blank or absent counts as no marker.

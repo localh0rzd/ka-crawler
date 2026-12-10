@@ -58,6 +58,7 @@ class Search:
     location_id: int | None = None
     location_label: str | None = None
     private_only: bool = False
+    price_required: bool = False  # drop listings whose price has no amount ("VB" alone, none)
     shipping: Literal["any", "shippable", "pickup_only"] = "any"
     ad_type: Literal["any", "offer", "seek"] = "any"  # Angebote / Gesuche; filtered by the site
     backfill: bool = False
@@ -206,7 +207,7 @@ def parse_kleinanzeigen(
         check_keys(
             where, s,
             {"name", "term", "location", "location_id", "radius_km", "chat_id",
-             "private_only", "shipping", "ad_type", "backfill", "match", "categories"},
+             "private_only", "price_required", "shipping", "ad_type", "backfill", "match", "categories"},
         )
         term = s.get("term")
         if not isinstance(term, str) or not term.strip():
@@ -249,6 +250,7 @@ def parse_kleinanzeigen(
                 location=location,
                 location_id=location_id,
                 private_only=flag(f"{where}.private_only", s.get("private_only", False)),
+                price_required=flag(f"{where}.price_required", s.get("price_required", False)),
                 shipping=_shipping(f"{where}.shipping", s.get("shipping", "any")),
                 ad_type=_ad_type(f"{where}.ad_type", s.get("ad_type", "any")),
                 backfill=flag(f"{where}.backfill", s.get("backfill", False)),

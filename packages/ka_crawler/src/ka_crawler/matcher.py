@@ -18,6 +18,9 @@ def match_hits(search: Search, listing: Listing) -> tuple[str, ...]:
 def matches(search: Search, listing: Listing, *, check_category: bool = True) -> bool:
     if search.private_only and listing.seller_type == "commercial":
         return False
+    if (search.price_required and listing.price_amount is None
+            and "zu verschenken" not in listing.price_text.lower()):
+        return False  # no amount (VB alone, none); given away free counts as a price
     if search.shipping == "shippable" and listing.shipping == "pickup_only":
         return False
     if search.shipping == "pickup_only" and listing.shipping != "pickup_only":

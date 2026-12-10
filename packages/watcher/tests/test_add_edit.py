@@ -279,7 +279,8 @@ def test_every_fetch_field_reseeds(tg: FakeTelegram, db: Path, change: str):
 
 
 @pytest.mark.parametrize("change", [
-    "term: rennrad\nprivate_only: true\n", "term: rennrad\nmatch:\n  any: [carbon]\n",
+    "term: rennrad\nprivate_only: true\n", "term: rennrad\nprice_required: true\n",
+    "term: rennrad\nmatch:\n  any: [carbon]\n",
     "term: rennrad\nbackfill: true\n", "term: rennrad\nchat_id: 5\n",
     "term: rennrad\nshipping: pickup_only\n",
 ])

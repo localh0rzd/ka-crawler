@@ -120,13 +120,13 @@ title, `none: title` rejects only a term in the title.
 | Screen | Buttons |
 | ------ | ------- |
 | Home | Watches, Add Watch, Chats, Settings |
-| Watch card | Pause / Resume / ▶ Start, Post current matches, Name, Chat, toggles (Private only, Backfill, Free only, Exclude local), Shipping and Ad type (each cycles), Types, Match ▸ (All / Any / None, Regex, Price min / max, and for each matcher where it looks: All in / Any in / None in / Regex in, each cycles), Location and Radius, Categories ▸ (Browse, Add by id), Groups ▸ and Merchants ▸, Min temperature, More ▸ (Edit as YAML, Remove) |
+| Watch card | Pause / Resume / ▶ Start, Post current matches, Name, Chat, toggles (Private only, Price required, Backfill, Free only, Exclude local), Shipping and Ad type (each cycles), Types, Match ▸ (All / Any / None, Regex, Price min / max, and for each matcher where it looks: All in / Any in / None in / Regex in, each cycles), Location and Radius, Categories ▸ (Browse, Add by id), Groups ▸ and Merchants ▸, Min temperature, More ▸ (Edit as YAML, Remove) |
 | Settings | per-Source intervals and limits, Hearted chat |
 | Chats | Set default, Forget (one message per chat below Home; the next list, Menu message or screen replaces them) |
 
 YAML keys of a Watch (`match` as above; all but `name` and `term` optional):
 
-- kleinanzeigen: `name`, `term`, `location`, `location_id`, `radius_km`, `chat_id`, `private_only`, `shipping`, `ad_type` (`any` default, `offer` = Angebote, `seek` = Gesuche), `backfill`, `match`, `categories: {include, exclude}`
+- kleinanzeigen: `name`, `term`, `location`, `location_id`, `radius_km`, `chat_id`, `private_only`, `price_required`, `shipping`, `ad_type` (`any` default, `offer` = Angebote, `seek` = Gesuche), `backfill`, `match`, `categories: {include, exclude}`
 - mydealz: `name`, `chat_id`, `match`, `backfill`, `min_temperature`, `groups`, `merchants` (each `{include, exclude}`), `types`, `free_only`, `exclude_local`
 - `/settings`: kleinanzeigen `interval`, `hearted_interval`, `max_pages`, `seed_pages`, `backoff_max`; mydealz `interval`, `recheck_interval`, `expired_watch_days`
 

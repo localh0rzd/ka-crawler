@@ -386,7 +386,7 @@ def test_unpaced_messages_edits_and_documents_neither_wait_nor_delay_posts(
 def test_hearted_belongs_to_the_item_not_the_post(poster: Poster, tg: FakeTelegram, store: PostStore, hearted_log: list):
     other = PostKey(SOURCE, "v", "1")  # the same item, posted by a second Watch
     poster.send_post(CHAT, KEY, post(1, text=""))
-    poster.send_post(CHAT, other, post(1, text=""))
+    poster.send_post(222, other, post(1, text=""))  # another chat: once per chat
     first, second = store.messages(KEY)[0], store.messages(other)[0]
     assert store.posts_of_item(SOURCE, "1") == [other, KEY]  # by Watch name
     assert store.posts_of_item(SOURCE, "2") == [] and not store.is_item_hearted(SOURCE, "1")

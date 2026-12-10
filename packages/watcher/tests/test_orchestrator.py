@@ -174,9 +174,10 @@ def test_the_trash_button_of_the_admin_deletes_the_post_and_its_buttons_at_once(
                                for r in tg.sent))
         buttons = next(r for r in tg.sent if r.method == "sendMessage"
                        and "reply_markup" in (r.json or {}))
-        assert buttons.chat_id == CHAT and buttons.json["disable_notification"] is True  # type: ignore[index]
+        assert buttons.chat_id == CHAT and "disable_notification" not in (buttons.json or {})
         tg.press(CHAT, "post:del", user=ADMIN, message_id=buttons.result_id or 0)
-        wait_until(lambda: {m for _, m in deleted_messages(tg.sent)} == {501, buttons.result_id})
+        sent_ids = {r.result_id for r in tg.sent if r.method == "sendMessage"}
+        wait_until(lambda: {m for _, m in deleted_messages(tg.sent)} == sent_ids)
         assert a.polls == 1  # deleted without running the cycle early
         assert _answers(tg) == [{"callback_query_id": "q1", "text": "Gelöscht"}]
 

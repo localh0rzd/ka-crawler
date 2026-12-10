@@ -314,9 +314,13 @@ Change notices show prices unformatted.
   rights-check change: the Hearted checks already report a missing delete right or 💩; a Watch
   chat without 💩 allowed simply cannot be reacted to.
   **Buttons (the main way; reactions stay the fallback).** Channel reaction updates arrive
-  minutes late, callback queries at once. Right after each Watch's Post in its target chat (not
-  after a Hearted copy; old Posts get none) the Poster sends one silent message (`⬆ Angebot oben löschen oder merken`,
-  `disable_notification`) with an inline keyboard `🗑 Löschen` (`post:del`) and `❤ Merken`
+  minutes late, callback queries at once. Right before each Watch's Post in its target chat (not
+  before a Hearted copy; old Posts get none) the Poster sends one message showing the Post's title
+  (the caption's first line, padded with U+2800 blanks to 32 characters so the keyboard is not
+  cut narrow; `Angebot` without a title). It is the one message of the Post that notifies: the
+  Post's own messages after it go with `disable_notification`, so the notification names the
+  offer (without an Admin chat there is no button message and the Post notifies as before). It
+  carries an inline keyboard `🗑 Löschen` (`post:del`) and `❤ Merken`
   (`post:heart`; `❤ Gemerkt` while the item is Hearted). It is a Message map row of role
   `buttons`, so every deletion of the Post (dismissal, filter mismatch, `mark_gone`) deletes it,
   a reaction on it counts for the Post, and `update_post` / `reply_to_post` (which only walk
@@ -324,9 +328,8 @@ Change notices show prices unformatted.
   only through its content rows (`PostStore.is_posted`, used by the Kleinanzeigen cycle and
   `_followed_by`): a leftover button row never keeps a Post from being sent again, and when the
   last content row is dropped (`_forget`: a message found gone on an edit, or deleted) the
-  button message is deleted with it. It is sent in `send_post` only by a call that sent something,
-  at the end, or in comments mode right after the channel post (the description comments in the
-  discussion group follow). A send failure is logged, not raised. Comments mode: Telegram
+  button message is deleted with it. It is sent in `send_post` first, only while nothing of the
+  Post was sent (a resumed send finds its row and sends no second one). A send failure is logged, not raised. Comments mode: Telegram
   forwards the button message into the discussion group; `_record_update` deletes that forward
   when it sees it (the origin is a `buttons` row; no `forwards` row is kept; a failure is
   logged) while the forward of the main post is recorded as before; the bot needs the delete

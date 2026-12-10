@@ -12,7 +12,7 @@ _Avoid_: listing, item, offer
 A Thread of type Deal: a product at a price from a merchant. Only use "deal" for this type, not for Threads in general.
 
 **Watch**:
-A named set of filter rules (text match, price, temperature, groups, merchants, types) plus a target chat. A Thread matching several Watches gets one Post per Watch.
+A named set of filter rules (text match, price, temperature, groups, merchants, types) plus a target chat. A Thread matching several Watches gets one Post per Watch, but only one per chat: Watches that share a chat show it once.
 _Avoid_: search (that is the Kleinanzeigen term), alert, filter
 
 **Temperature**:

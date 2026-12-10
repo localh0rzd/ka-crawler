@@ -5,14 +5,14 @@ Shared by both watchers: everything about Telegram, nothing about where the item
 ## Language
 
 **Post**:
-What a watcher wants shown in a chat for one item: photos, caption, body text and link, and the Match reason line after the link. One Post exists per (source, watch name, item id).
+What a watcher wants shown in a chat for one item: photos, caption, body text and link, and the Match reason line after the link. One Post exists per (source, watch name, item id), but an item is shown once per chat: when another Watch's Post already shows it in the same chat, `send_post` sends nothing (the Source still counts it as notified). Different chats each get it.
 _Avoid_: notification, message (a Post is usually several Telegram messages)
 
 **Message map**:
 The record of which Telegram messages make up a Post (photos, header, body chunks, extra photos, the Button message), so the Post can be edited or deleted later.
 
 **Button message**:
-The small silent message (`⬆ Angebot oben löschen oder merken`) right after a Post, with the inline buttons 🗑 Löschen and ❤ Merken / ❤ Gemerkt; a role of the Message map (`buttons`) of its own, so it goes with the Post when the Post is deleted and is never edited with it. Not sent for Hearted copies or old Posts. Only members of the Admin chat may press the buttons; 🗑 dismisses the Post, ❤ hearts it or, when the item is Hearted, takes its hearts off. In Comments mode its automatic forward in the discussion group is deleted.
+The small message right before a Post that shows the Post's title and is the one message of the Post that notifies (the Post follows silently), with the inline buttons 🗑 Löschen and ❤ Merken / ❤ Gemerkt; a role of the Message map (`buttons`) of its own, so it goes with the Post when the Post is deleted and is never edited with it. Not sent for Hearted copies or old Posts. Only members of the Admin chat may press the buttons; 🗑 dismisses the Post, ❤ hearts it or, when the item is Hearted, takes its hearts off. In Comments mode its automatic forward in the discussion group is deleted.
 _Avoid_: keyboard message
 
 **Hearted**:

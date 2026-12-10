@@ -13,6 +13,7 @@ from tgpost.testing import TOKEN, FakeClock, FakeTelegram, deleted_messages
 from .conftest import SOURCE
 
 CHAT, CHANNEL, GROUP, HEARTED = 111, -1001, -1002, -1003333333333
+OTHER_CHAT = 222  # another Watch's chat: an item is posted once per chat
 ITEM = "1"
 A = PostKey(SOURCE, "a", ITEM)
 B = PostKey(SOURCE, "b", ITEM)
@@ -135,7 +136,7 @@ def test_another_watchs_post_of_the_same_item_stays(
     poster: Poster, tg: FakeTelegram, store: PostStore
 ):
     poster.send_post(CHAT, A, post(1))
-    poster.send_post(CHAT, B, post(1))
+    poster.send_post(OTHER_CHAT, B, post(1))
     row = store.messages(A)[0]
     tg.heart(CHAT, row.message_id, emoji="💩", user=5)
     poster.poll_reactions()
@@ -148,7 +149,7 @@ def test_a_heart_on_another_watchs_post_keeps_the_item_hearted_and_its_copy(
     poster: Poster, tg: FakeTelegram, store: PostStore, hearted_log: list[tuple[object, bool]]
 ):
     poster.send_post(CHAT, A, post(1))
-    poster.send_post(CHAT, B, post(1))
+    poster.send_post(OTHER_CHAT, B, post(1))
     for key in (A, B):
         first = store.messages(key)[0]
         store.set_hearted(first.chat_id, first.message_id, True)

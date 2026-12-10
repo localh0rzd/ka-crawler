@@ -269,10 +269,22 @@ def test_store_records_hash_flags_and_timestamps(store: Store, clock: FakeClock)
     assert all(row)
 
 
-def test_same_listing_in_two_searches_notifies_each_once(store: Store, clock: FakeClock):
+def test_same_listing_in_two_searches_of_one_chat_is_posted_once(store: Store, clock: FakeClock):
     w = one_listing_world()
     seeded(store, "a", "b")
     cfg = make_config(make_search(name="a"), make_search(name="b"))
+    cycle(w, clock, store, cfg)
+    assert len(w.sent) == 1
+    cycle(w, clock, store, cfg)
+    assert len(w.sent) == 1  # not posted by search b later either
+
+
+def test_same_listing_in_two_searches_of_two_chats_is_posted_in_each(
+    store: Store, clock: FakeClock
+):
+    w = one_listing_world()
+    seeded(store, "a", "b")
+    cfg = make_config(make_search(name="a"), make_search(name="b", chat_id=-200))
     cycle(w, clock, store, cfg)
     assert len(w.sent) == 2
 

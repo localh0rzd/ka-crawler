@@ -22,8 +22,10 @@ from .post import (
     SendProgress,
     SentMessage,
     album_caption,
+    cut_utf16,
     header_text,
     marked_caption,
+    plain,
     split_text,
 )
 from .store import PostStore, is_copy_watch
@@ -51,10 +53,13 @@ HEART = "❤"
 STOP_REACTION = "💩"  # on a Hearted copy: stop following the item; on a Post: dismiss it
 DISMISSED_TEXT = "💩 Ausgeblendet"  # what a dismissed Post's message that cannot be deleted shows
 MAX_FILE_BYTES = 256 * 1024  # largest file `download_file` accepts by default
-# The button message after a Post: its text (must not be empty, and wide enough: Telegram sizes
-# the buttons to the message, and a lone emoji makes a narrow bubble that cuts the labels off),
-# callback data, labels.
-BUTTONS_TEXT = "⬆ Angebot oben löschen oder merken"
+# The button message before a Post shows the Post's title, so the one notification of the Post
+# names the offer. It must be wide enough: Telegram sizes the buttons to the message, and a short
+# text makes a narrow bubble that cuts the labels off, so a short title is padded with blanks
+# Telegram does not trim. Then its callback data and labels.
+BUTTONS_FALLBACK_TEXT = "Angebot"  # for a Post without a title
+BUTTONS_MIN_WIDTH = 32  # characters: wide enough for both labels side by side
+BUTTONS_PAD = "\u2800"  # Braille pattern blank: invisible, not trimmed
 BUTTON_DELETE = "post:del"
 BUTTON_HEART = "post:heart"
 BUTTON_LABEL_DELETE = "🗑 Löschen"
@@ -149,6 +154,7 @@ class Poster:
         self._labels: dict[tuple[int, int], bool] = {}  # button message -> the Hearted label shown
         self._last_send_end: float | None = None
         self._comments: dict[int | str, CommentTarget] = {}
+        self._chat_ids: dict[int | str, int] = {}  # configured chat id -> numeric id (discover)
         self._offset = 0  # getUpdates offset: every update below it is confirmed
 
     @property
@@ -206,7 +212,7 @@ class Poster:
         )
 
     def _send_chunk(
-        self, chat_id: int | str, chunk: str, reply_to: int | None = None
+        self, chat_id: int | str, chunk: str, reply_to: int | None = None, *, silent: bool = False
     ) -> httpx.Response:
         payload: dict[str, object] = {
             "chat_id": chat_id,
@@ -215,6 +221,8 @@ class Poster:
         }
         if reply_to is not None:
             payload["reply_parameters"] = {"message_id": reply_to}
+        if silent:
+            payload["disable_notification"] = True
         return self._call("sendMessage", payload=payload)
 
     # ---- channel posts with the body as comments -----------------------------------------
@@ -235,6 +243,8 @@ class Poster:
                     f"cannot look up Telegram chat {chat_id} ({exc}). Is the bot a member of it "
                     "(for a channel: an admin)? Check the configured chat ids."
                 ) from exc
+            if isinstance(channel_id, int) and not isinstance(channel_id, bool):
+                self._chat_ids[chat_id] = channel_id
             if kind != "channel":
                 continue
             if isinstance(linked, int) and not isinstance(linked, bool):
@@ -452,24 +462,30 @@ class Poster:
             {"text": BUTTON_LABEL_HEART[hearted], "callback_data": BUTTON_HEART},
         ]]}
 
-    def _send_buttons(self, chat_id: int | str, key: PostKey) -> None:
-        """The small silent message after a Post that carries its 🗑 / ❤ buttons, mapped as role
-        "buttons" (so every deletion of the Post deletes it too, a reaction on it counts for the
-        Post, and edits of the Post leave it alone). Not for a Hearted copy, nor without an
-        Admin chat (nobody may press), nor twice for one Post."""
+    def _has_buttons(self, key: PostKey) -> bool:
+        return any(r.role == "buttons" for r in self._store.messages(key))
+
+    def _send_buttons(self, chat_id: int | str, key: PostKey, post: Post) -> None:
+        """The message right before a Post that shows its title and carries its 🗑 / ❤ buttons,
+        mapped as role "buttons" (so every deletion of the Post deletes it too, a reaction on it
+        counts for the Post, and edits of the Post leave it alone). It is the one message of the
+        Post that notifies (the Post's own messages after it are silent), so the notification
+        names the offer. Not for a Hearted copy, nor without an Admin chat (nobody may press),
+        nor twice for one Post."""
         if (self._admin_chat is None or self._admin_chat() is None or is_copy_watch(key.watch)
-                or any(r.role == "buttons" for r in self._store.messages(key))):
+                or self._has_buttons(key)):
             return
         hearted = self._store.is_item_hearted(key.source, key.item_id)
+        text = buttons_text(post)
         try:
             resp = self._call("sendMessage", payload={
-                "chat_id": chat_id, "text": BUTTONS_TEXT, "disable_notification": True,
-                "reply_markup": self._keyboard(hearted),
+                "chat_id": chat_id, "text": text, "reply_markup": self._keyboard(hearted),
+                "link_preview_options": {"is_disabled": True},
             })
         except TelegramError as exc:  # the Post is complete without them: not worth a retry
             log.warning("could not send the buttons of the Post %s: %s", key, exc)
             return
-        sent = [SentMessage(c, m, "buttons", 0, None, BUTTONS_TEXT)
+        sent = [SentMessage(c, m, "buttons", 0, None, text)
                 for c, m in self._sent_messages(resp, chat_id)]
         self._store.add_messages(key, sent)
         for row in sent:
@@ -785,16 +801,25 @@ class Poster:
         """
         target = self._comment_target(chat_id)
         progress = self._store.progress(key)
+        fresh = not progress.album_sent and progress.chunks_sent == 0
+        if fresh and not self._store.messages(key):
+            shown = self._shown_elsewhere(chat_id, key)
+            if shown is not None:
+                log.info("not posting %s: the Post of Watch %r shows the item in chat %s already",
+                         key, shown.watch, chat_id)
+                return
+        if fresh and not self._store.is_posted(key):
+            # the button message goes first: its title is what the notification shows
+            self._send_buttons(chat_id, key, post)
+        silent = self._has_buttons(key)  # it notified: the Post itself comes quietly
 
         def confirmed(new: SendProgress) -> SendProgress:
             self._store.save_progress(key, new)
             on_progress(new)
             return replace(new, sent=())
 
-        sent_any = False  # this call sent a message: the Post is new, not an old one finishing
         with tempfile.TemporaryDirectory(prefix="tgpost-") as tmp:
             # Once anything was sent, the delivery mode (album vs text-only) is fixed.
-            fresh = not progress.album_sent and progress.chunks_sent == 0
             photos = self._download_photos(post, tmp) if fresh else []
             if photos:
                 caption = album_caption(post)
@@ -808,7 +833,8 @@ class Poster:
                 ]
                 resp = self._call(
                     "sendMediaGroup",
-                    data={"chat_id": str(chat_id), "media": json.dumps(media)},
+                    data={"chat_id": str(chat_id), "media": json.dumps(media),
+                          **({"disable_notification": "true"} if silent else {})},
                     files={name: (name, body, "image/jpeg") for name, body, _ in photos},
                 )
                 post_ids = self._message_ids(resp) if target is not None else ()
@@ -819,11 +845,10 @@ class Poster:
                 progress = confirmed(replace(
                     progress, album_sent=True, post_ids=post_ids, sent=sent
                 ))
-                sent_any = True
         if target is not None and fresh and not progress.album_sent:
             # comments mode without photos: the header alone is the channel post
             header = header_text(post)
-            resp = self._send_chunk(chat_id, header)
+            resp = self._send_chunk(chat_id, header, silent=silent)
             sent = tuple(
                 SentMessage(c, m, "header", 0, None, header)
                 for c, m in self._sent_messages(resp, chat_id)
@@ -832,9 +857,6 @@ class Poster:
                 progress, album_sent=True, post_ids=self._message_ids(resp),
                 sent=sent,
             ))
-            sent_any = True
-        if target is not None and fresh:  # comments mode: the buttons follow the channel post
-            self._send_buttons(chat_id, key)
         if progress.album_sent:
             text = post.text
         else:
@@ -849,7 +871,7 @@ class Poster:
             dest = target.discussion_id
         for i in pending:
             try:
-                resp = self._send_chunk(dest, chunks[i], reply_to)
+                resp = self._send_chunk(dest, chunks[i], reply_to, silent=silent)
             except TelegramError as exc:
                 if reply_to is not None and _is_access_error(exc):
                     raise DiscussionAccessError(
@@ -862,9 +884,19 @@ class Poster:
                 for c, m in self._sent_messages(resp, dest)
             )
             progress = confirmed(replace(progress, chunks_sent=i + 1, sent=sent))
-            sent_any = True
-        if target is None and sent_any:
-            self._send_buttons(chat_id, key)
+
+    def _shown_elsewhere(self, chat_id: int | str, key: PostKey) -> PostKey | None:
+        """The Post of another Watch that already shows the same item in the same chat (one
+        offer that matches several Watches is posted there once), or None. Not for a Hearted
+        copy; a chat whose numeric id is not known (not discovered) never matches."""
+        if is_copy_watch(key.watch):
+            return None
+        chat = chat_id if isinstance(chat_id, int) else self._chat_ids.get(chat_id)
+        if chat is None:
+            return None
+        return next((other for other in self._store.posts_of_item(key.source, key.item_id)
+                     if other.watch != key.watch and self._store.is_posted(other)
+                     and self._store.chat_of(other) == chat), None)
 
     # ---- keeping posts up to date --------------------------------------------------------
     def _edit(self, row: SentMessage, method: str, **kw: Any) -> bool:
@@ -1307,6 +1339,17 @@ class Poster:
 
 
 _ENTITY_KEYS = {"text": "entities", "caption": "caption_entities"}
+
+
+def buttons_text(post: Post) -> str:
+    """The text of a Post's button message: the Post's title (the first line of its caption),
+    padded to `BUTTONS_MIN_WIDTH` so the buttons below it keep their labels."""
+    title = post.caption.split("\n", 1)[0].strip()
+    if not plain(title).strip():
+        title = BUTTONS_FALLBACK_TEXT
+    title = cut_utf16(title, MESSAGE_LIMIT)
+    short = BUTTONS_MIN_WIDTH - len(plain(title))
+    return title + " " + BUTTONS_PAD * short if short > 0 else title
 
 
 def _with_formatting(payload: dict[str, object]) -> dict[str, object]:

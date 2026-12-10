@@ -1,4 +1,4 @@
-"""The button message after each Post (🗑 Löschen / ❤ Merken): sending, the discussion forward,
+"""The button message before each Post (🗑 Löschen / ❤ Merken): sending, the discussion forward,
 who may press, what the buttons do and how the label follows the Hearted state."""
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from tgpost.testing import TOKEN, FakeClock, FakeTelegram, TgRequest, deleted_me
 from .conftest import SOURCE
 
 CHAT, CHANNEL, GROUP = 111, -1001, -1002
+OTHER_CHAT = 222  # another Watch's chat: an item is posted once per chat
 ADMIN_USER = 99  # a private Admin chat: its id is the user's id
 A = PostKey(SOURCE, "a", "1")
 B = PostKey(SOURCE, "b", "1")
@@ -60,30 +61,74 @@ def env(tg: FakeTelegram, clock: FakeClock, store: PostStore) -> Env:
     return Env(tg, clock, store)
 
 
-def test_the_button_message_follows_the_post_silently_with_two_buttons(env: Env):
-    env.poster.send_post(CHAT, A, post(2))
+def test_the_button_message_shows_the_title_before_the_post_and_alone_notifies(env: Env):
+    env.poster.send_post(CHAT, A, Post(("https://img.example/p0", "https://img.example/p1"),
+                                       "Rennrad Canyon Ultimate CF SLX 8 Di2 2023\n1.200 €", "body",
+                                       "https://x/1"))
     sends = [r for r in env.tg.sent if r.method in ("sendMediaGroup", "sendMessage")]
-    assert [r.method for r in sends] == ["sendMediaGroup", "sendMessage", "sendMessage"]
-    last = sends[-1]
-    assert last.chat_id == CHAT and last.text
-    # wider than both labels: a lone emoji makes a narrow bubble that cuts the labels off
-    assert len(last.text) > len("🗑 Löschen") + len("❤ Gemerkt")
-    assert last.json["disable_notification"] is True  # type: ignore[index]
-    assert last.json["reply_markup"] == {"inline_keyboard": [[  # type: ignore[index]
+    assert [r.method for r in sends] == ["sendMessage", "sendMediaGroup", "sendMessage"]
+    first = sends[0]
+    assert first.chat_id == CHAT and first.text == "Rennrad Canyon Ultimate CF SLX 8 Di2 2023"
+    assert "disable_notification" not in (first.json or {})  # the notification names the offer
+    assert first.json["reply_markup"] == {"inline_keyboard": [[  # type: ignore[index]
         {"text": "🗑 Löschen", "callback_data": "post:del"},
         {"text": "❤ Merken", "callback_data": "post:heart"}]]}
     row = env.button()
-    assert (row.chat_id, row.message_id, row.pos) == (CHAT, last.result_id, 0)
-    assert row.text == last.text
-    assert "disable_notification" not in (sends[1].json or {})  # the Post itself notifies
+    assert (row.chat_id, row.message_id, row.pos) == (CHAT, first.result_id, 0)
+    assert row.text == first.text
+    assert sends[1].fields["disable_notification"] == "true"  # the Post itself is silent
+    assert sends[2].json["disable_notification"] is True  # type: ignore[index]
 
 
-def test_a_text_post_gets_its_buttons_after_the_last_chunk(env: Env):
+def test_a_short_title_is_padded_so_the_labels_fit(env: Env):
+    env.poster.send_post(CHAT, A, post())
+    text = env.button().text or ""
+    assert text.startswith("Title ") and text.strip() != "Title"
+    # wider than both labels: a short text makes a narrow bubble that cuts the labels off
+    assert len(text) >= 32 and set(text[len("Title "):]) == {"\u2800"}
+
+
+def test_a_post_without_a_title_has_a_fallback_text(env: Env):
+    env.poster.send_post(CHAT, A, Post((), "", "body", "https://x/1"))
+    assert (env.button().text or "").startswith("Angebot ")
+
+
+def test_without_buttons_the_post_notifies(env: Env):
+    env.admin = None
+    env.poster.send_post(CHAT, A, post())
+    assert all("disable_notification" not in r.fields and "disable_notification" not in (r.json or {})
+               for r in env.tg.sent if r.method in ("sendMediaGroup", "sendMessage"))
+
+
+def test_a_text_post_gets_its_buttons_before_the_first_chunk(env: Env):
     env.poster.send_post(CHAT, A, Post((), "Title", "x" * 5000, "https://x/1"))
     texts = [r for r in env.tg.sent if r.method == "sendMessage"]
     assert len(texts) >= 3
-    assert texts[-1].json["reply_markup"]  # type: ignore[index]
-    assert all("reply_markup" not in (r.json or {}) for r in texts[:-1])
+    assert texts[0].json["reply_markup"]  # type: ignore[index]
+    assert all("reply_markup" not in (r.json or {}) for r in texts[1:])
+    assert all((r.json or {})["disable_notification"] is True for r in texts[1:])
+
+
+def test_a_resumed_post_gets_no_second_button_message(env: Env):
+    import httpx
+    env.tg.tg_script = lambda r, n: (httpx.Response(500, json={"ok": False, "description": "x"})
+                                     if r.method == "sendMediaGroup" else None)
+    with pytest.raises(Exception):
+        env.poster.send_post(CHAT, A, post())
+    env.tg.tg_script = lambda r, n: None
+    env.poster.send_post(CHAT, A, post())
+    assert sum(1 for r in env.tg.sent if "reply_markup" in (r.json or {})) == 1
+    assert [r.role for r in env.store.messages(A)].count("buttons") == 1
+    assert env.store.is_posted(A)
+
+
+def test_another_watchs_post_of_the_item_in_the_same_chat_is_not_sent(env: Env):
+    env.poster.send_post(CHAT, A, post())
+    n = len(env.tg.sent)
+    env.poster.send_post(CHAT, B, post())
+    assert len(env.tg.sent) == n and env.store.messages(B) == []
+    env.poster.send_post(OTHER_CHAT, B, post())  # another chat: posted there
+    assert env.store.is_posted(B)
 
 
 def test_a_copy_gets_no_buttons(env: Env):
@@ -110,13 +155,13 @@ def test_the_button_label_starts_as_gemerkt_when_the_item_is_hearted_already(env
     album = next(r for r in env.store.messages(A) if r.role == "album")
     env.tg.heart(CHAT, album.message_id)
     env.poster.poll_reactions()
-    env.poster.send_post(CHAT, B, post())
+    env.poster.send_post(OTHER_CHAT, B, post())
     sent = [r for r in env.requests("sendMessage") if "reply_markup" in (r.json or {})][-1]
     assert sent.json["reply_markup"]["inline_keyboard"][0][1]["text"] == "❤ Gemerkt"  # type: ignore[index]
 
 
 # ---- comments mode ----------------------------------------------------------------------------
-def test_in_comments_mode_the_buttons_follow_the_channel_post_and_their_forward_is_deleted(
+def test_in_comments_mode_the_buttons_precede_the_channel_post_and_their_forward_is_deleted(
     env: Env,
 ):
     env.tg.add_channel(CHANNEL, GROUP)
@@ -128,7 +173,7 @@ def test_in_comments_mode_the_buttons_follow_the_channel_post_and_their_forward_
     button = next(r for r in rows if r.role == "buttons")
     assert button.chat_id == CHANNEL
     where = [r.chat_id for r in env.requests("sendMessage")]
-    assert where == [CHANNEL, GROUP]  # the buttons follow the channel post, then the comments
+    assert where == [CHANNEL, GROUP]  # the buttons come before the channel post, then the comments
     kb = next(r for r in env.requests("sendMessage") if "reply_markup" in (r.json or {}))
     assert kb.chat_id == CHANNEL
     desc = next(r for r in env.requests("sendMessage") if "reply_markup" not in (r.json or {}))
@@ -258,7 +303,7 @@ def test_a_heart_count_still_on_the_channel_post_does_not_heart_it_again_until_i
 
 def test_a_second_posts_label_follows_the_item(env: Env):
     env.poster.send_post(CHAT, A, post())
-    env.poster.send_post(CHAT, B, post())
+    env.poster.send_post(OTHER_CHAT, B, post())
     env.press("post:heart", key=A)
     edited = {r.json["message_id"] for r in env.requests("editMessageReplyMarkup") if r.json}
     assert edited == {env.button(A).message_id, env.button(B).message_id}

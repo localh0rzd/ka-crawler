@@ -160,8 +160,9 @@ React with **❤** to a Post (the bot must be admin of the chat to see reactions
 re-checked regularly: the Post is edited when the title, price, photos or description change,
 and a reply notifies you of price changes, reservations, expiry and removal.
 
-**Buttons.** Right after each Post (not after a Hearted copy) the bot sends a small silent
-message `⬆ Angebot oben löschen oder merken` with two buttons, so one tap does what a reaction does, at once (channel reactions
+**Buttons.** Right before each Post (not before a Hearted copy) the bot sends a small message
+with the offer's title and two buttons; it is the one message of the Post that notifies, so
+the notification names the offer (the Post itself follows silently). The buttons are there so one tap does what a reaction does, at once (channel reactions
 reach the bot minutes late): **🗑 Löschen** deletes the Post like a 💩 (the Watch never posts
 the item again), **❤ Merken** hearts the Post and then reads **❤ Gemerkt**; tapping again stops
 following (a ❤ reaction still on a channel post does not heart it again until you remove it).

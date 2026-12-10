@@ -131,7 +131,8 @@ def test_each_setting_is_set_by_a_reply_and_cleared_by_its_button(
         assert settings_of(db)[key] == value
         fresh = sent(tg)[1]
         assert fresh.text.startswith(f"{label} changed; mydealz settings saved; they apply at its next cycle.")
-        assert set(deleted(tg)) == {prompt_id(prompt), CARD_ID, answer}
+        # the prompt, the old card and the reply are deleted after the fresh card is sent
+        wait_until(lambda: set(deleted(tg)) == {prompt_id(prompt), CARD_ID, answer})
         wait_until(lambda: bool(src.applied))
         # [Clear] on a fresh prompt removes the key again
         tg.press(ADMIN, data_of(fresh, label), query_id="d", message_id=9000)

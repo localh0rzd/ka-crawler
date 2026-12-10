@@ -224,7 +224,7 @@ def test_real_source_a_heart_on_an_old_post_reaches_the_renamed_watch_without_re
     db = real_db
     ad = listing_id("no_photos")
     with Real(world, db) as r:
-        wait_until(lambda: r.seeded("rad"))
+        wait_until(lambda: r.polled("rad"))
         with KaStore(db) as s:  # a listing with a Post, as the Source would have left it
             s.save("rad", ad, teaser_hash="h", desc_hash="d", matched=True, notified=True)
         con = sqlite3.connect(db)
@@ -239,6 +239,9 @@ def test_real_source_a_heart_on_an_old_post_reaches_the_renamed_watch_without_re
                    == ["gravel"])
         world.heart(CHAT, 501)  # a heart on the Post of the old name
         wait_until(lambda: _hearted(db))  # the listener has recorded it
+        # the Source moves the schedule to the new name when it applies the rename, later than
+        # the Orchestrator stores it: setting it before would be overwritten by the moved one
+        wait_until(lambda: "rad" not in r.source._state.searches)  # noqa: SLF001
         r.source._state.for_search("gravel").next_due = 0.0  # the schedule moved with the name
         r.source._state.hearted.next_due = 0.0  # Hearted listings are re-checked on their own
         r.running.orchestrator.changed("kleinanzeigen")  # next cycle now

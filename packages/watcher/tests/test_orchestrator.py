@@ -170,8 +170,9 @@ def test_the_trash_button_of_the_admin_deletes_the_post_and_its_buttons_at_once(
     key = PostKey("a", "watch", "1")
     a = FakeSource("a", interval=3600, on_poll=post_once(CHAT, key))
     with Running([a], tg, db):
-        wait_until(lambda: any(r.method == "sendMessage" and "reply_markup" in (r.json or {})
-                               for r in tg.sent))
+        # the button message comes first: wait for the Post after it too, so both are out
+        wait_until(lambda: len([r for r in tg.sent
+                                if r.method == "sendMessage" and r.chat_id == CHAT]) == 2)
         buttons = next(r for r in tg.sent if r.method == "sendMessage"
                        and "reply_markup" in (r.json or {}))
         assert buttons.chat_id == CHAT and "disable_notification" not in (buttons.json or {})
@@ -179,6 +180,7 @@ def test_the_trash_button_of_the_admin_deletes_the_post_and_its_buttons_at_once(
         sent_ids = {r.result_id for r in tg.sent if r.method == "sendMessage"}
         wait_until(lambda: {m for _, m in deleted_messages(tg.sent)} == sent_ids)
         assert a.polls == 1  # deleted without running the cycle early
+        wait_until(lambda: bool(_answers(tg)))  # the press is answered after the deletes
         assert _answers(tg) == [{"callback_query_id": "q1", "text": "Gelöscht"}]
 
 

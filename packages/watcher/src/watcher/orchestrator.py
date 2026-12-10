@@ -165,11 +165,14 @@ class Orchestrator:
                     hub, make_inspector(self._token, self._http, self._sleep),
                     make_lookup(self._token, self._http, self._sleep)),
             )
-            listener_thread = threading.Thread(target=listener.run, name="admin-listener")
-            listener_thread.start()
+            # the Sources first: the listener's start-up steps can send them changes (the
+            # Hearted chat moved to its channel: copy the Hearted items), and a change for a
+            # Source with no thread yet would start a second one beside it
             with self._runners_lock:
                 for source in self._sources:
                     self._launch(source, prepared=True)
+            listener_thread = threading.Thread(target=listener.run, name="admin-listener")
+            listener_thread.start()
             self.ready.set()
             try:
                 self._stop.wait()

@@ -225,12 +225,15 @@ def test_watcher_discovers_channels_and_posts_comments(
     w.clock = clock
     seeded(store)
     run_watcher(channel_cfg(), db_path, w, clock, seconds=100)
-    posts = [r for r in w.sent if r.method != "setMyCommands"]
-    # the buttons (the one message that notifies), the channel post (silent), the forward of
-    # the buttons deleted from the discussion group, the description comment
-    assert [r.method for r in posts] == [
-        "sendMessage", "sendMediaGroup", "deleteMessage", "sendMessage"]
+    sent = [r for r in w.sent if r.method != "setMyCommands"]
+    # the forward of the buttons is deleted from the discussion group by the listener thread,
+    # whenever it reads it: once, but not at a fixed place among the Source's own messages
+    assert [r.method for r in sent].count("deleteMessage") == 1
+    posts = [r for r in sent if r.method != "deleteMessage"]
+    # the buttons (the one message that notifies), the channel post (silent), the description
+    # comment
+    assert [r.method for r in posts] == ["sendMessage", "sendMediaGroup", "sendMessage"]
     assert posts[0].json is not None and "disable_notification" not in posts[0].json
     assert posts[0].json["reply_markup"]
     assert posts[1].fields["disable_notification"] == "true"
-    assert posts[3].chat_id == GROUP
+    assert posts[2].chat_id == GROUP

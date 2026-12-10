@@ -91,6 +91,12 @@ class Real:
         wait_until(lambda: len(admin_texts(self.world)) > n)
         return admin_texts(self.world)[-1]
 
+    def polled(self, name: str) -> bool:
+        """The search's first cycle is over: seeded and recorded as polled. Until then the
+        cycle may still reset its schedule and failures, so a test that sets them waits for
+        this, not for `seeded`."""
+        return self.seeded(name) and self.source._state.for_search(name).next_due > 0  # noqa: SLF001
+
     def seeded(self, name: str) -> bool:
         try:  # a read-only probe: opening a Store here would run its migration beside the app's
             db = sqlite3.connect(f"file:{self.db}?mode=ro", uri=True, timeout=30.0)
@@ -129,7 +135,7 @@ def test_add_resolves_the_location_through_the_sources_client_and_seeds_silently
     world: Any, db: Path
 ):
     with Real(world, db) as r:
-        wait_until(lambda: r.seeded("rad"))
+        wait_until(lambda: r.polled("rad"))
         before = len(world.ka_requests)
         reply = r.say(f"/add kleinanzeigen\n{NEW}")
         assert "Leipzig → 4233 (Leipzig - Sachsen)" in reply and "Added 'bike'" in reply
@@ -173,7 +179,7 @@ def test_a_blocked_site_during_the_lookup_is_refused_with_a_clear_message(world:
 def test_a_block_found_by_a_check_puts_the_running_source_into_back_off(world: Any, db: Path):
     world.location_status = 429
     with Real(world, db) as r:
-        wait_until(lambda: r.seeded("rad"))
+        wait_until(lambda: r.polled("rad"))
         assert "blocked" in r.say(f"/add kleinanzeigen\n{NEW}")
         assert r.source._state.backing_off()  # noqa: SLF001
         assert r.source._state.for_search("rad").failures == 1  # noqa: SLF001
@@ -186,7 +192,7 @@ def test_a_block_found_by_a_check_puts_the_running_source_into_back_off(world: A
 def test_a_source_in_back_off_refuses_the_checks_without_asking_the_site(world: Any, db: Path):
     before = stored(db)
     with Real(world, db) as r:
-        wait_until(lambda: r.seeded("rad"))
+        wait_until(lambda: r.polled("rad"))
         r.source._state.for_search("rad").failures = 1  # noqa: SLF001 - as after a block
         n = len(world.ka_requests)
         reply = r.say(f"/add kleinanzeigen\n{NEW}")
@@ -204,7 +210,7 @@ def test_a_location_id_needs_no_lookup(world: Any, db: Path):
 
 def test_a_fetch_change_reseeds_without_posting_and_keeps_a_hearted_post(world: Any, db: Path):
     with Real(world, db) as r:
-        wait_until(lambda: r.seeded("rad"))
+        wait_until(lambda: r.polled("rad"))
         ad = listing_id("no_photos")
         with Store(db) as s:  # as if its Post was hearted: the record is notified and watched
             s.save("rad", ad, teaser_hash="h", desc_hash="d", matched=True, notified=True)
@@ -216,7 +222,7 @@ def test_a_fetch_change_reseeds_without_posting_and_keeps_a_hearted_post(world: 
         wait_until(lambda: any(q.url.query and b"gravel" in q.url.query
                                or "gravel" in q.url.path for q in world.ka_requests))
         time.sleep(0.2)
-        wait_until(lambda: r.seeded("rad"))
+        wait_until(lambda: r.polled("rad"))
     assert posts(world) == []  # nothing posted for what was online
     with Store(db) as s:
         rec = s.get("rad", ad)
@@ -226,7 +232,7 @@ def test_a_fetch_change_reseeds_without_posting_and_keeps_a_hearted_post(world: 
 
 def test_a_filter_change_does_not_judge_the_seen_items_again(world: Any, db: Path):
     with Real(world, db) as r:
-        wait_until(lambda: r.seeded("rad"))
+        wait_until(lambda: r.polled("rad"))
         n = len(world.listing_requests())
         reply = r.say("/edit rad\nname: rad\nterm: rennrad\nlocation_id: 4233\nradius_km: 10\n"
                       "match:\n  any: [carbon]\n")
@@ -245,7 +251,7 @@ def test_the_button_posts_the_current_matches_once_through_the_normal_send_path(
     for name, text in ads:
         world.add_listing(name, ka_world.with_description(ka_world.listing_html(name), text))
     with Real(world, db) as r:
-        wait_until(lambda: r.seeded("rad"))
+        wait_until(lambda: r.polled("rad"))
         r.say("/edit rad\nname: rad\nterm: rennrad\nlocation_id: 4233\nradius_km: 10\n"
               "match:\n  all: [unbenutzt]\n")
         assert posts(world) == []
@@ -267,7 +273,7 @@ def test_the_button_shows_its_progress_in_one_status_message(world: Any, db: Pat
     for name in ("no_photos", "private_vb"):
         world.add_listing(name, ka_world.with_description(ka_world.listing_html(name), "unbenutzt"))
     with Real(world, db) as r:
-        wait_until(lambda: r.seeded("rad"))
+        wait_until(lambda: r.polled("rad"))
         r.say("/edit rad\nname: rad\nterm: rennrad\nlocation_id: 4233\nradius_km: 10\n"
               "match:\n  all: [unbenutzt]\n")
         world.press(ADMIN, encode_callback("postnow", "kleinanzeigen", watch_token("rad")))
@@ -307,7 +313,7 @@ def _ask_city(world: Any, city: str) -> None:
 
 def test_the_menu_offers_the_places_the_sources_client_found(world: Any, db: Path):
     with Real(world, db) as r:
-        wait_until(lambda: r.seeded("rad"))
+        wait_until(lambda: r.polled("rad"))
         _ask_city(world, "Leipzig")
     offered = [b["text"] for row in _menu_texts(world)[1].json["reply_markup"]["inline_keyboard"]
                for b in row]
@@ -321,7 +327,7 @@ def test_a_blocked_menu_lookup_puts_the_source_into_back_off_and_saves_nothing(w
     world.location_status = 429
     before = stored(db)
     with Real(world, db) as r:
-        wait_until(lambda: r.seeded("rad"))
+        wait_until(lambda: r.polled("rad"))
         _ask_city(world, "Leipzig")
         assert "blocked" in _menu_texts(world)[1].json["text"]
         assert r.source._state.backing_off()  # noqa: SLF001

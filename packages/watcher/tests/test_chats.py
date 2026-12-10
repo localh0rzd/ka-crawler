@@ -183,8 +183,12 @@ def test_a_chat_added_before_the_first_claim_is_stored_and_reported_after_it(
 
 # ---- the buttons --------------------------------------------------------------------------------
 def ready_report(tg: FakeTelegram) -> None:
+    """CH becomes ready and its report is out. Settled, so the update is handled before the
+    test changes the fake's rights: the first report may come from the start-up check of the
+    chats in use, while the update itself is still queued and would be checked later."""
     tg.my_chat_member(CH, "administrator", **FULL)
     wait_until(lambda: bool(texts(tg)))
+    settle(tg)
 
 
 def test_use_as_default_chat_stores_the_default_and_watches_follow_it(tg: FakeTelegram, db: Path):

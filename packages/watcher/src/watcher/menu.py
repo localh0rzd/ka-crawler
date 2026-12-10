@@ -125,6 +125,7 @@ VALUE = "vf"  # ask for a ValueField, args: source, token, field code
 VALUE_CLEAR = "vc"  # [Clear] on its prompt
 TOGGLE = "tg"  # flip an on/off field, args: source, token, field code
 CHOICE = "cy"  # move a choice field to its next option, args: source, token, field code
+MATCH_CHOICE = "cm"  # the same for a choice field of the Match screen (which stays shown)
 MULTI = "mf"  # a multi-select screen, args: source, token, field code
 MULTI_FLIP = "mt"  # flip one option of it, args: source, token, field code, option
 MULTI_DEFAULT = "md"  # [Default] on it: clear the key
@@ -638,6 +639,10 @@ def field_value(watch: Mapping[str, Any], field: CardField) -> str:
     return f"{value}{field.unit}"
 
 
+def _shown(watch: Mapping[str, Any], field: CardField) -> bool:
+    return not field.only_set or get_path(watch, field.path) is not None
+
+
 def card_text(ctx: AdminContext, view: WatchView) -> str:
     spec = SOURCES[view.source]
     paused = view.name in ctx.store.paused_names(view.source)
@@ -646,7 +651,8 @@ def card_text(ctx: AdminContext, view: WatchView) -> str:
             else _default_chat(ctx))
     lines = [f"{spec.title} Watch '{view.name}'" + (" ⏸ paused" if paused else ""),
              f"Chat: {chat}", ""]
-    lines += [f"{field.label}: {field_value(view.watch, field)}" for field in spec.card_fields]
+    lines += [f"{field.label}: {field_value(view.watch, field)}"
+              for field in spec.card_fields if _shown(view.watch, field)]
     return "\n".join(lines)
 
 
@@ -709,15 +715,30 @@ def _next_choice(watch: Mapping[str, Any], field: ChoiceField) -> str:
     return values[(values.index(_current_choice(watch, field)) + 1) % len(values)]
 
 
+def _chosen_choice(view: WatchView, field: ChoiceField) -> dict[str, Any]:
+    """The Watch with the field moved to its next option; the default is the absent key (and
+    its emptied blocks), like a toggle that is off."""
+    chosen = _next_choice(view.watch, field)
+    return with_value(view.watch, field.path, None if chosen == field.default else chosen)
+
+
+def _choice_label(field: ChoiceField, view: WatchView) -> str:
+    return f"{field.label} ({dict(field.options)[_next_choice(view.watch, field)]})"
+
+
 def _toggle_rows(view: WatchView, group: str) -> list[list[Button]]:
     buttons = [(f"{'✅' if _is_on(view.watch, field) else '⬜'} {field.label}",
                 watch_button(TOGGLE, view, field.code))
                for field in SOURCES[view.source].toggle_fields if field.group == group]
     if group == "filters":  # a choice button sits beside the toggles
-        buttons += [(f"{field.label}: {dict(field.options)[_current_choice(view.watch, field)]}",
-                     watch_button(CHOICE, view, field.code))
-                    for field in SOURCES[view.source].choice_fields if field.group == group]
+        buttons += _choice_buttons(view, group)
     return [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+
+
+def _choice_buttons(view: WatchView, group: str) -> list[Button]:
+    return [(f"{field.label}: {dict(field.options)[_current_choice(view.watch, field)]}",
+             watch_button(MATCH_CHOICE if group == "match" else CHOICE, view, field.code))
+            for field in SOURCES[view.source].choice_fields if field.group == group]
 
 
 def _chosen(watch: Mapping[str, Any], field: MultiField) -> set[str]:
@@ -1362,18 +1383,33 @@ def register(d: Dispatcher) -> Menu:
         ctx.screen = _screen_key(WATCHES, ["0"])
         _show(ctx, watches_screen(ctx, 0, note))
 
-    @menu.watch_screen(MATCH)
-    def _match(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+    def _match_screen(ctx: AdminContext, view: WatchView, note: str = "") -> Screen:
         spec = SOURCES[view.source]
         lines = [f"{field.label}: {field_value(view.watch, field)}"
-                 for field in spec.card_fields if field.group == "match"]
+                 for field in spec.card_fields if field.group == "match" and _shown(view.watch, field)]
         return Screen(
-            f"Match for {spec.title} Watch '{view.name}'\n\n" + "\n".join(lines),
+            (f"{note}\n\n" if note else "")
+            + f"Match for {spec.title} Watch '{view.name}'\n\n" + "\n".join(lines),
             [*menu.screen_rows(MATCH, ctx, view), footer(CARD, view.source, view.token)])
+
+    @menu.watch_screen(MATCH)
+    def _match(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        return _match_screen(ctx, view)
+
+    @menu.watch_screen(MATCH_CHOICE)
+    def _match_choice(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:
+        field = _choice_field(view.source, _arg(args, 0))
+        note = _save(ctx, view, _chosen_choice(view, field), _choice_label(field, view))
+        return _match_screen(ctx, _reread(ctx, view), note)
 
     @menu.screen_section(MATCH, order=10)
     def _match_values(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
         return _value_rows(view, "match")
+
+    @menu.screen_section(MATCH, order=20)
+    def _match_choices(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
+        buttons = _choice_buttons(view, "match")
+        return [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
 
     @menu.card_section(order=30)
     def _delivery(ctx: AdminContext, view: WatchView) -> list[list[Button]]:
@@ -1394,10 +1430,7 @@ def register(d: Dispatcher) -> Menu:
     @menu.watch_action(CHOICE)
     def _choice(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> str:
         field = _choice_field(view.source, _arg(args, 0))
-        chosen = _next_choice(view.watch, field)
-        # the default is the absent key, like a toggle that is off
-        new = with_value(view.watch, field.path, None if chosen == field.default else chosen)
-        return _save(ctx, view, new, f"{field.label} ({dict(field.options)[chosen]})")
+        return _save(ctx, view, _chosen_choice(view, field), _choice_label(field, view))
 
     @menu.watch_screen(MULTI)
     def _multi(ctx: AdminContext, view: WatchView, args: Sequence[str]) -> Screen:

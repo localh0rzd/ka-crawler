@@ -271,7 +271,7 @@ def make_search(**kw: Any) -> Search:
 
 
 def make_rule(**kw: Any) -> MatchRule:
-    from watchconfig import PriceRange
+    from watchconfig import MatchIn, PriceRange
 
     if isinstance(kw.get("regex"), str):
         kw["regex"] = re.compile(kw["regex"], re.IGNORECASE)
@@ -280,6 +280,9 @@ def make_rule(**kw: Any) -> MatchRule:
     for k in ("all", "any", "none"):
         if k in kw:
             kw[k] = tuple(kw[k])
+    for k in ("all_in", "any_in", "none_in", "regex_in"):
+        if k in kw:
+            kw[k] = MatchIn(kw[k])
     return MatchRule(**kw)
 
 

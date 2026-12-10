@@ -5,11 +5,13 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any
 
 __all__ = [
     "ConfigError",
     "IncludeExclude",
+    "MatchIn",
     "MatchRule",
     "PriceRange",
     "number",
@@ -43,57 +45,102 @@ class PriceRange:
         return (self.min is None or price >= self.min) and (self.max is None or price <= self.max)
 
 
+class MatchIn(StrEnum):
+    """Where a matcher of the Match rule looks: `title`, `description`, `both` (it must appear in
+    each) or `either` (in at least one; the default)."""
+
+    TITLE = "title"
+    DESCRIPTION = "description"
+    BOTH = "both"
+    EITHER = "either"
+
+
+def _found_in(scope: MatchIn, title: str, description: str,
+              found: Callable[[str], bool]) -> list[str]:
+    """The texts, title first, in which `found` holds and that count for `scope`; empty when it
+    does not appear per the scope (`both` needs it in each text)."""
+    texts = {MatchIn.TITLE: [title], MatchIn.DESCRIPTION: [description]}.get(
+        scope, [title, description])
+    present = [text for text in texts if found(text)]
+    return [] if scope is MatchIn.BOTH and len(present) < len(texts) else present
+
+
 @dataclass(frozen=True)
 class MatchRule:
-    """The text filter of a Watch: `all` terms must all appear, `any` needs at least one, `none`
-    must not appear (case-insensitive substrings), and `regex` (compiled case-insensitively)
-    must find something. `price` is a separate list-page rule, not part of `matches` (a missing
-    price is never excluded); a Source applies it where it knows the price."""
+    """The text filter of a Watch over a title and a description, searched separately and
+    case-insensitively: `all` terms must all appear, `any` needs at least one, `none` must not
+    appear (substrings), and `regex` (compiled case-insensitively) must find something. Where
+    each matcher looks is its `*_in` scope (`MatchIn`): a term or the regex "appears" in the
+    title, in the description, in both or in either. `price` is a separate list-page rule, not
+    part of `matches` (a missing price is never excluded); a Source applies it where it knows
+    the price."""
 
     all: tuple[str, ...] = ()
     any: tuple[str, ...] = ()
     none: tuple[str, ...] = ()
     regex: re.Pattern[str] | None = None
     price: PriceRange | None = None
+    all_in: MatchIn = MatchIn.EITHER
+    any_in: MatchIn = MatchIn.EITHER
+    none_in: MatchIn = MatchIn.EITHER
+    regex_in: MatchIn = MatchIn.EITHER
 
-    def matches(self, text: str) -> bool:
-        haystack = text.casefold()
-        if any(term.casefold() not in haystack for term in self.all):
-            return False
-        if self.any and not any(term.casefold() in haystack for term in self.any):
-            return False
-        if any(term.casefold() in haystack for term in self.none):
-            return False
-        return self.regex is None or self.regex.search(text) is not None
+    def _term_texts(self, term: str, scope: MatchIn, title: str, description: str) -> list[str]:
+        folded = term.casefold()
+        return _found_in(scope, title, description, lambda text: folded in text.casefold())
 
-    def hits(self, text: str, bold: Callable[[str], str] = lambda part: part) -> tuple[str, ...]:
-        """The Match reason of `text`: what it hit in this rule, ready to show. First the `all`
-        terms found, then the `any` terms found, then the distinct pieces of text the `regex`
-        found (as found, whitespace runs folded to one space, in „…“ quotes). A term found as a
-        whole word somewhere is shown as configured; one found only inside longer words is shown
-        as the first such word, as found, with the part it hit passed through `bold`. A regex
-        find that starts or ends inside a word is widened the same way. Each of the three has no
-        duplicates, compared case-insensitively. `none` is never part of it. Empty for a rule
-        without `all` / `any` / `regex`, or when nothing was hit; it does not say whether the
-        rule matches (see `matches`)."""
-        haystack = text.casefold()
-        found = [
-            *_distinct(_term_hit(text, t, bold) for t in self.all if t.casefold() in haystack),
-            *_distinct(_term_hit(text, t, bold) for t in self.any if t.casefold() in haystack),
-        ]
+    def _regex_texts(self, regex: re.Pattern[str], title: str, description: str) -> list[str]:
+        return _found_in(self.regex_in, title, description,
+                         lambda text: regex.search(text) is not None)
+
+    def matches(self, title: str, description: str) -> bool:
+        if any(not self._term_texts(t, self.all_in, title, description) for t in self.all):
+            return False
+        if self.any and not any(self._term_texts(t, self.any_in, title, description)
+                                for t in self.any):
+            return False
+        if any(self._term_texts(t, self.none_in, title, description) for t in self.none):
+            return False
+        return self.regex is None or bool(self._regex_texts(self.regex, title, description))
+
+    def hits(self, title: str, description: str,
+             bold: Callable[[str], str] = lambda part: part) -> tuple[str, ...]:
+        """The Match reason of the texts: what they hit in this rule, ready to show. First the
+        `all` terms found, then the `any` terms found, then the distinct pieces of text the
+        `regex` found (as found, whitespace runs folded to one space, in „…“ quotes), each only
+        where it appears per its scope (title before description). A term found as a whole word
+        somewhere is shown as configured; one found only inside longer words is shown as the
+        first such word, as found (in the first text that has it), with the part it hit passed
+        through `bold`. A regex find that starts or ends inside a word is widened the same way.
+        Each of the three has no duplicates, compared case-insensitively. `none` is never part
+        of it. Empty for a rule without `all` / `any` / `regex`, or when nothing was hit; it
+        does not say whether the rule matches (see `matches`)."""
+        def shown(terms: tuple[str, ...], scope: MatchIn) -> list[str]:
+            hit_in = ((term, self._term_texts(term, scope, title, description)) for term in terms)
+            return _distinct(_term_hit(texts, term, bold) for term, texts in hit_in if texts)
+
+        found = [*shown(self.all, self.all_in), *shown(self.any, self.any_in)]
         if self.regex is not None:
             finds = (_widened(text, m.start(), m.end(), bold)
+                     for text in self._regex_texts(self.regex, title, description)
                      for m in self.regex.finditer(text) if m.group(0).strip())
             found.extend(f"„{find}“" for find in _distinct(finds))
         return tuple(found)
 
     def describe(self) -> str:
-        """The rule's non-empty parts in one line, e.g. `any=sony,bose none=defekt` (for logs)."""
+        """The rule's non-empty parts in one line, e.g. `any=sony,bose none=defekt` (for logs);
+        scopes other than `either` follow as `in=all:title,regex:description`."""
         parts = [f"{label}={','.join(values)}"
                  for label, values in (("all", self.all), ("any", self.any), ("none", self.none))
                  if values]
         if self.regex is not None:
             parts.append(f"regex={self.regex.pattern}")
+        scopes = [f"{label}:{scope.value}"
+                  for label, scope in (("all", self.all_in), ("any", self.any_in),
+                                       ("none", self.none_in), ("regex", self.regex_in))
+                  if scope is not MatchIn.EITHER]
+        if scopes:
+            parts.append(f"in={','.join(scopes)}")
         return " ".join(parts)
 
 
@@ -124,13 +171,14 @@ def _widened(text: str, start: int, end: int, bold: Callable[[str], str]) -> str
     return text[left:start] + bold(hit) + text[end:right]
 
 
-def _term_hit(text: str, term: str, bold: Callable[[str], str]) -> str:
-    """The term as configured if the text has it as a whole word, else the first word it is
-    part of, with the term's part passed through `bold`."""
-    spots = [(m.start(), m.end()) for m in re.finditer(re.escape(term), text, re.IGNORECASE)]
-    if not spots or any(not _inside_word(text, start, end) for start, end in spots):
+def _term_hit(texts: list[str], term: str, bold: Callable[[str], str]) -> str:
+    """The term as configured if one of the texts has it as a whole word, else the first word
+    it is part of (in the first text that has it), with the term's part passed through `bold`."""
+    pattern = re.compile(re.escape(term), re.IGNORECASE)
+    found = [(text, m.start(), m.end()) for text in texts for m in pattern.finditer(text)]
+    if not found or any(not _inside_word(*spot) for spot in found):
         return term
-    return _widened(text, *spots[0], bold)
+    return _widened(*found[0], bold)
 
 
 def _distinct(values: Iterable[str]) -> list[str]:
@@ -195,12 +243,13 @@ def parse_chat_id(where: str, value: Any) -> int | str:
 
 
 def parse_match(where: str, raw: Any, *, minimum_price: float | None = None) -> MatchRule:
-    """Parse a `match:` block (`all` / `any` / `none` / `regex` / `price`); None gives the empty
-    rule. `minimum_price` is the lowest value `price.min` / `price.max` may take (default: any)."""
+    """Parse a `match:` block (`all` / `any` / `none` / `regex` / `in` / `price`); None gives the
+    empty rule. `in` maps a matcher to where it looks (see `MatchIn`; default `either`).
+    `minimum_price` is the lowest value `price.min` / `price.max` may take (default: any)."""
     if raw is None:
         return MatchRule()
     data = mapping(where, raw)
-    check_keys(where, data, {"all", "any", "none", "regex", "price"})
+    check_keys(where, data, {"all", "any", "none", "regex", "in", "price"})
     regex: re.Pattern[str] | None = None
     if data.get("regex") is not None:
         if not isinstance(data["regex"], str):
@@ -213,13 +262,33 @@ def parse_match(where: str, raw: Any, *, minimum_price: float | None = None) -> 
         parse_price_range(f"{where}.price", data["price"], minimum=minimum_price)
         if data.get("price") is not None else None
     )
+    scopes = _parse_scopes(f"{where}.in", data.get("in"))
     return MatchRule(
         price=price,
+        all_in=scopes["all"], any_in=scopes["any"], none_in=scopes["none"],
+        regex_in=scopes["regex"],
         all=terms(f"{where}.all", data.get("all", [])),
         any=terms(f"{where}.any", data.get("any", [])),
         none=terms(f"{where}.none", data.get("none", [])),
         regex=regex,
     )
+
+
+def _parse_scopes(where: str, raw: Any) -> dict[str, MatchIn]:
+    """The `in:` block of a match: each of `all` / `any` / `none` / `regex` optionally mapped to
+    a `MatchIn` value; unlisted matchers look `either`."""
+    scopes = dict.fromkeys(("all", "any", "none", "regex"), MatchIn.EITHER)
+    if raw is None:
+        return scopes
+    data = mapping(where, raw)
+    check_keys(where, data, set(scopes))
+    for key, value in data.items():
+        try:
+            scopes[key] = MatchIn(value)
+        except ValueError:
+            options = ", ".join(scope.value for scope in MatchIn)
+            raise ConfigError(f"{where}.{key}: expected one of {options}") from None
+    return scopes
 
 
 def number(where: str, value: Any, *, minimum: float | None = None) -> float:

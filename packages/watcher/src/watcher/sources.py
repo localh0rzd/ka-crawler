@@ -42,6 +42,7 @@ class CardField:
     default: str | None = None
     unit: str = ""  # appended to a set value, e.g. " km"
     group: Literal["match"] | None = None  # "match": a line of the Match screen too
+    only_set: bool = False  # shown only when set (a non-default choice), not as "—"
 
 
 @dataclass(frozen=True)
@@ -75,14 +76,15 @@ class ChoiceField:
     """A Watch field with one of a few `options` ((stored value, label) in cycling order), shown
     as a card button `<label>: <current option>` whose press moves to the next option (after the
     last, the first) and saves it. Unset means `default`, which must be an option's stored
-    value; choosing it again removes the key. `group` places it on the card, among the toggles."""
+    value; choosing it again removes the key. `group` places it: "filters" on the card, among the
+    toggles, or "match" on the Match screen."""
 
     code: str
     label: str
     path: tuple[str, ...]
     options: tuple[tuple[str, str], ...]
     default: str
-    group: Literal["filters"] = "filters"
+    group: Literal["filters", "match"] = "filters"
 
 
 @dataclass(frozen=True)
@@ -203,11 +205,22 @@ _MATCH_TERMS = (
     TermField("mn", "Match none", "None", ("match", "none"), "match"),
 )
 
+_SCOPES = (("either", "either"), ("title", "title"), ("description", "description"),
+           ("both", "both"))  # where a matcher looks (`watchconfig.MatchIn`), default first
+
+_MATCH_CHOICES = tuple(
+    ChoiceField(code, f"{label} in", ("match", "in", key), _SCOPES, "either", "match")
+    for code, label, key in (("ia", "All", "all"), ("iy", "Any", "any"),
+                             ("in", "None", "none"), ("ir", "Regex", "regex"))
+)
+
 _MATCH_FIELDS = (
     CardField("Match all", ("match", "all"), group="match"),
     CardField("Match any", ("match", "any"), group="match"),
     CardField("Match none", ("match", "none"), group="match"),
     CardField("Regex", ("match", "regex"), group="match"),
+    *(CardField(field.label, field.path, group="match", only_set=True)
+      for field in _MATCH_CHOICES),
     CardField("Price min", ("match", "price", "min"), unit=" €", group="match"),
     CardField("Price max", ("match", "price", "max"), unit=" €", group="match"),
 )
@@ -410,7 +423,8 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
                                     ("pickup_only", "pickup only")), "any"),
                       ChoiceField("at", "Ad type", ("ad_type",),
                                   (("any", "any"), ("offer", "offer"), ("seek", "seek")),
-                                  "any")),
+                                  "any"),
+                      *_MATCH_CHOICES),
         term_fields=_MATCH_TERMS, term_groups=(),
         parse=_parse_kleinanzeigen, build=_build_kleinanzeigen,
         forget=_forget_kleinanzeigen, followed=_followed_kleinanzeigen, rename=_rename_kleinanzeigen,
@@ -443,7 +457,7 @@ SOURCES: dict[str, SourceSpec] = {spec.name: spec for spec in (
         multi_fields=(MultiField("ty", "Types", ("types",),
                                  (("deal", "Deal"), ("voucher", "Voucher"),
                                   ("discussion", "Discussion")), ("deal", "voucher")),),
-        choice_fields=(),
+        choice_fields=_MATCH_CHOICES,
         term_fields=_MATCH_TERMS,
         term_groups=(
             TermGroup("gr", "Groups", (

@@ -181,3 +181,16 @@ def test_passes_list_rules_ignores_the_match_rule_but_not_the_other_rules(thread
 def test_an_expired_thread_is_never_a_match(thread: Thread):
     assert matches(watch(), thread)
     assert not matches(watch(), replace(thread, is_expired=True))
+
+
+def test_the_title_and_the_description_are_matched_per_the_scope_of_each_matcher(thread: Thread):
+    from watchconfig import MatchIn
+
+    title_word = thread.title.split()[0].lower()
+    in_title = watch(match=MatchRule(all=(title_word,), all_in=MatchIn.TITLE))
+    in_description = watch(match=MatchRule(all=(title_word,), all_in=MatchIn.DESCRIPTION))
+    assert matches(in_title, thread, "")
+    assert not matches(in_description, thread, "")
+    assert matches(in_description, thread, f"mit {title_word}")
+    scoped_none = watch(match=MatchRule(none=("defekt",), none_in=MatchIn.TITLE))
+    assert matches(scoped_none, thread, "defekt")  # only in the description: not rejected

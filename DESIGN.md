@@ -65,11 +65,12 @@ searches:
     shipping: any                # optional: any (default) | shippable | pickup_only
     ad_type: any                 # optional: any (default) | offer (Angebote) | seek (Gesuche)
     backfill: false              # optional, notify about existing matches on first run
-    match:                       # all fields optional; case-insensitive; title + full description
+    match:                       # all fields optional; case-insensitive; title and full description, searched separately
       all: ["unbenutzt"]         # every term must appear
       any: ["OVP", "originalverpackt"]  # at least one must appear
       none: ["defekt", "bastler"]       # reject if any appears
       regex: "\\b(52|54) ?cm\\b"
+      in: {all: title, none: either}    # optional: where each matcher looks: title | description | both | either (default)
       price: {min: 50, max: 300}
     categories:                  # optional; ids from the category tree
       include: [210]             # a lone integer is accepted; parents cover their subcategories

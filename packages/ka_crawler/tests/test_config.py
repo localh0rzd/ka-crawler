@@ -95,6 +95,16 @@ def test_invalid_regex():
     assert "regex" in msg and "'x'" in msg
 
 
+def test_match_in_scopes_are_parsed_and_a_bad_one_names_its_key():
+    from watchconfig import MatchIn
+
+    cfg = parse_text(BASE + "    match:\n      all: [a]\n      in: {all: title, regex: both}\n", ENV)
+    rule = cfg.searches[0].match
+    assert (rule.all_in, rule.regex_in, rule.none_in) == (MatchIn.TITLE, MatchIn.BOTH, MatchIn.EITHER)
+    msg = bad(BASE + "    match:\n      in: {all: body}\n")
+    assert "Watch 'x'.match.in.all: expected one of title, description, both, either" in msg
+
+
 @pytest.mark.parametrize(
     ("remove", "needle"),
     [("    term: a\n", "term"), ("    radius_km: 10\n", "radius_km")],

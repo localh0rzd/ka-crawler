@@ -97,7 +97,7 @@ match:
 A new Watch first records what is already online silently, so you only get items that appear
 afterwards (set `backfill: true`, or press **Post current matches**, to get the current ones too).
 
-Filters both Sources share (all optional, case-insensitive, on title + full description):
+Filters both Sources share (all optional, case-insensitive, on title and full description searched separately):
 
 ```yaml
 match:
@@ -105,8 +105,13 @@ match:
   any: ["OVP", "originalverpackt"] # at least one must appear
   none: ["defekt", "bastler"]      # reject if any appears
   regex: '\b(52|54) ?cm\b'
+  in: {all: title, none: either}   # where each matcher looks (optional, per matcher)
   price: {min: 50, max: 300}       # items without a price pass
 ```
+
+`in` takes `all` / `any` / `none` / `regex`, each one of `title`, `description`, `both` (must appear
+in each) or `either` (the default, title or description): `all: title` needs every term in the
+title, `none: title` rejects only a term in the title.
 
 ### The menu
 
@@ -115,7 +120,7 @@ match:
 | Screen | Buttons |
 | ------ | ------- |
 | Home | Watches, Add Watch, Chats, Settings |
-| Watch card | Pause / Resume / ▶ Start, Post current matches, Name, Chat, toggles (Private only, Backfill, Free only, Exclude local), Shipping and Ad type (each cycles), Types, Match ▸ (All / Any / None, Regex, Price min / max), Location and Radius, Categories ▸ (Browse, Add by id), Groups ▸ and Merchants ▸, Min temperature, More ▸ (Edit as YAML, Remove) |
+| Watch card | Pause / Resume / ▶ Start, Post current matches, Name, Chat, toggles (Private only, Backfill, Free only, Exclude local), Shipping and Ad type (each cycles), Types, Match ▸ (All / Any / None, Regex, Price min / max, and for each matcher where it looks: All in / Any in / None in / Regex in, each cycles), Location and Radius, Categories ▸ (Browse, Add by id), Groups ▸ and Merchants ▸, Min temperature, More ▸ (Edit as YAML, Remove) |
 | Settings | per-Source intervals and limits, Hearted chat |
 | Chats | Set default, Forget (one message per chat below Home; the next list, Menu message or screen replaces them) |
 

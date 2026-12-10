@@ -326,3 +326,40 @@ def test_a_term_found_inside_a_word_shows_the_word_with_the_hit_part_bold(
     start = len(shown.encode("utf-16-le")) // 2 - len("verpackt")
     assert sent.media[0]["caption_entities"] == [
         {"type": "bold", "offset": start, "length": len("verpackt")}]
+
+
+# ---- where each matcher looks (`match.in`) ------------------------------------------------------
+def test_a_term_only_in_the_description_does_not_post_when_all_is_scoped_to_the_title(
+    store: Store, clock: FakeClock
+):
+    s = Scene(store, clock, title="Rennrad", desc="Unbenutzt",
+              match={"all": ["unbenutzt"], "all_in": "title"})
+    s.cycle()
+    assert s.w.sent == []
+
+
+def test_an_any_term_scoped_to_the_title_is_not_found_in_the_description(
+    store: Store, clock: FakeClock
+):
+    s = Scene(store, clock, title="Rennrad unbenutzt", desc="ovp",
+              match={"all": ["unbenutzt"], "any": ["ovp"], "all_in": "title", "any_in": "title"})
+    s.cycle()
+    assert s.w.sent == []
+
+
+def test_a_scoped_term_posts_when_found_there_and_the_reason_lists_the_hits(
+    store: Store, clock: FakeClock
+):
+    s = Scene(store, clock, title="Rennrad unbenutzt", desc="ovp",
+              match={"all": ["unbenutzt"], "any": ["ovp"], "all_in": "title"})
+    s.cycle()
+    assert caption(s).endswith("\n🎯 Treffer: unbenutzt · ovp")
+
+
+def test_a_none_term_scoped_to_the_title_does_not_reject_a_description_mention(
+    store: Store, clock: FakeClock
+):
+    s = Scene(store, clock, title="Rennrad", desc="nicht defekt",
+              match={"none": ["defekt"], "none_in": "title"})
+    s.cycle()
+    assert s.w.sent != []

@@ -208,3 +208,12 @@ def test_a_bad_recheck_interval_is_rejected(value: object):
 def test_bad_expired_watch_days_are_rejected(value: object):
     with pytest.raises(ConfigError, match="mydealz.expired_watch_days"):
         parse({"expired_watch_days": value, "watches": [{"name": "a"}]})
+
+
+def test_match_in_scopes_are_parsed_and_a_bad_one_names_its_key():
+    from watchconfig import MatchIn
+
+    config = parse({"watches": [{"name": "w", "match": {"none": ["x"], "in": {"none": "title"}}}]})
+    assert config.watches[0].match.none_in is MatchIn.TITLE
+    with pytest.raises(ConfigError, match=r"watch 'w'\.match\.in\.any: expected one of"):
+        parse({"watches": [{"name": "w", "match": {"in": {"any": "x"}}}]})

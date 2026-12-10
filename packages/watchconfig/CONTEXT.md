@@ -5,7 +5,7 @@ Shared by every Source: the parts of a Watch's config that mean the same everywh
 ## Language
 
 **Match rule**:
-The text filter of a Watch (`match:` block): `all` terms must all appear, `any` needs at least one, `none` must not appear (case-insensitive substrings), and `regex` (compiled case-insensitively) must find something. A Source decides which text it is applied to.
+The text filter of a Watch (`match:` block): `all` terms must all appear, `any` needs at least one, `none` must not appear (case-insensitive substrings), and `regex` (compiled case-insensitively) must find something. Applied to a title and a description, searched separately; `in:` sets per matcher where it looks (`title`, `description`, `both`, or `either`, the default): a term or the regex "appears" there, so `none: title` rejects only a term in the title. A Source decides which title and description it applies it to.
 _Avoid_: filter (a Watch has other filters too, such as price)
 
 **Match reason**:

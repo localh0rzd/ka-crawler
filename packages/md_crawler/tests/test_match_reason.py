@@ -273,3 +273,31 @@ def test_the_line_of_a_header_with_an_empty_line_before_the_link_is_still_found(
     store.posts.update_message(first.chat_id, first.message_id,
                                text="\n".join([*lines[:-2], "", *lines[-2:]]))
     assert store.posts.match_reason(key) == "🎯 Treffer: ovp"
+
+
+def test_a_term_only_in_the_description_is_not_posted_when_all_is_scoped_to_the_title(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    from watchconfig import MatchIn
+
+    site.descriptions["1"] = "<p>ovp</p>"
+    rule = MatchRule(all=("ovp",), all_in=MatchIn.TITLE)
+    post_threads(site, store, poster, cfg_of(watch(match=rule)), 1, heart=False)
+    assert tg.sent == []
+    site.descriptions["1"] = "<p>nichts</p>"
+    rule = MatchRule(all=("ovp",), all_in=MatchIn.DESCRIPTION)
+    post_threads(site, store, poster, cfg_of(watch(name="other", match=rule)), 1,
+                 heart=False, title="Kopfhörer OVP")
+    assert tg.sent == []
+
+
+def test_the_reason_shows_only_what_hit_in_the_scoped_text(
+    site: FakeMydealz, store: Store, poster: Poster, tg: FakeTelegram
+):
+    from watchconfig import MatchIn
+
+    site.descriptions["1"] = "<p>ovp</p>"
+    rule = MatchRule(any=("ovp", "kopfhörer"), any_in=MatchIn.TITLE)
+    post_threads(site, store, poster, cfg_of(watch(match=rule)), 1, heart=False,
+                 title="Kopfhörer")
+    assert tg.sent[0].media[0]["caption"].endswith("\n🎯 Treffer: kopfhörer")
